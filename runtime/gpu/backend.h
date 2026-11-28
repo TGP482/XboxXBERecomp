@@ -59,6 +59,7 @@ private:
 
 std::unique_ptr<Backend> CreateBackend();  // Direct3D 12
 std::unique_ptr<Backend> CreateD3D11Backend();
+std::unique_ptr<Backend> CreateVulkanBackend();
 // the renderer a direct3d setting gets: 11 or 12, always 12 with an extension, which is written for Direct3D 12
 uint32_t Renderer(uint32_t direct3d);
 std::unique_ptr<Backend> CreateRenderer(uint32_t direct3d);  // Renderer(direct3d)'s backend
