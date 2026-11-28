@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -45,6 +46,8 @@ constexpr size_t kSamplersMax = 2048;
 constexpr uint32_t kPassConstantBytes = 256;
 constexpr uint32_t kStages = 4;
 constexpr uint64_t kStaleFrames = 8;  // frames a target may go unused and still be read back
+constexpr uint32_t kQueries = 8192;  // occlusion queries in flight, several frames of counted draws
+constexpr uint32_t kNoQuery = ~0u;
 constexpr VkFormat kSwapFormat = VK_FORMAT_B8G8R8A8_UNORM;
 constexpr VkFormat kDepthVk = VK_FORMAT_D32_SFLOAT_S8_UINT;  // kDepthFormat
 constexpr VkImageLayout kAttachment = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
@@ -388,7 +391,7 @@ struct Tex {
     uint64_t sig = 0;
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
-    const Tex* swap = nullptr;  // the texture pack's image drawn in its place
+    Tex* swap = nullptr;        // the texture pack's image drawn in its place
     uint64_t pack_key = 0;      // its pack image is still loading
     uint32_t pack_gen = 0;      // texturedumper::Generation the key was taken at, 0 after new bytes
 };
@@ -515,7 +518,10 @@ public:
     void RecordLate(uint32_t data) override;
     void Flush() override { Submit(true); }
     void SetGamma(const uint8_t* ramp) override;
+    void ClearReport() override { counted_.clear(); }
+    void GetReport(uint32_t report) override { reports_.push_back({report, counted_}); }
     void WaitGpuFrame(uint64_t n) override;
+    bool Lost() override { return lost_; }
 
 private:
     struct Frame {
@@ -536,6 +542,7 @@ private:
     bool CreateDevice();
     bool CreateLayouts();
     bool CreateFrames();
+    void CreateQueries();
     void CreateDummies();
     void CreateSamplers();
     bool InitUi();
@@ -619,7 +626,14 @@ private:
     VkSampler EnsureSampler(const SamplerDesc& d);
     void SetViewportScissor(const State& s, uint32_t gw);
     void SetBlendFactorStencilRef(const State& s);
+    void CaptureTextures(const State& s, const DrawTextures& stages);
     void DrawGeometry(const Assembled& a);
+
+    // visibility tests
+    uint32_t BeginCountedDraw(const State& s);
+    void EndCountedDraw(uint32_t query);
+    float SamplesPerPixel() const;
+    void DeliverReports();
 
     // Clear's arguments past the state
     struct ClearArgs {
@@ -643,6 +657,7 @@ private:
     void CopyByRegion(Target& src_t, Target& dst_t, const CopyList& l);
 
     // Present, in call order, each callee right after its caller
+    void FinishCapture(const Surface& front);
     void ResizeSwap();
     bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync);
     VkPresentModeKHR PresentMode(bool vsync);
@@ -667,6 +682,11 @@ private:
     void ResetLate(Late& l, const Target& t);
     void RecordLateCopy(Late& l, uint32_t slot, Image& src);
 
+    // F3 capture: an image CapSave shrinks to w x h and writes, colour times mul
+    void CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name);
+    void CapSave(Target& t, const char* name);
+    void CapStep(const Surface& rt);
+
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
@@ -681,6 +701,7 @@ private:
     bool wireframe_ = false;
     bool robust_ = false;
     bool custom_border_ = false;
+    bool precise_ = false;  // occlusion queries count samples, not just whether any passed
     uint32_t custom_borders_ = 0;
     uint32_t custom_borders_max_ = 0;
     bool depth_linear_ = false;  // depth compares filter
@@ -759,6 +780,31 @@ private:
     std::mutex late_lock_;                    // DeliverLate runs on the title's thread
     std::atomic<uint64_t> presents_seen_{0};  // presents_ for DeliverLate
 
+    // visibility tests: an occlusion query per counted draw, summed into report memory once the GPU is done
+    struct Query {
+        uint32_t index;
+        float samples_per_pixel;  // host samples one console pixel covers
+    };
+    struct Report {
+        uint32_t va;
+        std::vector<Query> queries;
+    };
+    VkQueryPool query_pool_ = VK_NULL_HANDLE;
+    std::vector<uint64_t> query_value_ = std::vector<uint64_t>(kQueries);  // the submit that last ran each
+    uint32_t query_next_ = 0;
+    std::vector<Query> counted_;  // since the last ClearReport
+    std::deque<Report> reports_;
+
+    CaptureLog cap_;
+    // a texture a captured draw read, by its textures_ key: saved as the frame ends
+    struct CapTex {
+        uint64_t key;
+        uint32_t data;
+        uint32_t w;
+        uint32_t h;
+    };
+    std::vector<CapTex> cap_tex_;
+
     Assembled asm_;  // kept between draws for its buffers
     uint64_t presents_ = 0;
     double fps_ = 0;
@@ -785,6 +831,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
     if (!CreateSwapChain(w, h, app::Get().vsync) && !minimized_) return false;
     Begin();
+    CreateQueries();
     CreateDummies();
     CreateSamplers();
     if (!InitUi()) return false;
@@ -821,6 +868,7 @@ VulkanBackend::~VulkanBackend() {
             vkDestroySemaphore(device_, f.acquired, nullptr);
         }
         vkDestroySemaphore(device_, timeline_, nullptr);
+        vkDestroyQueryPool(device_, query_pool_, nullptr);
         for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m, nullptr);
@@ -976,6 +1024,7 @@ bool VulkanBackend::CreateDevice() {
     aniso_ = has.features.samplerAnisotropy;
     wireframe_ = has.features.fillModeNonSolid;
     robust_ = has.features.robustBufferAccess;
+    precise_ = has.features.occlusionQueryPrecise;
 
     std::vector<const char*> names = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
     if (custom_border_) names.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -993,6 +1042,7 @@ bool VulkanBackend::CreateDevice() {
     f.fillModeNonSolid = wireframe_;
     // vertices past a buffer's end read zero, as Direct3D's do
     f.robustBufferAccess = robust_;
+    f.occlusionQueryPrecise = precise_;
 
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -1015,8 +1065,8 @@ bool VulkanBackend::CreateDevice() {
     }
     device_ready_ = true;
     vkGetDeviceQueue(device_, family_, 0, &queue_);
-    LOGR("Vulkan features: anisotropy %d, wireframe %d, robust buffers %d, border colours %d, linear depth compare %d",
-         aniso_, wireframe_, robust_, custom_border_, depth_linear_);
+    LOGR("Vulkan features: anisotropy %d, wireframe %d, robust buffers %d, border colours %d, depth filter %d, "
+         "precise queries %d", aniso_, wireframe_, robust_, custom_border_, depth_linear_, precise_);
     return true;
 }
 
@@ -1061,6 +1111,16 @@ bool VulkanBackend::CreateFrames() {
     ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &ti};
     return vkCreateSemaphore(device_, &si, nullptr, &timeline_) == VK_SUCCESS;
+}
+
+// without one visibility tests stay pending, as they do on a renderer that has none
+void VulkanBackend::CreateQueries() {
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_OCCLUSION;
+    qi.queryCount = kQueries;
+    if (vkCreateQueryPool(device_, &qi, nullptr, &query_pool_) == VK_SUCCESS) return;
+    query_pool_ = VK_NULL_HANDLE;
+    LOGE("vulkan: no occlusion queries, visibility tests stay pending");
 }
 
 // zero filled stand ins for missing stages, and the gamma lookup, cleared until the first ramp
@@ -1806,6 +1866,7 @@ bool VulkanBackend::DepthCopy(const State& s) {
     if (!p) return false;
     Target& dst = di->second;
     Target& src = si->second;
+    if (cap_.file) fprintf(cap_.file, "%04u depth copy %08X to %08X\n", cap_.i++, src.data, dst.data);
     Transition(src.img, kReadOnly);
     BeginRendering(nullptr, &dst.img);
     SetFullViewport(dst.w, dst.h);
@@ -2338,6 +2399,21 @@ void VulkanBackend::SetBlendFactorStencilRef(const State& s) {
     vkCmdSetStencilReference(Cmd(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
 }
 
+void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) {
+    for (int i = 0; i < int(kStages); i++) {
+        TextureDesc d;
+        if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d)) continue;
+        bool tg = targets_.count(SizedTargetKey(d.data, Format(d.format).depth, d.width, d.height));
+        VkImageView view = stages.view[i];
+        fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
+                tg ? " target" : "", view ? "" : " unbound");
+        if (!view || tg || stages.info[i].kind != kTex2D || !cap_.seen.insert(d.data).second) continue;
+        StagePalette palette;
+        ReadStagePalette(s, i, d, palette);
+        cap_tex_.push_back({uint64_t(palette.va) << 32 | d.data, d.data, d.width, d.height});
+    }
+}
+
 void VulkanBackend::DrawGeometry(const Assembled& a) {
     VkBuffer bufs[16];
     VkDeviceSize offsets[16];
@@ -2372,6 +2448,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
+    if (cap_.file) CapStep(s.rt);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     {
@@ -2412,13 +2489,78 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     DrawConstants c{};
     Bindings b{};
     if (!UploadConstants(s, sh, k, stages, size, c, b)) return;
+    if (cap_.file) {
+        WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
+        CaptureTextures(s, stages);
+        EndDrawLine(cap_, s, a, count, c);
+        CaptureShaders(cap_, s, a, sh, pk);
+    }
     SetTextureViewsAndSamplers(s, a, stages, b);
     BeginRendering(bound_rt_ ? &bound_rt_->img : nullptr, bound_ds_ ? &bound_ds_->img : nullptr);
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     PushBindings(b);
     SetViewportScissor(s, size.w);
     SetBlendFactorStencilRef(s);
+
+    // geometry, counted while the title runs a visibility test
+    uint32_t query = BeginCountedDraw(s);
     DrawGeometry(a);
+    EndCountedDraw(query);
+}
+
+// a draw while the title counts visible pixels gets an occlusion query of its own, kNoQuery otherwise; a query
+// the GPU has not run since its last use leaves the draw uncounted
+uint32_t VulkanBackend::BeginCountedDraw(const State& s) {
+    if (!s.simple[kMCountEnable >> 2] || !query_pool_) return kNoQuery;
+    uint32_t query = query_next_ % kQueries;
+    if (query_value_[query] > Completed()) return kNoQuery;
+    query_next_++;
+    // the reset runs with the uploads, before the frame's commands
+    vkCmdResetQueryPool(CurrentFrame().upload, query_pool_, query, 1);
+    vkCmdBeginQuery(Cmd(), query_pool_, query, precise_ ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    query_value_[query] = value_ + 1;  // the next Submit signals it
+    return query;
+}
+
+void VulkanBackend::EndCountedDraw(uint32_t query) {
+    if (query == kNoQuery) return;
+    vkCmdEndQuery(Cmd(), query_pool_, query);
+    counted_.push_back({query, SamplesPerPixel()});
+}
+
+// the console counts its own pixels: the bound target's scale comes out
+float VulkanBackend::SamplesPerPixel() const {
+    const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
+    if (!t || !t->gw || !t->gh) return 1;
+    return float(t->w) * float(t->h) / (float(t->gw) * float(t->gh));
+}
+
+// reports whose queries the GPU has finished, in order, written as the console's GPU writes them: time, count, then 0
+// for done
+void VulkanBackend::DeliverReports() {
+    constexpr uint32_t kTime = 0;
+    constexpr uint32_t kTimeHigh = 4;
+    constexpr uint32_t kCount = 8;
+    constexpr uint32_t kStatus = 12;
+    uint64_t done = Completed();
+    while (!reports_.empty()) {
+        const Report& r = reports_.front();
+        double pixels = 0;
+        for (const Query& q : r.queries) {
+            uint64_t n = 0;
+            if (query_value_[q.index] > done) return;
+            VkResult got = vkGetQueryPoolResults(device_, query_pool_, q.index, 1, sizeof(n), &n, sizeof(n),
+                                                 VK_QUERY_RESULT_64_BIT);
+            if (got != VK_SUCCESS) return;
+            pixels += double(n) / q.samples_per_pixel;
+        }
+        kernel::W32(r.va + kTime, uint32_t(presents_));
+        kernel::W32(r.va + kTimeHigh, 0);
+        kernel::W32(r.va + kCount, uint32_t(std::lround(pixels)));
+        std::atomic_thread_fence(std::memory_order_release);
+        kernel::W32(r.va + kStatus, 0);
+        reports_.pop_front();
+    }
 }
 
 // rs: the rects buffer, reused across targets; the instance drawing to t clears it, else one of its own
@@ -2484,6 +2626,11 @@ void VulkanBackend::ClearChannels(Target& t, const float col[4], uint8_t mask, c
 void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color,
                           float z, uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u clear rt %08X ds %08X flags %X color %08X z %.3f\n", cap_.i++, s.rt.data, s.zs.data,
+                flags, color, z);
+    }
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     std::vector<RECT> rs;
@@ -2575,6 +2722,11 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
                          uint32_t dst_points, float src_kx, float src_ky) {
     PerfScope perf_copy{g_perf.copy};
     Target* src_t = FindTarget(src, false);
+    if (cap_.file) {
+        const char* from = "memory";
+        if (src_t) from = src_t->drawn ? "target" : "idle target";
+        fprintf(cap_.file, "%04u copy %08X %s to %08X\n", cap_.i++, src.data, from, dst.data);
+    }
     // pixels the CPU made: the copy happens in memory, textures and targets pick it up from there
     if (!src_t || !src_t->drawn) {
         if (CopySurfaceMemory(src, dst, count, src_rects, dst_points)) {
@@ -2591,6 +2743,28 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
         return;
     }
     CopyByRegion(*src_t, *dst_t, l);
+    if (cap_.file) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_copy_%08X", cap_.i, dst_t->data);
+        CapSave(*dst_t, name);
+    }
+}
+
+void VulkanBackend::FinishCapture(const Surface& front) {
+    CapStep(Surface{});
+    if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
+    for (const CapTex& t : cap_tex_) {
+        auto it = textures_.find(t.key);
+        if (it == textures_.end()) continue;
+        Tex& drawn = it->second.swap ? *it->second.swap : it->second;
+        char name[32];
+        snprintf(name, sizeof(name), "tex_%08X", t.data);
+        CapSave(drawn.img, t.w, t.h, 1, name);
+    }
+    fclose(cap_.file);
+    cap_.file = nullptr;
+    cap_tex_.clear();
+    LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
 }
 
 void VulkanBackend::ResizeSwap() {
@@ -2824,6 +2998,11 @@ void VulkanBackend::CountFps() {
 
 void VulkanBackend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
+    if (cap_.file) {
+        FinishCapture(front);
+    } else if (g_capture.exchange(false) && CaptureOn()) {
+        StartCapture(cap_);
+    }
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
@@ -2843,6 +3022,7 @@ void VulkanBackend::Present(const Surface& front) {
         g_perf.swap += PerfMs(perf_swap);
     }
 
+    DeliverReports();
     presents_++;
     presents_seen_.store(presents_);
     frame_++;
@@ -3003,6 +3183,35 @@ void VulkanBackend::RecordLate(uint32_t data) {
     if (l.value[slot] > Completed()) return;
     Image* src = PrepareCopySource(t, l.down);
     if (src) RecordLateCopy(l, slot, *src);
+}
+
+// src shrunk to w x h, colour times mul, as name.bmp
+void VulkanBackend::CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name) {
+    Image down;
+    std::vector<uint8_t> px;
+    if (Shrink(src, down, w, h, {.mul = mul}) && ReadBack(down, w, h, px)) WriteBmp(cap_, name, px, w, h);
+    Retire(down);
+}
+
+void VulkanBackend::CapSave(Target& t, const char* name) { CapSave(t.img, t.gw, t.gh, t.depth ? 1 : t.range, name); }
+
+// the frame moves to another target: save the one it leaves
+void VulkanBackend::CapStep(const Surface& rt) {
+    uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
+    if (d == cap_.rt) return;
+    auto it = targets_.find(TargetMapKey(cap_.rt, false));
+    if (cap_.rt && it != targets_.end()) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_%08X", cap_.i, cap_.rt);
+        CapSave(it->second, name);
+    }
+    auto z = targets_.find(TargetMapKey(cap_.rt, true));
+    if (cap_.rt && z != targets_.end()) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, cap_.rt);
+        CapSave(z->second, name);
+    }
+    cap_.rt = d;
 }
 
 void VulkanBackend::SetGamma(const uint8_t* ramp) {

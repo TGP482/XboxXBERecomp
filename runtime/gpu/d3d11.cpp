@@ -248,6 +248,7 @@ public:
     void SetGamma(const uint8_t* ramp) override;
     void ClearReport() override { counted_.clear(); }
     void GetReport(uint32_t report) override { reports_.push_back({report, counted_}); }
+    bool Lost() override { return dev_ && FAILED(dev_->GetDeviceRemovedReason()); }
 
 private:
     // Init, in order, each callee right after its caller

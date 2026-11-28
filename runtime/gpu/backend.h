@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "app/app.h"
 #include "gpu/state.h"
 
 namespace gpu {
@@ -52,6 +53,8 @@ public:
     virtual void WaitResource(uint32_t /*resource*/) {}
     // until the GPU has drawn present number n, counted from 0; any thread
     virtual void WaitGpuFrame(uint64_t /*n*/) {}
+    // the GPU was removed, hung or reset: nothing drawn shows again; any thread
+    virtual bool Lost() { return false; }
 
 private:
     uint32_t fence_ = 0;
@@ -60,13 +63,16 @@ private:
 std::unique_ptr<Backend> CreateBackend();  // Direct3D 12
 std::unique_ptr<Backend> CreateD3D11Backend();
 std::unique_ptr<Backend> CreateVulkanBackend();
-// the renderer a direct3d setting gets: 11 or 12, always 12 with an extension, which is written for Direct3D 12
-uint32_t Renderer(uint32_t direct3d);
-std::unique_ptr<Backend> CreateRenderer(uint32_t direct3d);  // Renderer(direct3d)'s backend
+// a feature level 11_0 device on the hardware adapter the Direct3D 12 renderer uses
+bool D3D12Supported();
+// the renderer a setting gets: always Direct3D 12 with an extension, which is written for it
+app::Renderer Renderer(app::Renderer setting);
+std::unique_ptr<Backend> CreateRenderer(app::Renderer setting);  // Renderer(setting)'s backend
 // the same backend driven from a thread of its own: calls return once recorded
 std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner);
-// as above; a present that finds the setting naming another renderer swaps inner for it
-std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, uint32_t direct3d);
+// as above; a present that finds the setting naming another renderer swaps inner for it, and one that fails to
+// start or loses the GPU gives way to the first of the others that starts. renderer: inner's
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer);
 
 // perf diagnostic: the title's thread recording for the render thread, and waiting on it
 inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_waits{0};

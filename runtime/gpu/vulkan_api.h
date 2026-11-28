@@ -103,7 +103,13 @@ namespace gpu {
     X(vkCmdClearDepthStencilImage)   \
     X(vkCmdCopyImage)                \
     X(vkCmdCopyBufferToImage)        \
-    X(vkCmdCopyImageToBuffer)
+    X(vkCmdCopyImageToBuffer)        \
+    X(vkCreateQueryPool)             \
+    X(vkDestroyQueryPool)            \
+    X(vkGetQueryPoolResults)         \
+    X(vkCmdResetQueryPool)           \
+    X(vkCmdBeginQuery)               \
+    X(vkCmdEndQuery)
 
 #define VK_DECLARE_FUNCTION(name) extern PFN_##name name;
 extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;

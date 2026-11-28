@@ -17,16 +17,35 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include "core/log.h"
+#include "gpu/backend.h"
 
 namespace app {
 
 namespace {
 
 const char* kModes[] = {"fullscreen", "borderless", "windowed"};
+// by Renderer
+const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};
+
+// settings files before the renderer key had direct3d = 11 or 12
+Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
+    std::string name = t["renderer"].value_or(std::string());
+    for (uint32_t i = 0; i < std::size(kRenderers); i++) {
+        if (name == kRenderers[i]) return Renderer(i);
+    }
+    if (auto old = t["direct3d"].value<int64_t>()) return *old == 11 ? Renderer::D3D11 : Renderer::D3D12;
+    return fallback;
+}
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
 }  // namespace
+
+// Wine and Proton run Vulkan natively and Direct3D through a translation layer
+Renderer DefaultRenderer() {
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return Renderer::Vulkan;
+    return gpu::D3D12Supported() ? Renderer::D3D12 : Renderer::D3D11;
+}
 
 Settings& Get() {
     static Settings s;
@@ -50,7 +69,7 @@ void Load() {
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
-    s.direct3d = t["direct3d"].value_or(s.direct3d) == 11 ? 11u : 12u;
+    s.renderer = ParseRenderer(t, s.renderer);
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
@@ -75,7 +94,7 @@ toml::table Table() {
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
                   {"anisotropic_filtering", int64_t(s.aniso)},
-                  {"direct3d", int64_t(s.direct3d)},
+                  {"renderer", kRenderers[uint32_t(s.renderer)]},
                   {"custom_textures", s.custom_textures},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
