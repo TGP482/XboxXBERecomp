@@ -86,6 +86,10 @@ constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 constexpr DXGI_FORMAT kDepthRead = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
 constexpr float kDepthFar = 0;
 
+// Windows HDR: an HDR10 swap chain shows SDR as Windows does; SDR white in nits when Windows can't tell
+constexpr DXGI_FORMAT kHdr10Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+constexpr float kDefaultPaperNits = 200.0f;
+
 // D3DBLEND, the console uses GL values
 constexpr uint32_t kBlendDestColor = 0x306;  // D3DBLEND_DESTCOLOR
 
@@ -302,5 +306,9 @@ void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t c
 void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
 // BGRA rows w x h as name.bmp
 void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t>& px, uint32_t w, uint32_t h);
+
+// the output showing monitor mon, false when no adapter has it; Windows' SDR brightness there in nits
+bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);
+float SdrWhiteNits(HMONITOR mon);
 
 }  // namespace gpu

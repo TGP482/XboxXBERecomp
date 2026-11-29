@@ -90,6 +90,7 @@ VkFormat Vk(DXGI_FORMAT f) {
         case DXGI_FORMAT_R16_SINT: return VK_FORMAT_R16_SINT;
         case DXGI_FORMAT_R16G16_SINT: return VK_FORMAT_R16G16_SINT;
         case DXGI_FORMAT_R16G16B16A16_SINT: return VK_FORMAT_R16G16B16A16_SINT;
+        case DXGI_FORMAT_R10G10B10A2_UNORM: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -590,6 +591,7 @@ private:
     VkPipeline EnsurePassPipeline(const PassKey& k);
     void DrawFullScreen(VkPipeline p, const void* constants, size_t bytes, const VkImageView views[kStages]);
     void Blit(VkImageView src, const float uvrect[4], const BlitOptions& o = {});
+    void ClearImage(Image& img);
 
     // targets
     uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
@@ -665,13 +667,16 @@ private:
 
     // Present, in call order, each callee right after its caller
     void FinishCapture(const Surface& front);
+    void DetectHdr();
     void ResizeSwap();
-    bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync);
+    bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr);
     VkPresentModeKHR PresentMode(bool vsync);
     void DestroySwapImages();
     void UploadGammaRamp();
     bool Acquire(VkSemaphore acquired, uint32_t& index);
     void DrawFrame(Target* t, uint32_t index);
+    bool EnsureOutTargets();
+    void DrawHdr10Frame(Target* t, Image& bb);
     void BlitFrame(Target& t);
     void RenderUi();
     void PresentImage(uint32_t index);
@@ -730,6 +735,17 @@ private:
     Image* open_color_ = nullptr;
     Image* open_depth_ = nullptr;
     bool attachments_written_ = false;  // an instance ended since the last barrier over attachment writes
+
+    bool colorspace_ext_ = false;  // the instance can ask swap chains for HDR10
+    // Windows HDR on the window's display: the swap chain is HDR10, SDR encoded as Windows shows it, rather than left
+    // to the driver, whose SDR shows darker than Direct3D's
+    ComPtr<IDXGIFactory4> factory_;
+    HMONITOR hdr_mon_ = nullptr;
+    bool hdr_display_ = false;
+    bool hdr_want_ = false;  // the swap chain was made for a display with Windows HDR on
+    bool hdr_out_ = false;   // the swap chain is HDR10
+    float paper_nits_ = kDefaultPaperNits;
+    Image out_[2];  // the frame and the panel, each drawn alone before they go out together
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     std::vector<Image> swap_images_;
@@ -837,7 +853,8 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     GetClientRect(hwnd, &rc);
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 1));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
-    if (!CreateSwapChain(w, h, app::Get().vsync) && !minimized_) return false;
+    DetectHdr();
+    if (!CreateSwapChain(w, h, app::Get().vsync, hdr_display_) && !minimized_) return false;
     Begin();
     CreateQueries();
     CreateDummies();
@@ -888,6 +905,7 @@ VulkanBackend::~VulkanBackend() {
         vkDestroySampler(device_, point_, nullptr);
         for (Image& d : dummy_) DestroyImage(d);
         DestroyImage(lut_);
+        for (Image& i : out_) DestroyImage(i);
         vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
         vkDestroyPipelineLayout(device_, layout_, nullptr);
         vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
@@ -908,11 +926,17 @@ bool VulkanBackend::CreateInstance() {
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.pApplicationName = app::kGame.log;
     ai.apiVersion = VK_API_VERSION_1_3;
-    const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> available(n);
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, available.data());
+    colorspace_ext_ = HasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    if (colorspace_ext_) extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &ai;
-    ci.enabledExtensionCount = uint32_t(std::size(extensions));
-    ci.ppEnabledExtensionNames = extensions;
+    ci.enabledExtensionCount = uint32_t(extensions.size());
+    ci.ppEnabledExtensionNames = extensions.data();
     if (vkCreateInstance(&ci, nullptr, &instance_) != VK_SUCCESS) {
         instance_ = VK_NULL_HANDLE;
         LOGE("vulkan: no instance");
@@ -1692,6 +1716,14 @@ void VulkanBackend::Blit(VkImageView src, const float uvrect[4], const BlitOptio
                   o.gamma ? 1.0f : 0.0f, o.alpha ? 1.0f : 0.0f, float(o.taps), o.mul};
     const VkImageView views[kStages] = {src, lut_.view};
     DrawFullScreen(p, c, sizeof(c), views);
+}
+
+void VulkanBackend::ClearImage(Image& img) {
+    Transition(img, kCopyDest);
+    EndRendering();
+    VkClearColorValue zero{};
+    VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(Cmd(), img.image, kCopyDest, &zero, 1, &all);
 }
 
 // a smaller depth surface laid on the depth buffer's memory is a target of its own
@@ -2778,6 +2810,22 @@ void VulkanBackend::FinishCapture(const Surface& front) {
     LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
 }
 
+// a factory made before Windows HDR was switched no longer tells
+void VulkanBackend::DetectHdr() {
+    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
+    if (factory_ && mon == hdr_mon_ && factory_->IsCurrent()) return;
+    hdr_mon_ = mon;
+    if (!factory_ || !factory_->IsCurrent()) {
+        factory_.Reset();
+        CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_));
+    }
+    DXGI_OUTPUT_DESC1 desc{};
+    bool found = factory_ && FindOutput(factory_.Get(), mon, desc);
+    hdr_display_ = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    paper_nits_ = SdrWhiteNits(mon);
+    LOGR("Display HDR: %s, SDR white %.0f nits", hdr_display_ ? "on" : "off", paper_nits_);
+}
+
 void VulkanBackend::ResizeSwap() {
     RECT rc;
     GetClientRect(static_cast<HWND>(app::Window()), &rc);
@@ -2786,13 +2834,13 @@ void VulkanBackend::ResizeSwap() {
     bool vsync = app::Get().vsync;
     minimized_ = !w || !h;
     if (minimized_) return;
-    bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_;
+    bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_ && hdr_display_ == hdr_want_;
     if (swapchain_ && !swap_stale_ && same) return;
-    CreateSwapChain(w, h, vsync);
+    CreateSwapChain(w, h, vsync, hdr_display_);
 }
 
-// the old swap chain goes once the GPU is idle
-bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync) {
+// the old swap chain goes once the GPU is idle; hdr: HDR10 where the window can show it, else SDR
+bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr) {
     vkDeviceWaitIdle(device_);
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps);
@@ -2809,13 +2857,17 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync) {
     vkGetPhysicalDeviceSurfaceFormatsKHR(physical_, surface_, &n, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(n);
     vkGetPhysicalDeviceSurfaceFormatsKHR(physical_, surface_, &n, formats.data());
-    auto bgra = [](const VkSurfaceFormatKHR& f) {
-        return f.format == kSwapFormat && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    auto has = [&](VkFormat format, VkColorSpaceKHR space) {
+        auto match = [&](const VkSurfaceFormatKHR& f) { return f.format == format && f.colorSpace == space; };
+        return std::any_of(formats.begin(), formats.end(), match);
     };
-    if (std::none_of(formats.begin(), formats.end(), bgra)) {
+    VkFormat hdr_format = Vk(kHdr10Format);
+    bool hdr10 = hdr && colorspace_ext_ && has(hdr_format, VK_COLOR_SPACE_HDR10_ST2084_EXT);
+    if (!hdr10 && !has(kSwapFormat, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)) {
         LOGE("vulkan: the window can't show BGRA");
         return false;
     }
+    VkFormat format = hdr10 ? hdr_format : kSwapFormat;
     uint32_t images = std::max(caps.minImageCount + 1, 3u);
     if (caps.maxImageCount) images = std::min(images, caps.maxImageCount);
     VkCompositeAlphaFlagBitsKHR composite = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -2825,8 +2877,8 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync) {
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface_;
     ci.minImageCount = images;
-    ci.imageFormat = kSwapFormat;
-    ci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    ci.imageFormat = format;
+    ci.imageColorSpace = hdr10 ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     ci.imageExtent = extent;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -2850,13 +2902,13 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync) {
     for (VkImage image : raw) {
         Image i;
         i.image = image;
-        i.format = kSwapFormat;
+        i.format = format;
         i.w = extent.width;
         i.h = extent.height;
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = kSwapFormat;
+        vi.format = format;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCreateImageView(device_, &vi, nullptr, &i.view);
         swap_images_.push_back(i);
@@ -2868,6 +2920,8 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync) {
     bb_w_ = extent.width;
     bb_h_ = extent.height;
     vsync_ = vsync;
+    hdr_want_ = hdr;
+    hdr_out_ = hdr10;
     swap_stale_ = false;
     LOGR("vulkan: swap chain %ux%u, %u images, present mode %d", bb_w_, bb_h_, n, int(ci.presentMode));
     return true;
@@ -2927,6 +2981,16 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     Image& bb = swap_images_[index];
     // what the image held is not kept
     bb.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (hdr_out_) {
+        // without its targets an HDR10 swap chain image stays black
+        if (EnsureOutTargets()) {
+            DrawHdr10Frame(t, bb);
+        } else {
+            ClearImage(bb);
+        }
+        Transition(bb, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        return;
+    }
     BeginRendering(&bb, nullptr);
     VkClearAttachment black{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
     black.clearValue.color.float32[3] = 1;
@@ -2935,6 +2999,33 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     if (t) BlitFrame(*t);
     RenderUi();
     Transition(bb, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+// the frame and the panel targets at the swap chain's size
+bool VulkanBackend::EnsureOutTargets() {
+    if (out_[1].image && out_[1].w == bb_w_ && out_[1].h == bb_h_) return true;
+    for (Image& o : out_) {
+        Retire(o);
+        if (!CreateImage({kSwapFormat, bb_w_, bb_h_, kColorUsage}, o)) return false;
+    }
+    return true;
+}
+
+// the frame and the panel each into a target of their own, then both into the swap chain image at SDR white
+void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
+    VkPipeline p = EnsurePassPipeline({kSdrHdr10Hlsl, "vs", "psmain", bb.format});
+    if (!p) return;
+    for (Image& o : out_) ClearImage(o);
+    SetBlitTarget(out_[0]);
+    if (t) BlitFrame(*t);
+    SetBlitTarget(out_[1]);
+    RenderUi();
+    Transition(out_[0], kReadOnly);
+    Transition(out_[1], kReadOnly);
+    SetBlitTarget(bb);
+    const VkImageView views[kStages] = {out_[0].view, out_[1].view};
+    float c[4] = {paper_nits_};
+    DrawFullScreen(p, c, sizeof(c), views);
 }
 
 void VulkanBackend::BlitFrame(Target& t) {
@@ -3014,6 +3105,7 @@ void VulkanBackend::Present(const Surface& front) {
     } else if (g_capture.exchange(false) && CaptureOn()) {
         StartCapture(cap_);
     }
+    DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
