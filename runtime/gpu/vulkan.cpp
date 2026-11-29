@@ -66,6 +66,9 @@ constexpr VkImageUsageFlags kDepthUsage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMEN
 constexpr VkColorComponentFlags kAllChannels =
     VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 
+// Vulkan renderers started and not yet gone: VulkanSupported leaves the loaded functions to them
+std::atomic<int> g_started{0};
+
 VkFormat Vk(DXGI_FORMAT f) {
     switch (f) {
         case DXGI_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
@@ -698,6 +701,7 @@ private:
     uint32_t family_ = 0;
     VkDevice device_ = VK_NULL_HANDLE;
     bool device_ready_ = false;  // every device function loaded
+    bool started_ = false;       // Init succeeded
     VkQueue queue_ = VK_NULL_HANDLE;
     Memory memory_;
     // optional features the device has
@@ -842,11 +846,14 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     scale_ = app::RenderScale(guest_h_);
     texturedumper::Update();
     LOGR("vulkan: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
+    started_ = true;
+    g_started++;
     return true;
 }
 
 // another renderer may take the window next: the GPU finishes, the swap chain and the surface go
 VulkanBackend::~VulkanBackend() {
+    if (started_) g_started--;
     if (device_ && device_ready_) {
         vkDeviceWaitIdle(device_);
         if (ui_ready_) {
@@ -3226,5 +3233,38 @@ void VulkanBackend::SetGamma(const uint8_t* ramp) {
 }  // namespace
 
 std::unique_ptr<Backend> CreateVulkanBackend() { return std::make_unique<VulkanBackend>(); }
+
+// a running Vulkan renderer answers it; else an instance of its own looks, its instance functions left loaded for the
+// next renderer to load over
+bool VulkanSupported() {
+    static const bool supported = [] {
+        if (g_started > 0) return true;
+        uint32_t version = 0;
+        if (!LoadVulkan() || vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_3) {
+            return false;
+        }
+        VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        ai.apiVersion = VK_API_VERSION_1_3;
+        VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        ci.pApplicationInfo = &ai;
+        VkInstance instance = VK_NULL_HANDLE;
+        if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS) return false;
+        LoadInstanceFunctions(instance);
+        uint32_t n = 0;
+        vkEnumeratePhysicalDevices(instance, &n, nullptr);
+        std::vector<VkPhysicalDevice> devices(n);
+        vkEnumeratePhysicalDevices(instance, &n, devices.data());
+        bool any = false;
+        for (VkPhysicalDevice pd : devices) {
+            VkPhysicalDeviceProperties p;
+            vkGetPhysicalDeviceProperties(pd, &p);
+            any |= Usable(pd, p);
+        }
+        vkDestroyInstance(instance, nullptr);
+        LOGR("Vulkan: %s", any ? "supported" : "no device has what the renderer needs");
+        return any;
+    }();
+    return supported;
+}
 
 }  // namespace gpu

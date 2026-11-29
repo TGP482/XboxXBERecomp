@@ -104,6 +104,7 @@ namespace gpu {
     X(vkCmdCopyImage)                \
     X(vkCmdCopyBufferToImage)        \
     X(vkCmdCopyImageToBuffer)        \
+    X(vkCmdResolveImage)             \
     X(vkCreateQueryPool)             \
     X(vkDestroyQueryPool)            \
     X(vkGetQueryPoolResults)         \
