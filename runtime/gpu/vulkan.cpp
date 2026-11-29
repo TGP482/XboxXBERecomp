@@ -516,7 +516,11 @@ public:
     void SyncLate(uint32_t data) override;
     bool DeliverLate(uint32_t data) override;
     void RecordLate(uint32_t data) override;
-    void Flush() override { Submit(true); }
+    // the GPU is idle after it: every report asked for so far is written, as a title waiting on one expects
+    void Flush() override {
+        Submit(true);
+        DeliverReports();
+    }
     void SetGamma(const uint8_t* ramp) override;
     void ClearReport() override { counted_.clear(); }
     void GetReport(uint32_t report) override { reports_.push_back({report, counted_}); }

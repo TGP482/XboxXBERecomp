@@ -244,7 +244,7 @@ public:
     void SyncLate(uint32_t data) override;
     bool DeliverLate(uint32_t data) override;
     void RecordLate(uint32_t data) override;
-    void Flush() override { ctx_->Flush(); }
+    void Flush() override;
     void SetGamma(const uint8_t* ramp) override;
     void ClearReport() override { counted_.clear(); }
     void GetReport(uint32_t report) override { reports_.push_back({report, counted_}); }
@@ -315,6 +315,7 @@ private:
     void EndCountedDraw(uint32_t query);
     float SamplesPerPixel() const;
     void DeliverReports();
+    void WaitIdle();
 
     // Clear's arguments past the state
     struct ClearArgs {
@@ -460,6 +461,7 @@ private:
     uint32_t query_next_ = 0;
     std::vector<Query> counted_;  // since the last ClearReport
     std::deque<Report> reports_;
+    ComPtr<ID3D11Query> idle_;  // Flush waits for it
 
     CaptureLog cap_;
     struct CapTex {
@@ -1595,6 +1597,23 @@ void D3D11Backend::DeliverReports() {
         kernel::W32(r.va + kStatus, 0);
         reports_.pop_front();
     }
+}
+
+// the GPU is idle after it: every report asked for so far is written, as a title waiting on one expects
+void D3D11Backend::Flush() {
+    WaitIdle();
+    DeliverReports();
+}
+
+// Direct3D 11 has no fence to wait on: an event query ends what was sent, a read without DONOTFLUSH sends it
+void D3D11Backend::WaitIdle() {
+    D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+    if (!idle_ && FAILED(dev_->CreateQuery(&qd, &idle_))) {
+        ctx_->Flush();
+        return;
+    }
+    ctx_->End(idle_.Get());
+    while (ctx_->GetData(idle_.Get(), nullptr, 0, 0) == S_FALSE) SwitchToThread();
 }
 
 // rs: the rects buffer, reused across targets
