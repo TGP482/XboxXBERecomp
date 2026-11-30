@@ -169,6 +169,30 @@ std::wstring HandoverEvent(unsigned long process) {
     return L"Local\\" + std::wstring(app::kGame.name) + L"Handover-" + std::to_wstring(process);
 }
 
+namespace {
+
+constexpr wchar_t kWindowArgument[] = L" --window ";
+
+// the arguments without one an earlier launch gave, " --name value"
+std::wstring WithoutArgument(std::wstring args, const wchar_t* name) {
+    size_t at = args.find(name);
+    if (at == std::wstring::npos) return args;
+    size_t end = args.find(L' ', at + std::wcslen(name));
+    return args.erase(at, end == std::wstring::npos ? std::wstring::npos : end - at);
+}
+
+// the window's place, so the next instance opens on the same monitor (app/main.cpp)
+std::wstring WindowArgument() {
+    HWND hwnd = static_cast<HWND>(app::Window());
+    RECT r;
+    if (!hwnd || IsIconic(hwnd) || !GetWindowRect(hwnd, &r)) return L"";
+    std::wstring rect = std::to_wstring(r.left) + L"," + std::to_wstring(r.top) + L"," + std::to_wstring(r.right) +
+                        L"," + std::to_wstring(r.bottom);
+    return kWindowArgument + rect;
+}
+
+}  // namespace
+
 void Relaunch(const char* exe) {
     logx::Flush();
     wchar_t self[MAX_PATH];
@@ -178,7 +202,8 @@ void Relaunch(const char* exe) {
     // the command line keeps its arguments (--instance) behind the new executable
     std::wstring line = GetCommandLineW();
     size_t args = line[0] == L'"' ? line.find(L'"', 1) + 1 : line.find(L' ');
-    line = L"\"" + path + L"\"" + (args == std::wstring::npos ? L"" : line.substr(args));
+    std::wstring rest = args == std::wstring::npos ? L"" : WithoutArgument(line.substr(args), kWindowArgument);
+    line = L"\"" + path + L"\"" + rest + WindowArgument();
     if (line.find(L"--relaunched") == std::wstring::npos) line += L" --relaunched";  // no boot splash again
     // this process lives on through the handover: the new one binds the same ports
     xnet::CloseSockets();
