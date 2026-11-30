@@ -2868,7 +2868,8 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
         return false;
     }
     VkFormat format = hdr10 ? hdr_format : kSwapFormat;
-    uint32_t images = std::max(caps.minImageCount + 1, 3u);
+    // on screen, queued, drawing and recording: GPU bound, Acquire never waits for a vblank flip
+    uint32_t images = std::max(caps.minImageCount + 1, 4u);
     if (caps.maxImageCount) images = std::min(images, caps.maxImageCount);
     VkCompositeAlphaFlagBitsKHR composite = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & composite)) {
