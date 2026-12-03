@@ -65,7 +65,7 @@ std::unique_ptr<Backend> CreateD3D11Backend();
 std::unique_ptr<Backend> CreateVulkanBackend();
 // a feature level 11_0 device on the hardware adapter the Direct3D 12 renderer uses
 bool D3D12Supported();
-// a Vulkan 1.3 device with what the Vulkan renderer needs
+// a Vulkan 1.1 device with what the Vulkan renderer needs
 bool VulkanSupported();
 // the renderer a setting gets: always Direct3D 12 with an extension, which is written for it
 app::Renderer Renderer(app::Renderer setting);
