@@ -123,6 +123,9 @@ struct PsoKey {
     float zslope;
     uint32_t rtfmt;
     uint32_t sprite;  // DrawShaders::sprite
+    // set when the device has no extended dynamic state: the pipeline carries its topology and strides
+    uint32_t strip;
+    uint32_t strides[16];
 };
 
 // Blit's settings past the source and its rectangle

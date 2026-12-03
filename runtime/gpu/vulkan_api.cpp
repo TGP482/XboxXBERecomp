@@ -7,6 +7,7 @@ PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
 VK_GLOBAL_FUNCTIONS(VK_DEFINE_FUNCTION)
 VK_INSTANCE_FUNCTIONS(VK_DEFINE_FUNCTION)
 VK_DEVICE_FUNCTIONS(VK_DEFINE_FUNCTION)
+VK_OPTIONAL_FUNCTIONS(VK_DEFINE_FUNCTION)
 #undef VK_DEFINE_FUNCTION
 
 bool LoadVulkan() {
@@ -35,6 +36,19 @@ const char* LoadDeviceFunctions(VkDevice device) {
     if (!name && !missing) missing = #name;
     VK_DEVICE_FUNCTIONS(VK_LOAD_DEVICE)
 #undef VK_LOAD_DEVICE
+    // Optional: a 1.1 device may name the same entry point with its extension suffix, or lack it entirely.
+#define VK_LOAD_OPTIONAL(name) name = reinterpret_cast<PFN_##name>(vkGetDeviceProcAddr(device, #name));
+    VK_OPTIONAL_FUNCTIONS(VK_LOAD_OPTIONAL)
+#undef VK_LOAD_OPTIONAL
+#define VK_ALIAS_CORE(core, suffix) \
+    if (!core && suffix) core = reinterpret_cast<PFN_##core>(suffix)
+    VK_ALIAS_CORE(vkCmdBeginRendering, vkCmdBeginRenderingKHR);
+    VK_ALIAS_CORE(vkCmdEndRendering, vkCmdEndRenderingKHR);
+    VK_ALIAS_CORE(vkWaitSemaphores, vkWaitSemaphoresKHR);
+    VK_ALIAS_CORE(vkGetSemaphoreCounterValue, vkGetSemaphoreCounterValueKHR);
+    VK_ALIAS_CORE(vkCmdBindVertexBuffers2, vkCmdBindVertexBuffers2EXT);
+    VK_ALIAS_CORE(vkCmdSetPrimitiveTopology, vkCmdSetPrimitiveTopologyEXT);
+#undef VK_ALIAS_CORE
     return missing;
 }
 

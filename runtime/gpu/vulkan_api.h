@@ -39,84 +39,111 @@ namespace gpu {
     X(vkGetPhysicalDeviceSurfaceFormatsKHR)        \
     X(vkGetPhysicalDeviceSurfacePresentModesKHR)
 
-#define VK_DEVICE_FUNCTIONS(X)       \
-    X(vkDestroyDevice)               \
-    X(vkGetDeviceQueue)              \
-    X(vkDeviceWaitIdle)              \
-    X(vkQueueSubmit2)                \
-    X(vkQueuePresentKHR)             \
-    X(vkCreateSwapchainKHR)          \
-    X(vkDestroySwapchainKHR)         \
-    X(vkGetSwapchainImagesKHR)       \
-    X(vkAcquireNextImageKHR)         \
-    X(vkCreateCommandPool)           \
-    X(vkDestroyCommandPool)          \
-    X(vkResetCommandPool)            \
-    X(vkAllocateCommandBuffers)      \
-    X(vkBeginCommandBuffer)          \
-    X(vkEndCommandBuffer)            \
-    X(vkCreateSemaphore)             \
-    X(vkDestroySemaphore)            \
-    X(vkWaitSemaphores)              \
-    X(vkGetSemaphoreCounterValue)    \
-    X(vkAllocateMemory)              \
-    X(vkFreeMemory)                  \
-    X(vkMapMemory)                   \
-    X(vkCreateBuffer)                \
-    X(vkDestroyBuffer)               \
-    X(vkGetBufferMemoryRequirements) \
-    X(vkBindBufferMemory)            \
-    X(vkCreateImage)                 \
-    X(vkDestroyImage)                \
-    X(vkGetImageMemoryRequirements)  \
-    X(vkBindImageMemory)             \
-    X(vkCreateImageView)             \
-    X(vkDestroyImageView)            \
-    X(vkCreateSampler)               \
-    X(vkDestroySampler)              \
-    X(vkCreateShaderModule)          \
-    X(vkDestroyShaderModule)         \
-    X(vkCreateDescriptorSetLayout)   \
-    X(vkDestroyDescriptorSetLayout)  \
-    X(vkCreatePipelineLayout)        \
-    X(vkDestroyPipelineLayout)       \
-    X(vkCreateGraphicsPipelines)     \
-    X(vkDestroyPipeline)             \
-    X(vkCreateDescriptorPool)        \
-    X(vkDestroyDescriptorPool)       \
-    X(vkCmdPipelineBarrier2)         \
-    X(vkCmdBeginRendering)           \
-    X(vkCmdEndRendering)             \
-    X(vkCmdBindPipeline)             \
-    X(vkCmdPushDescriptorSetKHR)     \
-    X(vkCmdSetViewport)              \
-    X(vkCmdSetScissor)               \
-    X(vkCmdSetBlendConstants)        \
-    X(vkCmdSetStencilReference)      \
-    X(vkCmdSetPrimitiveTopology)     \
-    X(vkCmdBindVertexBuffers2)       \
-    X(vkCmdBindIndexBuffer)          \
-    X(vkCmdDraw)                     \
-    X(vkCmdDrawIndexed)              \
-    X(vkCmdClearAttachments)         \
-    X(vkCmdClearColorImage)          \
-    X(vkCmdClearDepthStencilImage)   \
-    X(vkCmdCopyImage)                \
-    X(vkCmdCopyBufferToImage)        \
-    X(vkCmdCopyImageToBuffer)        \
-    X(vkCmdResolveImage)             \
-    X(vkCreateQueryPool)             \
-    X(vkDestroyQueryPool)            \
-    X(vkGetQueryPoolResults)         \
-    X(vkCmdResetQueryPool)           \
-    X(vkCmdBeginQuery)               \
+#define VK_DEVICE_FUNCTIONS(X)          \
+    X(vkDestroyDevice)                  \
+    X(vkGetDeviceQueue)                 \
+    X(vkDeviceWaitIdle)                 \
+    X(vkQueueSubmit)                    \
+    X(vkQueuePresentKHR)                \
+    X(vkCreateSwapchainKHR)             \
+    X(vkDestroySwapchainKHR)            \
+    X(vkGetSwapchainImagesKHR)          \
+    X(vkAcquireNextImageKHR)            \
+    X(vkCreateCommandPool)              \
+    X(vkDestroyCommandPool)             \
+    X(vkResetCommandPool)               \
+    X(vkAllocateCommandBuffers)         \
+    X(vkBeginCommandBuffer)             \
+    X(vkEndCommandBuffer)               \
+    X(vkCreateSemaphore)                \
+    X(vkDestroySemaphore)               \
+    X(vkCreateFence)                    \
+    X(vkDestroyFence)                   \
+    X(vkResetFences)                    \
+    X(vkWaitForFences)                  \
+    X(vkGetFenceStatus)                 \
+    X(vkAllocateMemory)                 \
+    X(vkFreeMemory)                     \
+    X(vkMapMemory)                      \
+    X(vkCreateBuffer)                   \
+    X(vkDestroyBuffer)                  \
+    X(vkGetBufferMemoryRequirements)    \
+    X(vkBindBufferMemory)               \
+    X(vkCreateImage)                    \
+    X(vkDestroyImage)                   \
+    X(vkGetImageMemoryRequirements)     \
+    X(vkBindImageMemory)                \
+    X(vkCreateImageView)                \
+    X(vkDestroyImageView)               \
+    X(vkCreateSampler)                  \
+    X(vkDestroySampler)                 \
+    X(vkCreateShaderModule)             \
+    X(vkDestroyShaderModule)            \
+    X(vkCreateDescriptorSetLayout)      \
+    X(vkDestroyDescriptorSetLayout)     \
+    X(vkCreatePipelineLayout)           \
+    X(vkDestroyPipelineLayout)          \
+    X(vkCreateGraphicsPipelines)        \
+    X(vkDestroyPipeline)                \
+    X(vkCreateDescriptorPool)           \
+    X(vkDestroyDescriptorPool)          \
+    X(vkAllocateDescriptorSets)         \
+    X(vkResetDescriptorPool)            \
+    X(vkUpdateDescriptorSets)           \
+    X(vkCreateRenderPass)               \
+    X(vkDestroyRenderPass)              \
+    X(vkCreateFramebuffer)              \
+    X(vkDestroyFramebuffer)             \
+    X(vkCmdBeginRenderPass)             \
+    X(vkCmdEndRenderPass)               \
+    X(vkCmdPipelineBarrier)             \
+    X(vkCmdBindPipeline)                \
+    X(vkCmdBindDescriptorSets)          \
+    X(vkCmdSetViewport)                 \
+    X(vkCmdSetScissor)                  \
+    X(vkCmdSetBlendConstants)           \
+    X(vkCmdSetStencilReference)         \
+    X(vkCmdBindVertexBuffers)           \
+    X(vkCmdBindIndexBuffer)             \
+    X(vkCmdDraw)                        \
+    X(vkCmdDrawIndexed)                 \
+    X(vkCmdClearAttachments)            \
+    X(vkCmdClearColorImage)             \
+    X(vkCmdClearDepthStencilImage)      \
+    X(vkCmdCopyImage)                   \
+    X(vkCmdCopyBufferToImage)           \
+    X(vkCmdCopyImageToBuffer)           \
+    X(vkCmdResolveImage)                \
+    X(vkCreateQueryPool)                \
+    X(vkDestroyQueryPool)               \
+    X(vkGetQueryPoolResults)            \
+    X(vkCmdResetQueryPool)              \
+    X(vkCmdBeginQuery)                  \
     X(vkCmdEndQuery)
+
+// Core 1.3 and extension names the renderer uses only where the device has them. A Vulkan 1.1 device
+// without one takes the fallback path instead of failing to load.
+#define VK_OPTIONAL_FUNCTIONS(X)          \
+    X(vkCmdBeginRendering)                \
+    X(vkCmdBeginRenderingKHR)             \
+    X(vkCmdEndRendering)                  \
+    X(vkCmdEndRenderingKHR)               \
+    X(vkWaitSemaphores)                   \
+    X(vkWaitSemaphoresKHR)                \
+    X(vkGetSemaphoreCounterValue)         \
+    X(vkGetSemaphoreCounterValueKHR)      \
+    X(vkCmdPushDescriptorSetKHR)          \
+    X(vkCmdBindVertexBuffers2)            \
+    X(vkCmdBindVertexBuffers2EXT)         \
+    X(vkCmdSetPrimitiveTopology)          \
+    X(vkCmdSetPrimitiveTopologyEXT)
 
 #define VK_DECLARE_FUNCTION(name) extern PFN_##name name;
 extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
 VK_GLOBAL_FUNCTIONS(VK_DECLARE_FUNCTION)
 VK_INSTANCE_FUNCTIONS(VK_DECLARE_FUNCTION)
 VK_DEVICE_FUNCTIONS(VK_DECLARE_FUNCTION)
+VK_OPTIONAL_FUNCTIONS(VK_DECLARE_FUNCTION)
 #undef VK_DECLARE_FUNCTION
 
 // vulkan-1.dll and the functions before an instance; false when the PC has no Vulkan
