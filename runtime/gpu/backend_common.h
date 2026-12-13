@@ -186,7 +186,7 @@ constexpr float kUpscaledMin = 1.01f;  // host texels per console texel past rou
 
 // a P8 texture's palette: its colours, their address (part of the texture's key) and their hash, all 0 without one
 struct StagePalette {
-    uint32_t colours[256] = {};
+    const uint32_t* colours = nullptr;
     uint32_t va = 0;
     uint64_t hash = 0;
 };

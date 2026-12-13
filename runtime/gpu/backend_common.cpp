@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <unordered_map>
 #include <vector>
 
 #include "app/app.h"
@@ -341,6 +342,13 @@ TexKind TextureKind(const TextureDesc& d) {
     return kTex2D;
 }
 
+// a palette as last read, the colours past its size 0, and their hash
+struct PaletteCopy {
+    uint32_t colours[256] = {};
+    size_t bytes = 0;
+    uint64_t hash = 0;
+};
+
 // a P8 texture is decoded with the stage's palette: 256 colours, fewer by the size code in the top two bits
 void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePalette& palette) {
     constexpr uint32_t kFmtP8 = 0x0B;          // D3DFMT_P8
@@ -351,9 +359,19 @@ void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePale
     uint32_t header = s.palettes[size_t(stage)];
     palette.va = mem::VirtualFromPhysical(kernel::R32(header + kPaletteData));
     uint32_t size_code = kernel::R32(header + kPaletteCommon) >> kPaletteSizeShift;
-    size_t bytes = (std::size(palette.colours) >> size_code) * sizeof(uint32_t);
-    std::memcpy(palette.colours, kernel::HostPtr(palette.va), bytes);
-    palette.hash = Hash(palette.colours, sizeof(palette.colours));
+    // compared every draw, hashed only when the colours changed
+    static std::unordered_map<uint32_t, PaletteCopy> copies;
+    PaletteCopy& copy = copies[palette.va];
+    size_t bytes = (std::size(copy.colours) >> size_code) * sizeof(uint32_t);
+    const void* now = kernel::HostPtr(palette.va);
+    if (copy.bytes != bytes || std::memcmp(copy.colours, now, bytes)) {
+        std::memset(copy.colours, 0, sizeof(copy.colours));
+        std::memcpy(copy.colours, now, bytes);
+        copy.bytes = bytes;
+        copy.hash = Hash(copy.colours, sizeof(copy.colours));
+    }
+    palette.colours = copy.colours;
+    palette.hash = copy.hash;
 }
 
 uint32_t SimpleState(const State& s, uint32_t method) {
