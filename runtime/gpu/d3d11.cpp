@@ -489,7 +489,11 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
     CreateBackBufferView();
     CreateBuffers();
     CreatePassStates();
-    ready_ = ImGui_ImplDX11_Init(dev_.Get(), ctx_.Get());
+    {
+        // a renderer swapped in starts while the window thread runs ImGui
+        std::lock_guard lock(app::UiLock());
+        ready_ = ImGui_ImplDX11_Init(dev_.Get(), ctx_.Get());
+    }
     scale_ = app::RenderScale(guest_h_);
     texturedumper::Update();
     LOGI("d3d11: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
