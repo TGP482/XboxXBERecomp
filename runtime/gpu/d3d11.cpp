@@ -412,6 +412,7 @@ private:
     std::unordered_map<uint32_t, uint64_t> target_used_;  // target address to the frame it was last used
     std::array<UsedTarget, 4> recent_used_{};
     uint32_t recent_used_next_ = 0;
+    WriteLatch write_latch_;  // LatchTargetWrite's last look at a bound target
     std::unordered_map<uint64_t, Tex> textures_;  // by data address, a P8 texture's with its palette's above
     std::unordered_map<uint64_t, Tex> pack_textures_;  // texture pack images by key, kept for the run
     Target* bound_rt_ = nullptr;
@@ -937,7 +938,7 @@ bool D3D11Backend::BindTargets(const State& s) {
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
     if (!rt && !ds) return false;
     if (rt) {
-        if (LatchCpuWrite(*rt)) UploadTarget(*rt, s.rt);
+        if (LatchTargetWrite(write_latch_, *rt)) UploadTarget(*rt, s.rt);
         rt->drawn = true;
     }
     if (ds) ds->drawn = true;

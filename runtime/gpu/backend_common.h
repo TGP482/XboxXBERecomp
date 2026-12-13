@@ -141,6 +141,12 @@ struct UsedTarget {
     uint64_t frame = UINT64_MAX;
 };
 
+// the target LatchTargetWrite last looked at, and DirtyMarks then
+struct WriteLatch {
+    const TargetBase* target = nullptr;
+    uint64_t marks = 0;
+};
+
 // a draw's shaders: what they are made from, their cache keys, the hashes Compile returned and the compiled blobs
 struct DrawShaders {
     bool prog = false;  // a vertex program, else the fixed function pipeline
@@ -246,6 +252,8 @@ void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePale
 uint64_t MemSig(uint32_t data, uint32_t total);
 bool Changed(const TargetBase& t);
 bool LatchCpuWrite(TargetBase& t);
+// LatchCpuWrite for the target a draw binds: skipped while it is the same one with no lock since
+bool LatchTargetWrite(WriteLatch& latch, TargetBase& t);
 std::vector<uint8_t> LatchCpuChanges(TargetBase& t);
 uint64_t TargetMapKey(uint32_t data, bool depth);
 RECT ScaledRect(const TargetBase& t, int x0, int y0, int x1, int y1);

@@ -286,6 +286,13 @@ bool LatchCpuWrite(TargetBase& t) {
     return true;
 }
 
+bool LatchTargetWrite(WriteLatch& latch, TargetBase& t) {
+    uint64_t marks = DirtyMarks();
+    if (latch.target == &t && latch.marks == marks) return false;
+    latch = {&t, marks};
+    return LatchCpuWrite(t);
+}
+
 // targets_ key of a surface's colour or depth target
 uint64_t TargetMapKey(uint32_t data, bool depth) { return uint64_t(data) << 1 | (depth ? 1 : 0); }
 
