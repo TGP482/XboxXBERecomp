@@ -926,7 +926,12 @@ HLE_STDCALL(D3DDevice_CreateVertexShader, 4) {
         for (uint32_t i = 0; i < n * 4; i++) vs->program.push_back(R32(func + 4 + i * 4));
     }
     gpu::ParseDeclaration(*vs);
+    // guest object fields titles read: DOOM 3 sizes its program slots from the instruction count
+    constexpr uint32_t kObjectRefs = 0x0;
+    constexpr uint32_t kObjectInstructions = 0x8;
     uint32_t rec = mem::AllocSystem(16, 16);
+    W32(rec + kObjectRefs, 1);
+    W32(rec + kObjectInstructions, uint32_t(vs->program.size() / 4));
     vs->handle = rec | 1;
     g_vs[vs->handle] = vs;
     W32(out, vs->handle);
@@ -961,6 +966,7 @@ HLE_STDCALL(D3DDevice_GetVertexShaderFunction, 3) {
 
 HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Walk(Dev(kDevPush));  // older pushed program starts first
     uint32_t h = a[0];
     g_state.vs_handle = h;
     g_state.vs = nullptr;
@@ -1121,6 +1127,7 @@ HLE_STDCALL(D3DDevice_LoadVertexShaderProgram, 2) {
 // (handle, slot): the program at the slot runs with the handle's inputs; handle 0 only moves the start
 HLE_STDCALL(D3DDevice_SelectVertexShader, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Walk(Dev(kDevPush));  // older pushed program starts first
     uint32_t handle = a[0];
     bool program_bound = (g_state.vs_handle & 1) && g_state.vs;
     if (!handle && !program_bound) {
@@ -1403,8 +1410,18 @@ bool ApplyConstant(uint32_t m, uint32_t v) {
     return true;
 }
 
+// a title's own program start, as SelectVertexShader(0, slot) (DOOM 3)
+constexpr uint32_t kProgramStart = 0x1EA0;
+
+// false for any other method
+bool ApplyProgramStart(uint32_t m, uint32_t v) {
+    if (m != kProgramStart) return false;
+    if ((g_state.vs_handle & 1) && g_state.vs) g_state.vs = SelectedShader(0, v);
+    return true;
+}
+
 // reads the commands pushed since the last call: vertex data between a begin and an end is drawn, visibility tests
-// are run, constants are stored, the rest is skipped
+// are run, constants and program starts are stored, the rest is skipped
 void Walk(uint32_t end) {
     if (!g_walk || end < g_walk || end > g_scratch_push + g_scratch_size) return;
     for (uint32_t p = g_walk; p + 4 <= end;) {
@@ -1416,7 +1433,7 @@ void Walk(uint32_t end) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4;
             uint32_t v = R32(p);
             ApplyVisibilityMethod(m, v);
-            if (!ApplyConstant(m, v)) ApplyImmediate(m, v);
+            if (!ApplyConstant(m, v) && !ApplyProgramStart(m, v)) ApplyImmediate(m, v);
         }
     }
     g_walk = end;
