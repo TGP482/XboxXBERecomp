@@ -82,6 +82,9 @@ namespace gpu {
     X(vkDestroyPipelineLayout)       \
     X(vkCreateGraphicsPipelines)     \
     X(vkDestroyPipeline)             \
+    X(vkCreatePipelineCache)         \
+    X(vkDestroyPipelineCache)        \
+    X(vkGetPipelineCacheData)        \
     X(vkCreateDescriptorPool)        \
     X(vkDestroyDescriptorPool)       \
     X(vkCmdPipelineBarrier2)         \

@@ -48,6 +48,7 @@ constexpr uint32_t kStages = 4;
 constexpr uint64_t kStaleFrames = 8;  // frames a target may go unused and still be read back
 constexpr uint32_t kQueries = 8192;  // occlusion queries in flight, several frames of counted draws
 constexpr uint32_t kNoQuery = ~0u;
+constexpr auto kCacheIdle = std::chrono::seconds(10);  // after the last new pipeline the cache goes to disk
 constexpr VkFormat kSwapFormat = VK_FORMAT_B8G8R8A8_UNORM;
 constexpr VkFormat kDepthVk = VK_FORMAT_D32_SFLOAT_S8_UINT;  // kDepthFormat
 constexpr VkImageLayout kAttachment = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
@@ -184,6 +185,16 @@ VkRect2D Rect(const RECT& r) {
     uint32_t w = uint32_t(std::max<LONG>(r.right - r.left, 0));
     uint32_t h = uint32_t(std::max<LONG>(r.bottom - r.top, 0));
     return {{r.left, r.top}, {w, h}};
+}
+
+// a pipeline cache another driver or device wrote is no use here
+bool CacheMatches(const std::vector<uint8_t>& data, const VkPhysicalDeviceProperties& p) {
+    VkPipelineCacheHeaderVersionOne h;
+    if (data.size() < sizeof(h)) return false;
+    std::memcpy(&h, data.data(), sizeof(h));
+    bool same_device = h.vendorID == p.vendorID && h.deviceID == p.deviceID;
+    bool same_driver = std::memcmp(h.pipelineCacheUUID, p.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    return h.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && same_device && same_driver;
 }
 
 bool HasExtension(const std::vector<VkExtensionProperties>& list, const char* name) {
@@ -549,6 +560,7 @@ private:
     bool PickDevice();
     bool CreateDevice();
     bool CreateLayouts();
+    void OpenPipelineCache();
     bool CreateFrames();
     void CreateQueries();
     void CreateDummies();
@@ -684,6 +696,7 @@ private:
     void ReleaseOldTextures();
     void CountFps();
     void ApplySettings();
+    void SavePipelineCache();
 
     // reading targets back
     bool Shrink(Image& src, Image& down, uint32_t w, uint32_t h, const ShrinkOptions& o);
@@ -722,6 +735,11 @@ private:
 
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    // the driver's compiled pipelines, kept between runs
+    VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+    std::filesystem::path cache_file_;
+    uint32_t cache_unsaved_ = 0;
+    std::chrono::steady_clock::time_point cache_t_;  // the last pipeline the cache took
 
     Frame frames_[kFrames];
     uint64_t frame_ = 0;
@@ -847,7 +865,9 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     }
     if (!CreateInstance() || !CreateSurface(hwnd) || !PickDevice() || !CreateDevice()) return false;
     memory_.Init(physical_, device_);
-    if (!CreateLayouts() || !CreateFrames()) return false;
+    if (!CreateLayouts()) return false;
+    OpenPipelineCache();
+    if (!CreateFrames()) return false;
     // a minimized window gets its swap chain once it is back
     RECT rc;
     GetClientRect(hwnd, &rc);
@@ -897,6 +917,8 @@ VulkanBackend::~VulkanBackend() {
         }
         vkDestroySemaphore(device_, timeline_, nullptr);
         vkDestroyQueryPool(device_, query_pool_, nullptr);
+        SavePipelineCache();
+        vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
         for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m, nullptr);
@@ -1123,6 +1145,36 @@ bool VulkanBackend::CreateLayouts() {
     li.setLayoutCount = 1;
     li.pSetLayouts = &set_layout_;
     return vkCreatePipelineLayout(device_, &li, nullptr, &layout_) == VK_SUCCESS;
+}
+
+// shadercache beside the exe, one file per exe; without one every pipeline is made from nothing
+void VulkanBackend::OpenPipelineCache() {
+    std::error_code ec;
+    std::filesystem::path dir = app::ExeDir() / "shadercache";
+    std::filesystem::create_directories(dir, ec);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    cache_file_ = dir / (std::filesystem::path(exe).stem().wstring() + L"_vulkan.bin");
+    std::vector<uint8_t> data;
+    if (FILE* f = _wfopen(cache_file_.c_str(), L"rb")) {
+        std::fseek(f, 0, SEEK_END);
+        long size = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        data.resize(size > 0 ? size_t(size) : 0);
+        if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+        std::fclose(f);
+    }
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    if (CacheMatches(data, props_)) {
+        ci.initialDataSize = data.size();
+        ci.pInitialData = data.data();
+    }
+    if (vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_) != VK_SUCCESS) {
+        pipeline_cache_ = VK_NULL_HANDLE;
+        LOGE("vulkan: no pipeline cache");
+        return;
+    }
+    LOGR("vulkan: pipeline cache %.1f MB", ci.initialDataSize / 1048576.0);
 }
 
 bool VulkanBackend::CreateFrames() {
@@ -1641,7 +1693,9 @@ VkPipeline VulkanBackend::CreateGraphicsPipeline(const PipelineParts& p) {
     gi.pDynamicState = &dy;
     gi.layout = layout_;
     VkPipeline out = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gi, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gi, nullptr, &out) != VK_SUCCESS) return VK_NULL_HANDLE;
+    cache_unsaved_++;
+    cache_t_ = std::chrono::steady_clock::now();
     return out;
 }
 
@@ -3135,6 +3189,7 @@ void VulkanBackend::Present(const Surface& front) {
     CountFps();
     if (diag::Perf()) LogPerf();
     ApplySettings();
+    if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_ > kCacheIdle) SavePipelineCache();
 }
 
 // the slot is not reused before the caller's wait: the title runs at most one present ahead
@@ -3146,6 +3201,26 @@ void VulkanBackend::ApplySettings() {
     if (std::fabs(want - scale_) <= 1e-4f) return;
     ReleaseTargets();
     scale_ = want;
+}
+
+// the cache written whole through a temporary file, so a run killed meanwhile leaves the last one
+void VulkanBackend::SavePipelineCache() {
+    if (!pipeline_cache_ || !cache_unsaved_) return;
+    cache_unsaved_ = 0;
+    size_t size = 0;
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || !size) return;
+    std::vector<uint8_t> data(size);
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS) return;
+    std::filesystem::path tmp = cache_file_;
+    tmp += L".tmp";
+    bool ok = false;
+    if (FILE* f = _wfopen(tmp.c_str(), L"wb")) {
+        ok = std::fwrite(data.data(), 1, size, f) == size;
+        ok = std::fclose(f) == 0 && ok;
+    }
+    if (ok && MoveFileExW(tmp.c_str(), cache_file_.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+    DeleteFileW(tmp.c_str());
+    LOGE("vulkan: pipeline cache not saved");
 }
 
 // filters src into down, a w x h BGRA image made on first use, left as a copy source
