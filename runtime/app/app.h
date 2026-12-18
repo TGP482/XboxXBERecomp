@@ -30,7 +30,7 @@ struct Settings {
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = 60;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
-    uint32_t aniso = 0;              // 0 as the game asks
+    uint32_t aniso = 0;              // 0 off
     Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
@@ -53,6 +53,8 @@ Mode Output();
 float RenderScale(uint32_t guest_height);
 // the output is 3:2 or wider: the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV
 bool Widescreen();
+// any thread: the shape the frame is shown at, GameInfo::frame_aspect, else the console's 16:9 or 4:3
+float FrameAspect();
 
 std::filesystem::path ExeDir();
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
@@ -110,6 +112,7 @@ struct GameInfo {
     void (*rumble)(int port, uint16_t& left, uint16_t& right);
     // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
     std::vector<std::pair<const char*, const char*>> releases;
+    float (*frame_aspect)();  // any thread: a wider shape the title draws for, null for the console's
 };
 extern const GameInfo kGame;
 
