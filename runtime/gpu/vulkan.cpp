@@ -1762,10 +1762,12 @@ void VulkanBackend::DrawFullScreen(VkPipeline p, const void* constants, size_t b
 
 // into the open target, which SetBlitTarget or the caller set with its viewport; src readable
 void VulkanBackend::Blit(VkImageView src, const float uvrect[4], const BlitOptions& o) {
-    VkPipeline p = EnsurePassPipeline({kBlitHlsl, "vs", "psmain", Vk(o.rtv), o.over});
+    const char* hlsl = o.colour ? BlitColourHlsl() : kBlitHlsl;
+    VkPipeline p = EnsurePassPipeline({hlsl, "vs", "psmain", Vk(o.rtv), o.over});
     if (!p) return;
-    float c[8] = {uvrect[0], uvrect[1], uvrect[2], uvrect[3],
-                  o.gamma ? 1.0f : 0.0f, o.alpha ? 1.0f : 0.0f, float(o.taps), o.mul};
+    float c[20] = {uvrect[0], uvrect[1], uvrect[2], uvrect[3],
+                   o.gamma ? 1.0f : 0.0f, o.alpha ? 1.0f : 0.0f, float(o.taps), o.mul};
+    if (o.colour) std::memcpy(c + 8, o.colour, 12 * sizeof(float));
     const VkImageView views[kStages] = {src, lut_.view};
     DrawFullScreen(p, c, sizeof(c), views);
 }
@@ -3074,7 +3076,8 @@ void VulkanBackend::BlitFrame(Target& t) {
     float uv[4] = {0, 0, 1, 1};
     SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
     SetScissor({0, 0, LONG(bb_w_), LONG(bb_h_)});
-    Blit(t.img.view, uv, {.gamma = gamma_});
+    float rows[12];
+    Blit(t.img.view, uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
 }
 
 void VulkanBackend::RenderUi() {

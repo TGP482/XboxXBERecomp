@@ -750,12 +750,15 @@ void D3D11Backend::BindPass(const Pass& pass, const void* constants, size_t byte
 }
 
 constexpr uint64_t kBlitPassKey = 0xB117;
+constexpr uint64_t kBlitColourPassKey = 0xB118;
 
 void D3D11Backend::Blit(ID3D11ShaderResourceView* src, const float uvrect[4], const BlitOptions& o) {
-    const Pass* pass = EnsurePass(kBlitPassKey, kBlitHlsl, "vs", "psmain");
+    const Pass* pass = o.colour ? EnsurePass(kBlitColourPassKey, BlitColourHlsl(), "vs", "psmain")
+                                : EnsurePass(kBlitPassKey, kBlitHlsl, "vs", "psmain");
     if (!pass) return;
-    float c[8] = {uvrect[0], uvrect[1], uvrect[2], uvrect[3],
-                  o.gamma ? 1.0f : 0.0f, o.alpha ? 1.0f : 0.0f, float(o.taps), o.mul};
+    float c[20] = {uvrect[0], uvrect[1], uvrect[2], uvrect[3],
+                   o.gamma ? 1.0f : 0.0f, o.alpha ? 1.0f : 0.0f, float(o.taps), o.mul};
+    if (o.colour) std::memcpy(c + 8, o.colour, 12 * sizeof(float));
     ID3D11ShaderResourceView* views[2] = {src, lut_srv_.Get()};
     ctx_->PSSetShaderResources(0, 2, views);
     BindPass(*pass, c, sizeof(c));
@@ -1891,7 +1894,8 @@ void D3D11Backend::BlitFrame(Target& t) {
     D3D11_RECT scissor{0, 0, LONG(bb_w_), LONG(bb_h_)};
     ctx_->RSSetViewports(1, &vp);
     ctx_->RSSetScissorRects(1, &scissor);
-    Blit(t.srv.Get(), uv, {.gamma = gamma_});
+    float rows[12];
+    Blit(t.srv.Get(), uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
 }
 
 void D3D11Backend::RenderUi() {

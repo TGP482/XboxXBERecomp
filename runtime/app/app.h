@@ -114,6 +114,7 @@ struct GameInfo {
     // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
     std::vector<std::pair<const char*, const char*>> releases;
     float (*frame_aspect)();  // any thread: a wider shape the title draws for, null for the console's
+    bool (*frame_colour)(float m[9]);  // render thread: a 3x3 matrix on the shown frame's linear colour, false for none
 };
 extern const GameInfo kGame;
 

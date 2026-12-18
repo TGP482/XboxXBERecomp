@@ -1,10 +1,15 @@
 #pragma once
+#include <string>
 
 // HLSL of the renderers' own full screen passes: blits, depth copies, clears, SDR into an HDR10 swap chain
 namespace gpu {
 
 inline constexpr const char* kBlitHlsl = R"(
+#ifdef COLOUR
+cbuffer B : register(b1) { float4 uvrect; float4 opts; float4 mix[3]; };
+#else
 cbuffer B : register(b1) { float4 uvrect; float4 opts; };
+#endif
 Texture2D img : register(t0);
 Texture2D lut : register(t1);
 SamplerState ls : register(s0);
@@ -26,9 +31,20 @@ float4 psmain(O i) : SV_Target {
     c /= n * n;
     c.rgb *= opts.w;
     if (opts.x > 0) c.rgb = float3(lut.Sample(ps, float2(c.r, 0.5)).r, lut.Sample(ps, float2(c.g, 0.5)).g, lut.Sample(ps, float2(c.b, 0.5)).b);
+#ifdef COLOUR
+    // a colour matrix on linear colour, FrameColour's rows
+    float3x3 m = float3x3(mix[0].xyz, mix[1].xyz, mix[2].xyz);
+    c.rgb = pow(saturate(mul(m, pow(saturate(c.rgb), 2.2))), 1 / 2.2);
+#endif
     return float4(c.rgb, opts.y > 0 ? c.a : 1);
 }
 )";
+
+// kBlitHlsl with BlitOptions::colour's matrix
+inline const char* BlitColourHlsl() {
+    static const std::string kSource = std::string("#define COLOUR\n") + kBlitHlsl;
+    return kSource.c_str();
+}
 
 inline constexpr const char* kDepthHlsl = R"(
 Texture2D<float> img : register(t0);

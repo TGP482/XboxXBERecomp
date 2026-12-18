@@ -134,6 +134,7 @@ struct BlitOptions {
     float mul = 1;            // colour scale
     DXGI_FORMAT rtv = kBgra;  // the target's format
     bool over = false;        // premultiplied over the target, which keeps its alpha
+    const float* colour = nullptr;  // FrameColour's rows, then through BlitColourHlsl
 };
 
 // the last targets EnsureTarget and FindTarget marked used, so target_used_ is written once a frame each
@@ -337,5 +338,7 @@ private:
     HdrDisplay display_;
 };
 bool HdrOn();  // any thread: what the last look up found
+// GameInfo::frame_colour as three float4 rows, w 1; false leaves rows as they were
+bool FrameColour(float rows[12]);
 
 }  // namespace gpu
