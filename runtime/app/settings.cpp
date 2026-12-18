@@ -68,6 +68,7 @@ void Load() {
     s.render_percent = t["render_percent"].value_or(s.render_percent);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
+    s.hdr_output = t["hdr_output"].value_or(s.hdr_output);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.renderer = ParseRenderer(t, s.renderer);
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
@@ -93,6 +94,7 @@ toml::table Table() {
                   {"render_percent", int64_t(s.render_percent)},
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
+                  {"hdr_output", s.hdr_output},
                   {"anisotropic_filtering", int64_t(s.aniso)},
                   {"renderer", kRenderers[uint32_t(s.renderer)]},
                   {"custom_textures", s.custom_textures},
@@ -100,9 +102,10 @@ toml::table Table() {
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"join_ip", s.join_ip},
                   {"audio_output", int64_t(s.audio_output)}};
+    // a game option under a runtime key is the one kept
     for (const Option& o : kGame.options) {
-        if (o.flag) t.insert(o.key, *o.flag);
-        else t.insert(o.key, int64_t(*o.value));
+        if (o.flag) t.insert_or_assign(o.key, *o.flag);
+        else t.insert_or_assign(o.key, int64_t(*o.value));
     }
     if (kGame.save) kGame.save(&t);
     return t;

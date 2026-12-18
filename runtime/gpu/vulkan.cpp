@@ -679,7 +679,6 @@ private:
 
     // Present, in call order, each callee right after its caller
     void FinishCapture(const Surface& front);
-    void DetectHdr();
     void ResizeSwap();
     bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr);
     VkPresentModeKHR PresentMode(bool vsync);
@@ -756,13 +755,11 @@ private:
 
     bool colorspace_ext_ = false;  // the instance can ask swap chains for HDR10
     // Windows HDR on the window's display: the swap chain is HDR10, SDR encoded as Windows shows it, rather than left
-    // to the driver, whose SDR shows darker than Direct3D's
-    ComPtr<IDXGIFactory4> factory_;
-    HMONITOR hdr_mon_ = nullptr;
-    bool hdr_display_ = false;
+    // to the driver, whose SDR shows darker than Direct3D's; HDR OUTPUT stretches the highlights
+    HdrWatch hdr_watch_;
+    HdrDisplay hdr_;
     bool hdr_want_ = false;  // the swap chain was made for a display with Windows HDR on
     bool hdr_out_ = false;   // the swap chain is HDR10
-    float paper_nits_ = kDefaultPaperNits;
     Image out_[2];  // the frame and the panel, each drawn alone before they go out together
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
@@ -874,8 +871,8 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     GetClientRect(hwnd, &rc);
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 1));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
-    DetectHdr();
-    if (!CreateSwapChain(w, h, app::Get().vsync, hdr_display_) && !minimized_) return false;
+    hdr_ = hdr_watch_.Update();
+    if (!CreateSwapChain(w, h, app::Get().vsync, hdr_.on) && !minimized_) return false;
     Begin();
     CreateQueries();
     CreateDummies();
@@ -2864,22 +2861,6 @@ void VulkanBackend::FinishCapture(const Surface& front) {
     LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
 }
 
-// a factory made before Windows HDR was switched no longer tells
-void VulkanBackend::DetectHdr() {
-    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
-    if (factory_ && mon == hdr_mon_ && factory_->IsCurrent()) return;
-    hdr_mon_ = mon;
-    if (!factory_ || !factory_->IsCurrent()) {
-        factory_.Reset();
-        CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_));
-    }
-    DXGI_OUTPUT_DESC1 desc{};
-    bool found = factory_ && FindOutput(factory_.Get(), mon, desc);
-    hdr_display_ = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-    paper_nits_ = SdrWhiteNits(mon);
-    LOGR("Display HDR: %s, SDR white %.0f nits", hdr_display_ ? "on" : "off", paper_nits_);
-}
-
 void VulkanBackend::ResizeSwap() {
     RECT rc;
     GetClientRect(static_cast<HWND>(app::Window()), &rc);
@@ -2888,9 +2869,9 @@ void VulkanBackend::ResizeSwap() {
     bool vsync = app::Get().vsync;
     minimized_ = !w || !h;
     if (minimized_) return;
-    bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_ && hdr_display_ == hdr_want_;
+    bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_ && hdr_.on == hdr_want_;
     if (swapchain_ && !swap_stale_ && same) return;
-    CreateSwapChain(w, h, vsync, hdr_display_);
+    CreateSwapChain(w, h, vsync, hdr_.on);
 }
 
 // the old swap chain goes once the GPU is idle; hdr: HDR10 where the window can show it, else SDR
@@ -3068,7 +3049,8 @@ bool VulkanBackend::EnsureOutTargets() {
 
 // the frame and the panel each into a target of their own, then both into the swap chain image at SDR white
 void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
-    VkPipeline p = EnsurePassPipeline({kSdrHdr10Hlsl, "vs", "psmain", bb.format});
+    const char* hlsl = app::Get().hdr_output ? kHdr10Hlsl : kSdrHdr10Hlsl;
+    VkPipeline p = EnsurePassPipeline({hlsl, "vs", "psmain", bb.format});
     if (!p) return;
     for (Image& o : out_) ClearImage(o);
     SetBlitTarget(out_[0]);
@@ -3079,7 +3061,7 @@ void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
     Transition(out_[1], kReadOnly);
     SetBlitTarget(bb);
     const VkImageView views[kStages] = {out_[0].view, out_[1].view};
-    float c[4] = {paper_nits_};
+    float c[4] = {hdr_.paper, hdr_.peak};
     DrawFullScreen(p, c, sizeof(c), views);
 }
 
@@ -3158,7 +3140,7 @@ void VulkanBackend::Present(const Surface& front) {
     } else if (g_capture.exchange(false) && CaptureOn()) {
         StartCapture(cap_);
     }
-    DetectHdr();
+    hdr_ = hdr_watch_.Update();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);

@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <d3dcommon.h>
 #include <dxgi1_6.h>
+#include <wrl/client.h>
 
 #include <chrono>
 #include <cstdint>
@@ -318,5 +319,23 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
 // the output showing monitor mon, false when no adapter has it; Windows' SDR brightness there in nits
 bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);
 float SdrWhiteNits(HMONITOR mon);
+
+// HDR10 output: a display with Windows HDR on, its peak and SDR white in nits
+struct HdrDisplay {
+    bool on = false;
+    float peak = 1000;
+    float paper = kDefaultPaperNits;
+};
+// the window's display, looked up again when the window moves to another or Windows switches HDR; render thread
+class HdrWatch {
+public:
+    const HdrDisplay& Update();
+
+private:
+    Microsoft::WRL::ComPtr<IDXGIFactory4> factory_;  // one made before Windows HDR was switched no longer tells
+    HMONITOR mon_ = nullptr;
+    HdrDisplay display_;
+};
+bool HdrOn();  // any thread: what the last look up found
 
 }  // namespace gpu

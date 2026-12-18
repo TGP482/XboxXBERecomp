@@ -255,6 +255,9 @@ private:
     bool CreateDevice();
     bool CreateSwapChain(HWND hwnd);
     void CreateBackBufferView();
+    bool ResizeBackBuffers(uint32_t w, uint32_t h, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE space);
+    bool EnsureOutTargets();
+    void DrawHdr10Frame(Target* t);
     void CreateBuffers();
     void CreatePassStates();
 
@@ -377,6 +380,16 @@ private:
     bool ready_ = false;  // ImGui's renderer is set up
     uint32_t bb_w_ = 0;
     uint32_t bb_h_ = 0;
+    // HDR OUTPUT: the window's display, the back buffers asked for and had, the frame and panel drawn first
+    HdrWatch hdr_watch_;
+    HdrDisplay hdr_;
+    bool hdr_want_ = false;
+    bool hdr_out_ = false;
+    ComPtr<ID3D11Texture2D> out_[2];
+    ComPtr<ID3D11RenderTargetView> out_rtv_[2];
+    ComPtr<ID3D11ShaderResourceView> out_srv_[2];
+    uint32_t out_w_ = 0;
+    uint32_t out_h_ = 0;
 
     // vertices and indices in one ring, constants per draw
     ComPtr<ID3D11Buffer> ring_;
@@ -1820,17 +1833,34 @@ void D3D11Backend::ResizeSwap() {
     GetClientRect(hwnd, &rc);
     uint32_t w = std::max<LONG>(rc.right - rc.left, 1);
     uint32_t h = std::max<LONG>(rc.bottom - rc.top, 1);
-    if (w == bb_w_ && h == bb_h_) return;
+    bool hdr = hdr_.on && app::Get().hdr_output;
+    if (w == bb_w_ && h == bb_h_ && hdr == hdr_want_) return;
     // the context lets go of the back buffer first
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
     bb_rtv_.Reset();
     ctx_->Flush();
-    UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
-    if (FAILED(swap_->ResizeBuffers(kSwapBuffers, w, h, kBgra, flags))) LOGE("d3d11: back buffers not resized");
+    hdr_want_ = hdr;
+    hdr_out_ = hdr && ResizeBackBuffers(w, h, kHdr10Format, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+    if (!hdr_out_ && !ResizeBackBuffers(w, h, kBgra, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)) {
+        LOGE("d3d11: back buffers not resized");
+    }
+    if (hdr && !hdr_out_) LOGR("Display HDR: the swap chain can't show HDR10, SDR it is");
     CreateBackBufferView();
     bb_w_ = w;
     bb_h_ = h;
+}
+
+// false when the swap chain can't present in that colour space
+bool D3D11Backend::ResizeBackBuffers(uint32_t w, uint32_t h, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE space) {
+    UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    if (FAILED(swap_->ResizeBuffers(kSwapBuffers, w, h, fmt, flags))) return false;
+    ComPtr<IDXGISwapChain3> swap3;
+    if (FAILED(swap_.As(&swap3))) return space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    UINT support = 0;
+    swap3->CheckColorSpaceSupport(space, &support);
+    if (!(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)) return false;
+    return SUCCEEDED(swap3->SetColorSpace1(space));
 }
 
 void D3D11Backend::UploadGammaRamp() {
@@ -1877,12 +1907,70 @@ void D3D11Backend::RenderUi() {
 void D3D11Backend::DrawFrame(Target* t) {
     float black[4] = {0, 0, 0, 1};
     ctx_->ClearRenderTargetView(bb_rtv_.Get(), black);
-    ID3D11RenderTargetView* bb = bb_rtv_.Get();
-    ctx_->OMSetRenderTargets(1, &bb, nullptr);
+    if (hdr_out_ && EnsureOutTargets()) {
+        DrawHdr10Frame(t);
+    } else {
+        ID3D11RenderTargetView* bb = bb_rtv_.Get();
+        ctx_->OMSetRenderTargets(1, &bb, nullptr);
+        bound_rt_ = bound_ds_ = nullptr;
+        if (t) BlitFrame(*t);
+        RenderUi();
+    }
+    constants_held_ = false;
+}
+
+// HDR OUTPUT's frame and panel targets at the back buffers' size
+bool D3D11Backend::EnsureOutTargets() {
+    if (out_[1] && out_w_ == bb_w_ && out_h_ == bb_h_) return true;
+    out_w_ = bb_w_;
+    out_h_ = bb_h_;
+    for (int i = 0; i < 2; i++) {
+        out_rtv_[i].Reset();
+        out_srv_[i].Reset();
+        out_[i].Reset();
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = bb_w_;
+        d.Height = bb_h_;
+        d.MipLevels = d.ArraySize = 1;
+        d.Format = kBgra;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev_->CreateTexture2D(&d, nullptr, &out_[i])) ||
+            FAILED(dev_->CreateRenderTargetView(out_[i].Get(), nullptr, &out_rtv_[i])) ||
+            FAILED(dev_->CreateShaderResourceView(out_[i].Get(), nullptr, &out_srv_[i]))) {
+            LOGE("d3d11: no %ux%u HDR output target", bb_w_, bb_h_);
+            out_[1].Reset();
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr uint64_t kHdr10PassKey = 0x4D10;
+
+// the frame and the panel each into a target of their own, then both into the back buffer as HDR10
+void D3D11Backend::DrawHdr10Frame(Target* t) {
+    const Pass* pass = EnsurePass(kHdr10PassKey, kHdr10Hlsl, "vs", "psmain");
+    if (!pass) return;
+    float black[4] = {0, 0, 0, 1};
+    float clear[4] = {0, 0, 0, 0};
+    ctx_->ClearRenderTargetView(out_rtv_[0].Get(), black);
+    ctx_->ClearRenderTargetView(out_rtv_[1].Get(), clear);
+    ID3D11RenderTargetView* frame = out_rtv_[0].Get();
+    ctx_->OMSetRenderTargets(1, &frame, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
     if (t) BlitFrame(*t);
+    ID3D11RenderTargetView* panel = out_rtv_[1].Get();
+    ctx_->OMSetRenderTargets(1, &panel, nullptr);
     RenderUi();
-    constants_held_ = false;
+    SetBlitTarget(bb_rtv_.Get(), bb_w_, bb_h_);
+    ID3D11ShaderResourceView* views[2] = {out_srv_[0].Get(), out_srv_[1].Get()};
+    ctx_->PSSetShaderResources(0, 2, views);
+    float c[4] = {hdr_.paper, hdr_.peak};
+    BindPass(*pass, c, sizeof(c));
+    ctx_->Draw(3, 0);
+    ID3D11ShaderResourceView* none[2] = {};
+    ctx_->PSSetShaderResources(0, 2, none);
 }
 
 void D3D11Backend::ReleaseOldTextures() {
@@ -1918,6 +2006,7 @@ void D3D11Backend::Present(const Surface& front) {
     } else if (g_capture.exchange(false) && CaptureOn()) {
         StartCapture(cap_);
     }
+    hdr_ = hdr_watch_.Update();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);

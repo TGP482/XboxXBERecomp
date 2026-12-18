@@ -21,6 +21,8 @@ namespace gpu {
 namespace {
 
 constexpr float kSdrWhiteUnit = 0.08f;  // Windows' SDR white level: 1000 is 80 nits
+constexpr float kMaxPeakNits = 4000;     // brighter is a display without calibration reporting PQ's 10000
+std::atomic<bool> g_hdr_on{false};
 
 constexpr uint32_t kFmtD16 = 0x2C;     // D3DFMT_D16
 constexpr uint32_t kFmtLinD16 = 0x30;  // D3DFMT_LIN_D16
@@ -909,5 +911,27 @@ float SdrWhiteNits(HMONITOR mon) {
     }
     return kDefaultPaperNits;
 }
+
+const HdrDisplay& HdrWatch::Update() {
+    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
+    if (factory_ && mon == mon_ && factory_->IsCurrent()) return display_;
+    mon_ = mon;
+    if (!factory_ || !factory_->IsCurrent()) {
+        factory_.Reset();
+        CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_));
+    }
+    DXGI_OUTPUT_DESC1 desc{};
+    bool found = factory_ && FindOutput(factory_.Get(), mon, desc);
+    display_ = {};
+    display_.on = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    if (found && desc.MaxLuminance > 0 && desc.MaxLuminance <= kMaxPeakNits) display_.peak = desc.MaxLuminance;
+    display_.paper = SdrWhiteNits(mon);
+    g_hdr_on = display_.on;
+    LOGR("Display HDR: %s, peak %.0f nits, SDR white %.0f nits", display_.on ? "on" : "off", display_.peak,
+         display_.paper);
+    return display_;
+}
+
+bool HdrOn() { return g_hdr_on; }
 
 }  // namespace gpu

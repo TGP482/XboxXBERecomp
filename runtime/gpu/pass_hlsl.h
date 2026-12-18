@@ -77,4 +77,30 @@ float4 psmain(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
+// HDR OUTPUT: the frame's highlights stretched by inverse Reinhard on luminance towards the display's peak, the panel
+// over it at SDR white, into an HDR10 swap chain. p0: SDR white and peak nits
+inline constexpr const char* kHdr10Hlsl = R"(
+cbuffer P : register(b1) { float4 p0; };
+Texture2D frame : register(t0);
+Texture2D ui : register(t1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+static const float3 kLum = float3(0.2126, 0.7152, 0.0722);
+static const float3x3 k709To2020 = {0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956};
+float3 expand(float3 c, float most) { return c / (1 - dot(c, kLum) * (1 - 1 / most)); }
+float3 pq(float3 nits) {
+    float3 y = pow(saturate(nits / 10000), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
+}
+float4 psmain(float4 pos : SV_Position) : SV_Target {
+    int3 px = int3(pos.xy, 0);
+    float3 f = min(expand(pow(saturate(frame.Load(px).rgb), 2.2), max(p0.y / p0.x, 1)) * p0.x, p0.y);
+    float4 u = ui.Load(px);
+    float3 panel = pow(u.a > 0 ? saturate(u.rgb / u.a) : 0, 2.2) * p0.x;
+    return float4(pq(mul(k709To2020, lerp(f, panel, u.a))), 1);
+}
+)";
+
 }  // namespace gpu
