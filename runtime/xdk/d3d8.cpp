@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cwchar>
 #include <iterator>
@@ -103,6 +104,22 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #ifndef SYM_D3DDevice_DrawIndexedVerticesUP
 #define SYM_D3DDevice_DrawIndexedVerticesUP FFFFFE0C
 #define HAS_D3DDevice_DrawIndexedVerticesUP 0
+#endif
+#ifndef SYM_D3DDevice_Present
+#define SYM_D3DDevice_Present FFFFFE0D
+#define HAS_D3DDevice_Present 0
+#endif
+#ifndef SYM_D3DDevice_GetBackBuffer
+#define SYM_D3DDevice_GetBackBuffer FFFFFE0E
+#define HAS_D3DDevice_GetBackBuffer 0
+#endif
+#ifndef SYM_D3DDevice_GetDepthStencilSurface
+#define SYM_D3DDevice_GetDepthStencilSurface FFFFFE0F
+#define HAS_D3DDevice_GetDepthStencilSurface 0
+#endif
+#ifndef SYM_D3DDevice_SetVertexShaderConstant
+#define SYM_D3DDevice_SetVertexShaderConstant FFFFFE10
+#define HAS_D3DDevice_SetVertexShaderConstant 0
 #endif
 
 namespace d3d {
@@ -226,9 +243,36 @@ uint32_t NewSurface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bpp) {
     return hdr;
 }
 
+constexpr uint32_t kNoState = 0xFFFFFFFFu;
+
+// D3D_RenderState index of a 5849 numbered state, kNoState where this library has none (XDK 3911: fewer states)
+uint32_t GuestRs(uint32_t rs) {
+    if (XDK_RenderState_Deferred == xdk::kUnknown) return rs;
+    if (rs < gpu::kRsDeferredFirst) return rs < XDK_RenderState_Deferred ? rs : kNoState;
+    if (rs < gpu::kRsComplexFirst) {
+        uint32_t i = rs - gpu::kRsDeferredFirst;
+        return i < XDK_RenderState_DeferredCount ? XDK_RenderState_Deferred + i : kNoState;
+    }
+    uint32_t bit = rs - gpu::kRsComplexFirst;
+    if (XDK_RenderState_ComplexAbsent >> bit & 1) return kNoState;
+    return XDK_RenderState_Complex + bit - std::popcount(XDK_RenderState_ComplexAbsent & ((1u << bit) - 1));
+}
+
+// the 5849 number of a D3D_RenderState index, kRsMax where it maps to none
+uint32_t HostRs(uint32_t guest) {
+    if (XDK_RenderState_Deferred == xdk::kUnknown) return guest;
+    for (uint32_t rs = 0; rs < gpu::kRsMax; rs++) {
+        if (GuestRs(rs) == guest) return rs;
+    }
+    return gpu::kRsMax;
+}
+
 void SyncDeferred() {
     // deferred states live in the title's memory, the inline SetRenderState and SetTextureStageState write them
-    for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) g_state.rs[i] = R32(kRenderState + i * 4);
+    for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) {
+        uint32_t g = GuestRs(i);
+        if (g != kNoState) g_state.rs[i] = R32(kRenderState + g * 4);
+    }
     for (int s = 0; s < 4; s++)
         for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) g_state.tss[s][i] = R32(kTextureState + (s * kStageStates + i) * 4);
 }
@@ -263,7 +307,8 @@ void UpdateViewportConstants() {
 
 void SetComplex(uint32_t rs, uint32_t v) {
     g_state.rs[rs] = v;
-    W32(kRenderState + rs * 4, v);
+    uint32_t g = GuestRs(rs);
+    if (g != kNoState) W32(kRenderState + g * 4, v);
 }
 
 // The library's default render and texture stage states; its pushes land in the scratch buffer
@@ -314,8 +359,9 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};
     SetDev(kDevRenderTarget, g_buffers[1]);
     SetDev(kDevDepth, g_depth);
-    SetDev(kDevBackBuffer, g_buffers[1]);
-    SetDev(kDevFrontBuffer, g_buffers[1]);
+    // XDK 3911 keeps the surfaces inside the device, with no pointers to them
+    if (kDevBackBuffer != xdk::kUnknown) SetDev(kDevBackBuffer, g_buffers[1]);
+    if (kDevFrontBuffer != xdk::kUnknown) SetDev(kDevFrontBuffer, g_buffers[1]);
     float one = 1.0f, zs = g_depth && (R32(g_depth + 12) >> 8 & 0xFF) == 0x30 ? 65535.0f : 16777215.0f;
     std::memcpy(HostPtr(kDevice + kDevSuperX), &one, 4);
     std::memcpy(HostPtr(kDevice + kDevSuperY), &one, 4);
@@ -378,8 +424,8 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     XDK_REQUIRE("d3d", XDK_KEY(CDevice_Push), XDK_KEY(CDevice_PushThreshold), XDK_KEY(CDevice_BaseVertex),
                 XDK_KEY(CDevice_IndexBuffer), XDK_KEY(CDevice_ZScale), XDK_KEY(CDevice_SuperSampleX),
                 XDK_KEY(CDevice_SuperSampleY), XDK_KEY(CDevice_Transforms), XDK_KEY(CDevice_Textures),
-                XDK_KEY(CDevice_RenderTarget), XDK_KEY(CDevice_Depth), XDK_KEY(CDevice_BackBuffer),
-                XDK_KEY(CDevice_FrontBuffer), XDK_KEY(CDevice_SwapCount), XDK_KEY(CDevice_Size),
+                XDK_KEY(CDevice_RenderTarget), XDK_KEY(CDevice_Depth), XDK_KEY(CDevice_SwapCount),
+                XDK_KEY(CDevice_Size),
                 XDK_KEY(DirtyFlags_Texture), XDK_KEY(TextureState_Stage), XDK_KEY(Stream_Size),
                 XDK_KEY(Stream_Stride), XDK_KEY(Stream_Buffer));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -605,11 +651,17 @@ HLE_STDCALL(D3DDevice_SetRenderTargetFast, 3) {
     return 0;
 }
 
-HLE_STDCALL(D3DDevice_GetBackBuffer2, 1) {
-    int32_t i = int32_t(a[0]);
+static uint32_t BackBuffer(int32_t i) {
     uint32_t s = i < 0 ? g_buffers[0] : g_buffers[std::min<uint32_t>(uint32_t(i) + 1, g_buffer_count - 1)];
     W32(s, R32(s) + 1);
     return s;
+}
+
+HLE_STDCALL(D3DDevice_GetBackBuffer2, 1) { return BackBuffer(int32_t(a[0])); }
+// XDK 3911: (index, type, out), returns an HRESULT
+HLE_STDCALL(D3DDevice_GetBackBuffer, 3) {
+    W32(a[2], BackBuffer(int32_t(a[0])));
+    return 0;
 }
 
 HLE_STDCALL(D3DDevice_GetRenderTarget2, 0) {
@@ -618,17 +670,25 @@ HLE_STDCALL(D3DDevice_GetRenderTarget2, 0) {
     return s;
 }
 
-HLE_STDCALL(D3DDevice_GetDepthStencilSurface2, 0) {
+static uint32_t DepthSurface() {
     uint32_t s = Dev(kDevDepth);
     if (s) W32(s, R32(s) + 1);
     return s;
+}
+
+HLE_STDCALL(D3DDevice_GetDepthStencilSurface2, 0) { return DepthSurface(); }
+// XDK 3911: (out), D3DERR_NOTFOUND without a depth buffer
+HLE_STDCALL(D3DDevice_GetDepthStencilSurface, 1) {
+    uint32_t s = DepthSurface();
+    W32(a[0], s);
+    return s ? 0 : 0x88760866u;
 }
 
 namespace {
 std::atomic<uint32_t> g_presents{0};
 }  // namespace
 
-HLE_STDCALL(D3DDevice_Swap, 1) {
+static uint32_t SwapFrame() {
     app::SplashFirstFrame();
     // handed over from the previous instance: the window opens on the second frame, the first picture with
     // anything drawn over it right after
@@ -666,6 +726,13 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     uint32_t n = Dev(kDevSwapCount) + 1;
     SetDev(kDevSwapCount, n);
     return n;
+}
+
+HLE_STDCALL(D3DDevice_Swap, 1) { return SwapFrame(); }
+// XDK 3911: (source, dest, window, dirty), all ignored as on the console
+HLE_STDCALL(D3DDevice_Present, 4) {
+    SwapFrame();
+    return 0;
 }
 
 HLE_STDCALL(D3DDevice_Clear, 6) {
@@ -727,11 +794,11 @@ HLE_FASTCALL(D3DDevice_SetRenderState_Simple, 0) {
 }
 
 HLE_STDCALL(D3DDevice_SetRenderStateNotInline, 2) {
-    uint32_t rs = a[0], v = a[1];
+    uint32_t guest = a[0], v = a[1], rs = HostRs(guest);
     if (rs < gpu::kRsDeferredFirst) {
-        uint32_t method = R32(kSimpleEncode + rs * 4) & 0x1FFC;
+        uint32_t method = R32(kSimpleEncode + guest * 4) & 0x1FFC;
         SetSimple(method, v);
-        W32(kRenderState + rs * 4, v);  // titles read their states back from the library's table
+        W32(kRenderState + guest * 4, v);  // titles read their states back from the library's table
     } else if (rs < gpu::kRsMax) {
         SetComplex(rs, v);
     }
@@ -987,6 +1054,15 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
 HLE_FASTCALL(D3DDevice_SetVertexShaderConstant1Fast, 0) {
     uint32_t reg = a[0];
     if (reg < 192) std::memcpy(g_state.vsc[reg].data(), HostPtr(a[1]), 16);
+    return 0;
+}
+
+// XDK 3911: (register -96..95, data, vector count), the library adds the 96
+HLE_STDCALL(D3DDevice_SetVertexShaderConstant, 3) {
+    uint32_t reg = a[0] + 96, src = a[1], count = a[2];
+    for (uint32_t i = 0; i < count && reg + i < 192; i++) {
+        std::memcpy(g_state.vsc[reg + i].data(), HostPtr(src + i * 16), 16);
+    }
     return 0;
 }
 

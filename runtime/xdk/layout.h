@@ -180,3 +180,20 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_XPP_Previous
 #define XDK_XPP_Previous 0xFFFFFFFFu
 #endif
+// render state numbers older libraries give D3D_RenderState, where they are not 5849's
+#ifndef XDK_RenderState_Deferred
+#define XDK_RenderState_Deferred 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_DeferredCount
+#define XDK_RenderState_DeferredCount 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_Complex
+#define XDK_RenderState_Complex 0xFFFFFFFFu
+#endif
+#ifndef XDK_RenderState_ComplexAbsent
+#define XDK_RenderState_ComplexAbsent 0u
+#endif
+// 1 where DirectSound takes mix bins as a mask (XDK 3911), not a DSMIXBINS list
+#ifndef XDK_MixBins_Mask
+#define XDK_MixBins_Mask 0u
+#endif
