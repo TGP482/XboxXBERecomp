@@ -75,6 +75,9 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_CDevice_Palettes
 #define XDK_CDevice_Palettes 0xFFFFFFFFu
 #endif
+#ifndef XDK_CDevice_ReportPages
+#define XDK_CDevice_ReportPages 0xFFFFFFFFu
+#endif
 #ifndef XDK_CDevice_RenderTarget
 #define XDK_CDevice_RenderTarget 0xFFFFFFFFu
 #endif
