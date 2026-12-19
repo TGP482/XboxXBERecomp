@@ -121,6 +121,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_SetVertexShaderConstant FFFFFE10
 #define HAS_D3DDevice_SetVertexShaderConstant 0
 #endif
+#ifndef SYM_D3DDevice_GetVisibilityTestResult
+#define SYM_D3DDevice_GetVisibilityTestResult FFFFFE11
+#define HAS_D3DDevice_GetVisibilityTestResult 0
+#endif
 
 namespace d3d {
 
@@ -144,7 +148,7 @@ constexpr uint32_t kDevPush = XDK_CDevice_Push, kDevThreshold = XDK_CDevice_Push
                    kDevBackBuffer = XDK_CDevice_BackBuffer, kDevFrontBuffer = XDK_CDevice_FrontBuffer,
                    kDevZScale = XDK_CDevice_ZScale, kDevSuperX = XDK_CDevice_SuperSampleX,
                    kDevSuperY = XDK_CDevice_SuperSampleY, kDevTransforms = XDK_CDevice_Transforms,
-                   kDevPalettes = XDK_CDevice_Palettes;
+                   kDevPalettes = XDK_CDevice_Palettes, kDevReportPages = XDK_CDevice_ReportPages;
 constexpr uint32_t kStageStates = XDK_TextureState_Stage, kStreamSize = XDK_Stream_Size;
 
 gpu::State g_state;
@@ -546,6 +550,27 @@ HLE_STDCALL(D3D_KickOffAndWaitForIdle, 0) {
     return 0;
 }
 HLE_FASTCALL(CDevice_KickOff, 0) { return 0; }
+// (index, result, time stamp): titles spin on it until the report lands, so a pending one runs the commands first
+HLE_STDCALL(D3DDevice_GetVisibilityTestResult, 3) {
+    XDK_REQUIRE("d3d", XDK_KEY(CDevice_ReportPages));
+    constexpr uint32_t kSlotSize = 16, kCount = 8, kStatus = 12, kPending = 0xFFFFFFFFu;
+    constexpr uint32_t kTestIncomplete = 0x88760828u, kFail = 0x80004005u;
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    uint32_t page = Dev(kDevReportPages + (a[0] >> 8) * 4);
+    if (!page) return kFail;
+    uint32_t slot = page + (a[0] & 0xFF) * kSlotSize;
+    if (R32(slot + kStatus) == kPending) {
+        Walk(Dev(kDevPush));
+        if (g_backend) g_backend->Flush();
+    }
+    if (R32(slot + kStatus) == kPending) return kTestIncomplete;
+    W32(a[1], R32(slot + kCount));
+    if (a[2]) {
+        W32(a[2], R32(slot));
+        W32(a[2] + 4, R32(slot + 4));
+    }
+    return 0;
+}
 
 HLE_STDCALL(D3DDevice_MakeSpace, 0) {
     LOG_FIRST(16, "d3d: MakeSpace from %08X, some caller still pushes hardware commands", R32(ctx.esp));
