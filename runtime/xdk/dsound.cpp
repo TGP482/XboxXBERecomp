@@ -12,6 +12,7 @@
 
 #include "audio/audio.h"
 #include "xbe/xbe.h"
+#include "xdk/dsound.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
@@ -165,6 +166,22 @@ X86Func* Find(uint32_t guest);
 #ifndef SYM_DirectSoundGetSampleTime
 #define SYM_DirectSoundGetSampleTime FFFFFF22
 #define HAS_DirectSoundGetSampleTime 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetMode
+#define SYM_CDirectSoundStream_SetMode FFFFFF23
+#define HAS_CDirectSoundStream_SetMode 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeAngles
+#define SYM_CDirectSoundStream_SetConeAngles FFFFFF24
+#define HAS_CDirectSoundStream_SetConeAngles 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeOrientation
+#define SYM_CDirectSoundStream_SetConeOrientation FFFFFF25
+#define HAS_CDirectSoundStream_SetConeOrientation 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeOutsideVolume
+#define SYM_CDirectSoundStream_SetConeOutsideVolume FFFFFF26
+#define HAS_CDirectSoundStream_SetConeOutsideVolume 0
 #endif
 
 namespace {
@@ -815,6 +832,29 @@ void SetBinVolumes(Voice& v, uint32_t mixbins) {
     uint32_t n = std::min<uint32_t>(R32(mixbins), 32), pairs = R32(mixbins + 4);
     for (uint32_t i = 0; i < n; i++) v.bin_mb[R32(pairs + i * 8) & 31] = int32_t(R32(pairs + i * 8 + 4));
 }
+// XDK 3911 mask: bit n is mix bin n, at full volume
+void SetBinMask(Voice& v, uint32_t mask) {
+    v.nbins = 0;
+    for (uint32_t bin = 0; bin < 32 && v.nbins < 8; bin++) {
+        if (!(mask >> bin & 1)) continue;
+        v.bin[v.nbins++] = uint8_t(bin);
+        v.bin_mb[bin] = 0;
+    }
+}
+// XDK 3911 volumes: one per bit of the mask, in bit order
+void SetBinMaskVolumes(Voice& v, uint32_t mask, uint32_t volumes) {
+    if (!volumes) return;
+    uint32_t k = 0;
+    for (uint32_t bin = 0; bin < 32; bin++) {
+        if (mask >> bin & 1) v.bin_mb[bin] = int32_t(R32(volumes + k++ * 4));
+    }
+}
+// the mix bins argument as this library passes it
+void SetBinsArg(Voice& v, uint32_t mixbins) {
+    if (XDK_MixBins_Mask) SetBinMask(v, mixbins);
+    else SetBins(v, mixbins);
+}
+constexpr uint32_t kMixBinVolumeArgs = XDK_MixBins_Mask ? 3 : 2;  // 3911 adds the volume array
 // The library copies only the dwords whose flag is set: 1 [1], 2 [2], 4 [3,4], 8 [5,6], 0x10 [7,8], 0x20 [9],
 // 0x40 [10,11], 0x80 [12,13]
 void ReadVoiceData(Voice& v, uint32_t data) {
@@ -867,7 +907,7 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     v.obj = obj;
     uint32_t flags = R32(desc + 4), bytes = R32(desc + 8);  // DSBUFFERDESC: size, flags, bytes, format, mix bins
     ReadFormat(v, R32(desc + 12));
-    SetBins(v, R32(desc + 16));
+    SetBinsArg(v, R32(desc + 16));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
@@ -927,6 +967,8 @@ static void AuditExports() {
         SYM(CDirectSoundStream_SetMinDistance), SYM(CDirectSoundStream_SetPosition), SYM(CDirectSoundStream_SetVelocity),
         SYM(CDirectSoundStream_SetI3DL2Source), SYM(IDirectSoundStream_SetEG),
         SYM(IDirectSound_CreateSoundStream), SYM(CDirectSoundStream_PauseEx), SYM(CDirectSoundStream_SetRolloffFactor),
+        SYM(CDirectSoundStream_SetMode), SYM(CDirectSoundStream_SetConeAngles), SYM(CDirectSoundStream_SetConeOrientation),
+        SYM(CDirectSoundStream_SetConeOutsideVolume),
         SYM(IDirectSoundBuffer_AddRef), SYM(IDirectSoundBuffer_GetVoiceProperties),
         SYM(IDirectSoundBuffer_Set3DVoiceData), SYM(IDirectSoundBuffer_Use3DVoiceData),
         SYM(IDirectSoundBuffer_SetPitch), SYM(IDirectSoundBuffer_SetLFO),
@@ -1285,12 +1327,13 @@ BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
 }
-BUFFER(SetMixBinVolumes, 2) {
-    SetBinVolumes(v, a[1]);
+BUFFER(SetMixBinVolumes, kMixBinVolumeArgs) {
+    if (XDK_MixBins_Mask) SetBinMaskVolumes(v, a[1], a[2]);
+    else SetBinVolumes(v, a[1]);
     return 0;
 }
 BUFFER(SetMixBins, 2) {
-    SetBins(v, a[1]);
+    SetBinsArg(v, a[1]);
     return 0;
 }
 BUFFER(SetMaxDistance, 3) {
@@ -1375,7 +1418,7 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     ReadFormat(v, R32(desc + 8));
     v.callback = R32(desc + 12);
     v.context = R32(desc + 16);
-    SetBins(v, R32(desc + 20));
+    SetBinsArg(v, R32(desc + 20));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
     v.headroom = DefaultHeadroom(flags);
     W32(out, obj);
@@ -1515,12 +1558,13 @@ STREAM(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
 }
-STREAM(SetMixBinVolumes, 2) {
-    SetBinVolumes(v, a[1]);
+STREAM(SetMixBinVolumes, kMixBinVolumeArgs) {
+    if (XDK_MixBins_Mask) SetBinMaskVolumes(v, a[1], a[2]);
+    else SetBinVolumes(v, a[1]);
     return 0;
 }
 STREAM(SetMixBins, 2) {
-    SetBins(v, a[1]);
+    SetBinsArg(v, a[1]);
     return 0;
 }
 STREAM(SetMaxDistance, 3) {
@@ -1538,7 +1582,21 @@ STREAM(SetPosition, 5) {
 STREAM(SetVelocity, 5) { return 0; }
 // (this, factor, apply): attenuation keeps the default factor of 1, like the listener's
 STREAM(SetRolloffFactor, 3) { return 0; }
+STREAM(SetMode, 3) {
+    v.mode = a[1];
+    return 0;
+}
+// cones are not mixed, as with the buffers' SetEG
+STREAM(SetConeAngles, 4) { return 0; }
+STREAM(SetConeOrientation, 5) { return 0; }
+STREAM(SetConeOutsideVolume, 3) { return 0; }
 STREAM(SetI3DL2Source, 3) {
     SetSource(v, a[1]);
     return 0;
+}
+
+bool dsound::StreamPlaying(uint32_t stream) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Voice* v = Find(stream);
+    return v && v->active && !v->paused;
 }
