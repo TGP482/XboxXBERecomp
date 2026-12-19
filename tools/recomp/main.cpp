@@ -52,7 +52,8 @@ static bool ParseExit(const toml::node* n, Hook::Exit& e) {
 //     exports X86Symbols, every name's address in this image
 //   [names] name = address  the game's own functions the host replaces or calls, with [xbe] named
 //   [abi] name = ["esi", "stack", ...]  where a [symbols] function takes each API argument when the image does not
-//     use the convention the host declares: a register, or "stack" for the next stack slot, which the callee pops
+//     use the convention the host declares: a register, or "stack" for the next stack slot, which the callee pops;
+//     "skip" is a stack slot the callee pops that holds no API argument
 static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_dir) {
     toml::table t;
     try {
@@ -123,9 +124,11 @@ static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_di
             std::vector<std::string> locs;
             for (auto& x : *a) {
                 std::string s = x.value<std::string>().value_or("");
-                static const std::set<std::string> known{"stack", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"};
-                if (!known.count(s)) return fail("\"" + s + "\" is not stack, eax, ebx, ecx, edx, esi, edi or ebp");
-                if (s != "stack" && std::count(locs.begin(), locs.end(), s)) return fail(s + " holds two arguments");
+                static const std::set<std::string> known{"stack", "skip", "eax", "ebx", "ecx", "edx", "esi", "edi",
+                                                         "ebp"};
+                if (!known.count(s)) return fail("\"" + s + "\" is not a register, stack or skip");
+                bool slot = s == "stack" || s == "skip";
+                if (!slot && std::count(locs.begin(), locs.end(), s)) return fail(s + " holds two arguments");
                 locs.push_back(s);
             }
             cfg.abi[name] = locs;

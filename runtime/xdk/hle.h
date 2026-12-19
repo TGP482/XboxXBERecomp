@@ -71,11 +71,12 @@ using Va = uint32_t;
 // Argument maps. A library built with link time code generation may take a function's arguments in registers. The
 // config's [abi] says where each API argument of such a function is, image_symbols.h lists the maps as IMAGE_ABI,
 // and the macros below read arguments and pop the stack by them. A name without a map keeps the declared convention.
+// skip is a stack slot the callee pops that holds no API argument.
 #ifndef IMAGE_ABI
 #define IMAGE_ABI(X)
 #endif
 namespace hle {
-enum Loc : uint8_t { stack, eax, ecx, edx, ebx, esi, edi, ebp };
+enum Loc : uint8_t { stack, eax, ecx, edx, ebx, esi, edi, ebp, skip };
 constexpr int kMaxArgs = 16;
 struct Map {
     bool mapped = false;
@@ -86,6 +87,10 @@ constexpr Map Make(std::initializer_list<Loc> locs) {
     Map m;
     m.mapped = true;
     for (Loc l : locs) {
+        if (l == skip) {
+            m.pops++;
+            continue;
+        }
         m.loc[m.n] = l;
         m.slot[m.n++] = m.pops;
         if (l == stack) m.pops++;
@@ -131,13 +136,14 @@ struct Args {
 inline uint32_t Call(X86Context& ctx, uint32_t fn, const Map& m, std::initializer_list<uint32_t> args) {
     if (args.size() != m.n) x86_trap(ctx, fn, "host call and [abi] map differ in argument count");
     uint32_t saved[8] = {0, ctx.eax, ctx.ecx, ctx.edx, ctx.ebx, ctx.esi, ctx.edi, ctx.ebp};
-    uint32_t pushed[kMaxArgs] = {}, n = 0, i = 0;
+    // skipped slots are pushed as 0
+    uint32_t pushed[kMaxArgs] = {}, i = 0;
     for (uint32_t v : args) {
-        if (m.loc[i] == stack) pushed[n++] = v;
+        if (m.loc[i] == stack) pushed[m.slot[i]] = v;
         else ctx.*kReg[m.loc[i]] = v;
         i++;
     }
-    uint32_t r = ::kernel::CallGuest(ctx, fn, pushed, n);
+    uint32_t r = ::kernel::CallGuest(ctx, fn, pushed, m.pops);
     for (int k = 1; k < 8; k++) ctx.*kReg[k] = saved[k];
     return r;
 }
