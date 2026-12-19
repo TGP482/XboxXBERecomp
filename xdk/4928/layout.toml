@@ -23,6 +23,7 @@ CDevice_Flags             = 0x8    # Direct3D_CreateDevice 0x1F2E2E ors Behavior
 CDevice_Time              = 0x30   # D3D_SetFence 0x1F38CD reads it
 CDevice_PixelShader       = 0x370  # D3DDevice_SetPixelShader 0x1F2F08 stores the handle
 CDevice_VertexShader      = 0x380  # the device init 0x1F5FC8 stores the FVF shader 0x1FD7F8, SetVertexShader 0x1F28A8
+CDevice_VertexShaderHandle = 0x384  # SetVertexShader 0x1F28AE stores the handle, GetVertexShader 0x1F2365 returns it
 CDevice_BackBufferScale   = 0x528  # D3D_InitDefaultState 0x1F56DA stores the X scale as a float
 CDevice_Viewport          = 0xA90  # D3DDevice_SetViewport 0x1EF50B stores X, GetViewport 0x1EECDB copies 6 dwords
 CDevice_ScreenSpaceOffset = 0xAA8  # D3DDevice_SetScreenSpaceOffset 0x1EFEE3 stores x + 0.53125

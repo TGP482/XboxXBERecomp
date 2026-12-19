@@ -22,6 +22,7 @@ CDevice_Flags             = 0x8    # Direct3D_CreateDevice 0x25F9F0 ors Behavior
 CDevice_Time              = 0x2C   # D3D_BlockOnResource 0x261650 waits on it
 CDevice_PixelShader       = 0x784  # D3DDevice_SetRenderState_TextureFactor 0x259110 tests it
 CDevice_VertexShader      = 0x794  # the device init 0x262FD1 stores the FVF shader object 0x26CF58
+CDevice_VertexShaderHandle = 0x798  # D3DDevice_SetVertexShader 0x25D387 stores the handle (GTA3)
 CDevice_BackBufferScale   = 0x96C  # 0x2608C0 stores the X scale as a float, the Y scale at +4
 CDevice_Viewport          = 0xEE0  # the viewport push 0x259C80 reads X, Y
 CDevice_ScreenSpaceOffset = 0xEF8  # D3DDevice_SetScreenSpaceOffset 0x25BC50

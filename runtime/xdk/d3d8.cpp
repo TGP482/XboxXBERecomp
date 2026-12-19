@@ -1061,6 +1061,8 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
     Walk(Dev(kDevPush));  // older pushed program starts first
     uint32_t h = a[0];
     g_state.vs_handle = h;
+    // titles cache the handle GetVertexShader returns to skip redundant material setup
+    if (XDK_CDevice_VertexShaderHandle != xdk::kUnknown) SetDev(XDK_CDevice_VertexShaderHandle, h);
     g_state.vs = nullptr;
     if (h & 1) {
         auto it = g_vs.find(h);

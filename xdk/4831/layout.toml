@@ -22,6 +22,7 @@ CDevice_Flags             = 0x8    # Direct3D_CreateDevice 0x1004DE ors Behavior
 CDevice_Time              = 0x30   # D3D_SetFence 0x1065BD pushes it, 0x106633 adds 2
 CDevice_PixelShader       = 0x370  # D3DDevice_SetPixelShader 0x10A048 stores the handle
 CDevice_VertexShader      = 0x380  # the device init 0x105F18 stores the FVF shader object 0x111E40, D3DDevice_SetVertexShader 0x102BB8 the current one
+CDevice_VertexShaderHandle = 0x384  # D3DDevice_SetVertexShader 0x102BBE stores the handle (Nightfire default.xbe)
 CDevice_BackBufferScale   = 0x528  # the frame buffer init 0x10562A stores the X scale as a float, 0x105643 the Y scale at +4
 CDevice_Viewport          = 0xA90  # D3DDevice_SetViewport 0x103E4B to 0x103E6F stores X, Y, Width, Height, MinZ, MaxZ
 CDevice_ScreenSpaceOffset = 0xAA8  # D3DDevice_SetScreenSpaceOffset 0x1043A3 stores x + 0.53125, 0x1043B3 y + 0.53125 at +4
