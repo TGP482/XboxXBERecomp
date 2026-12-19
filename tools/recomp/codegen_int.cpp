@@ -415,13 +415,17 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
         case ZYDIS_MNEMONIC_CLD: Line("\tctx.df = 0;"); return true;
         case ZYDIS_MNEMONIC_STD: Line("\tctx.df = 1;"); return true;
 
-        case ZYDIS_MNEMONIC_PUSH:
-            if (ops[0].size == 16 && ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+        case ZYDIS_MNEMONIC_PUSH: {
+            // push ds, es, fs, gs moves esp by 4 in 32 bit code, as the matching pop does
+            bool sreg = ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ops[0].reg.value >= ZYDIS_REGISTER_ES &&
+                        ops[0].reg.value <= ZYDIS_REGISTER_GS;
+            if (ops[0].size == 16 && ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE && !sreg) {
                 emit(F("uint16_t v = (uint16_t)(%s); ctx.esp -= 2; X86_MEM16(ctx.esp) = v;", Read(ops[0], ea).c_str()));
             } else {
                 emit(F("uint32_t v = (uint32_t)(%s); X86_PUSH32(v);", Read(ops[0], ea).c_str()));
             }
             return true;
+        }
         case ZYDIS_MNEMONIC_POP:
             if (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ops[0].reg.value >= ZYDIS_REGISTER_ES && ops[0].reg.value <= ZYDIS_REGISTER_GS) {
                 Line("\tctx.esp += 4;");
