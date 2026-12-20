@@ -2472,7 +2472,7 @@ SamplerDesc StageSampler(const State& s, int i, const DrawTextures& stages, bool
 void VulkanBackend::SetTextureViewsAndSamplers(const State& s, const Assembled& a, const DrawTextures& stages,
                                                Bindings& b) {
     bool fixed = !a.pretransformed && !((s.vs_handle & 1) && s.vs && !s.vs->program.empty());
-    bool clamp = AnyStageWraps(s) && UnitTexcoords(a);
+    bool clamp = AnyStageWraps(s) && UnitTexcoords(a) && !ProgramMovesTexcoords(s);
     uint32_t aniso = app::Get().aniso;
     for (int i = 0; i < int(kStages); i++) {
         b.views[i] = stages.view[i] ? stages.view[i] : dummy_[stages.info[i].kind].view;

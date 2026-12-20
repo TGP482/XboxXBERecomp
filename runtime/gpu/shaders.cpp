@@ -746,6 +746,35 @@ bool SeparableClipDepth(const std::vector<uint32_t>& prog) {
     return z == 1 && w == 1;
 }
 
+constexpr uint32_t kMuxInput = 2;
+constexpr uint32_t kOpMov = 1;                             // MAC and ILU
+constexpr uint32_t kOutTexcoord0 = 9, kOutTexcoord3 = 12;  // kOut
+
+// the instruction writes a texture coordinate that is not a plain copy of an input register
+bool MovesTexcoord(const Tok& k) {
+    uint32_t out = k.f(3, 3, 8) & 0xF;
+    bool to_output = k.f(3, 12, 4) && k.f(3, 11, 1);
+    if (!to_output || out < kOutTexcoord0 || out > kOutTexcoord3) return false;
+    // an output takes the ILU's result (operand C) or the MAC's (a mov reads operand A)
+    bool use_ilu = k.f(3, 2, 1) == 1;
+    uint32_t op = use_ilu ? k.f(1, 25, 3) : k.f(1, 21, 4);
+    uint32_t mux = use_ilu ? k.f(3, 28, 2) : k.f(2, 26, 2);
+    bool negated = use_ilu ? k.f(2, 10, 1) : k.f(1, 8, 1);
+    bool writes = op && (use_ilu || op != kMacArl);
+    return writes && (op != kOpMov || mux != kMuxInput || negated);
+}
+
+bool ProgramMovesTexcoords(const State& s) {
+    if (!(s.vs_handle & 1) || !s.vs) return false;
+    const std::vector<uint32_t>& prog = s.vs->program;
+    for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
+        Tok k{&prog[n]};
+        if (MovesTexcoord(k)) return true;
+        if (k.f(3, 0, 1)) break;  // last instruction
+    }
+    return false;
+}
+
 // at the dp4 or dph of clip z or w, the epilogue's copy of its vector and row
 std::string ClipSnapshot(const Tok& k, const std::string& a, const std::string& b) {
     PosLanes p = WrittenPosLanes(k);
