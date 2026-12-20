@@ -53,6 +53,10 @@ std::string SpriteSizeHlsl(std::string s) {
 }
 
 constexpr uint32_t kZUseW = 2;  // D3DZB_USEW
+// the console's D3DCMP_EQUAL and D3DCMP_LESSEQUAL
+constexpr uint32_t kZEqual = 0x202;
+constexpr uint32_t kZLessEqual = 0x203;
+constexpr int32_t kEqualBias = 1 << 13;  // 2^-10 of the depth, over the two transforms' rounding
 
 bool OffsetsPolygons(const State& s, Topology topology) {
     return topology == Topology::Triangles && SimpleState(s, kMSolidOffsetEnable);
@@ -184,13 +188,14 @@ constexpr uint32_t kMClipMax = 0x398;
 constexpr float kFallbackNear = 1.0f / 65536;  // of the far w, when no range is known
 
 // Fixed function clip w is the host's view depth over the projection's range; a program's is in buffer units up to
-// zscale, its near end the clip minimum the title sent
+// zscale, its near end the projection's scaled as GetProjectionViewportMatrix scales clip w, so both kinds of draw
+// meet at the same depth; without a projection range, the clip minimum the title sent
 WRange DrawWRange(const State& s, bool program) {
-    WRange r{0, s.zscale};
-    if (!program) {
-        r = ProjectionWRange(s.transforms[kTsProjection].data());
-    } else if (SimpleState(s, kMClipMax)) {
-        r.near_w = Bits(SimpleState(s, kMClipMin));
+    WRange r = ProjectionWRange(s.transforms[kTsProjection].data());
+    if (program) {
+        bool ranged = r.near_w > 0;
+        r = {r.near_w / r.far_w * s.zscale, s.zscale};
+        if (!ranged && SimpleState(s, kMClipMax)) r.near_w = Bits(SimpleState(s, kMClipMin));
     }
     if (r.near_w <= 0 || r.near_w >= r.far_w) r.near_w = r.far_w * kFallbackNear;
     return r;
@@ -218,11 +223,14 @@ double PerfMs(PerfClock::time_point t) {
 
 Perf g_perf;
 
-// F3 captures only with diag::CaptureDir set
-bool CaptureOn() {
-    if (diag::CaptureDir().empty()) LOG_FIRST(1, "capture: set XBE_CAPTURE_DIR");
-    return !diag::CaptureDir().empty();
+// F3 always captures: under XBE_CAPTURE_DIR when set, captures beside the exe otherwise
+bool CaptureOn() { return true; }
+
+namespace {
+std::filesystem::path CaptureRoot() {
+    return diag::CaptureDir().empty() ? std::filesystem::path("captures") : diag::CaptureDir();
 }
+}  // namespace
 
 float Bits(uint32_t v) {
     float f;
@@ -445,6 +453,14 @@ void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, P
     }
     // polygon offset: the slope here, toward the camera is up on reversed depth; the units are in ReversedDepthHlsl
     if (OffsetsPolygons(s, a.topology)) k.zslope = -HostSlopeScale(s, ds);
+    // an EQUAL pass whose depth another transform path wrote never matches it bit for bit, nor where a title adds
+    // the console's pixel offset itself: in front or level, nudged toward the camera by more than both
+    bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
+    if (k.zen && k.zfunc == kZEqual && !k.zwrite && (program || a.pretransformed)) {
+        k.zfunc = kZLessEqual;
+        k.zbias = kEqualBias;
+        k.zslope = ds ? float(ds->w) / ds->gw : 1.0f;
+    }
 }
 
 void KeyRasterizer(const State& s, const Assembled& a, PsoKey& k) {
@@ -792,7 +808,7 @@ void StartCapture(CaptureLog& cap) {
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
     std::error_code ec;
-    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
+    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / CaptureRoot() / stamp, ec);
     std::filesystem::create_directories(cap.dir, ec);
     cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
     cap.i = cap.rt = 0;
