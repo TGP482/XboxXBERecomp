@@ -28,6 +28,7 @@ struct Target : TargetBase {
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     Microsoft::WRL::ComPtr<ID3D12Resource> fb;  // copy read by draws that sample the target they render to
     D3D12_RESOURCE_STATES fb_state = D3D12_RESOURCE_STATE_COPY_DEST;
+    uint64_t written = 0;  // the renderer's write count when last drawn or cleared
 };
 
 // what the renderer lends an extension, on the render thread

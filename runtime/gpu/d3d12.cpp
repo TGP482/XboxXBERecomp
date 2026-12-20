@@ -290,6 +290,7 @@ private:
     ID3D12Resource* BindTexture(const State& s, int stage, DrawTextures& stages);
     ID3D12Resource* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                       DrawTextures& stages);
+    ID3D12Resource* BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
     ID3D12Resource* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                      DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
@@ -463,6 +464,8 @@ private:
     std::unordered_map<uint64_t, uint32_t> samplers_;
     uint32_t smp_used_ = 0;
     std::unordered_map<uint64_t, Target> targets_;
+    std::unordered_map<uint32_t, Target> depth_bits_;  // BindDepthBits' copies, by depth buffer address
+    uint64_t writes_ = 0;                               // targets drawn or cleared, for Target::written
     std::unordered_map<uint32_t, uint64_t> target_used_;  // target address to the frame it was last used
     std::array<UsedTarget, 4> recent_used_{};
     uint32_t recent_used_next_ = 0;
@@ -953,10 +956,12 @@ bool D3D12Backend::BindTargets(const State& s) {
         if (LatchTargetWrite(write_latch_, *rt)) UploadTarget(*rt, s.rt);
         Transition(rt->res.Get(), rt->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
         rt->drawn = true;
+        rt->written = ++writes_;
     }
     if (ds) {
         Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         ds->drawn = true;
+        ds->written = ++writes_;
     }
     if (rt != bound_rt_ || ds != bound_ds_) {
         D3D12_CPU_DESCRIPTOR_HANDLE rh = rt ? Cpu(rtv_heap_.Get(), rt->view, rtv_inc_) : D3D12_CPU_DESCRIPTOR_HANDLE{};
@@ -1415,6 +1420,60 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     return t.res.Get();
 }
 
+// z's D24S8 words drawn into a colour copy of the corner d covers, made again when that changes size
+ID3D12Resource* D3D12Backend::BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages) {
+    if (&z == draw_ds_) return nullptr;
+    ID3D12PipelineState* pso = EnsurePassPipeline(kDepthBitsHlsl, "psmain", kBgra, -1);
+    if (!pso) return nullptr;
+    // the texture reads the surface's rows from its start, at the surface's pitch
+    uint32_t w = std::min(z.w, (z.w * d.width + z.gw - 1) / z.gw);
+    uint32_t h = std::min(z.h, (z.h * d.height + z.gh - 1) / z.gh);
+    Target& b = depth_bits_[z.data];
+    if (b.res && (b.w != w || b.h != h)) {
+        CurrentFrame().garbage.push_back(b.res);
+        free_rtv_.push_back(b.view);
+        b = Target{};
+    }
+    if (!b.res) {
+        b.w = w;
+        b.h = h;
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC td = Texture2DDesc(kBgra, b.w, b.h);
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv{kBgra};
+        b.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, b.state, &cv,
+                                                 IID_PPV_ARGS(&b.res))) ||
+            !CreateTargetView(b)) {
+            depth_bits_.erase(z.data);
+            return nullptr;
+        }
+    }
+    Transition(z.res.Get(), z.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(b.res.Get(), b.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    uint32_t slot = AllocSrvSlots(2);
+    D3D12_SHADER_RESOURCE_VIEW_DESC zv{};
+    zv.Format = kDepthRead;
+    zv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    zv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    zv.Texture2D.MipLevels = 1;
+    dev_->CreateShaderResourceView(z.res.Get(), &zv, Cpu(srv_heap_.Get(), slot, srv_inc_));
+    zv.Format = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+    zv.Texture2D.PlaneSlice = 1;
+    dev_->CreateShaderResourceView(z.res.Get(), &zv, Cpu(srv_heap_.Get(), slot + 1, srv_inc_));
+    Alloc cb = Upload(256, 256);
+    float opts[4] = {g_reversed_depth ? 1.0f : 0.0f};
+    std::memcpy(cb.cpu, opts, sizeof(opts));
+    SetBlitTarget(Cpu(rtv_heap_.Get(), b.view, rtv_inc_), b.w, b.h);
+    DrawFullScreen(pso, cb.gpu, slot);
+    Transition(b.res.Get(), b.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    stages.rt[stage] = true;
+    stages.info[stage].flags |= kTexTarget;
+    stages.info[stage].kind = kTex2D;
+    stages.sv[stage].Format = kBgra;
+    return b.res.Get();
+}
+
 bool SameTexture(const Tex& tx, const TextureDesc& d) {
     return tx.res && tx.d.format == d.format && tx.d.width == d.width && tx.d.height == d.height &&
            tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch;
@@ -1631,9 +1690,20 @@ ID3D12Resource* D3D12Backend::BindTexture(const State& s, int stage, DrawTexture
     bool box = true;
     if (ext_) ext_->Sample(d.data, fi.depth, stage, alt, stages.k[stage], box);
     auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height) | alt);
-    if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed) {
+    bool flat = !d.cube && d.depth == 1;
+    // 32 bit colour over a depth buffer's memory reads its words; its key may carry sizes and extension bits
+    Target* z = nullptr;
+    if (!fi.depth && !fi.swizzled && fi.bits == 32 && flat) {
+        for (auto& [key, t] : targets_) {
+            if (t.depth && t.data == d.data && (!z || t.written > z->written)) z = &t;
+        }
+    }
+    // the memory holds whichever was written last
+    bool colour = tit != targets_.end() && flat && !fi.compressed;
+    if (colour && !(z && z->written > tit->second.written)) {
         return BindTargetTexture(s, stage, d, tit->second, box, stages);
     }
+    if (z) return BindDepthBits(d, *z, stage, stages);
     return BindGuestTexture(s, stage, d, fi, stages);
 }
 
@@ -2142,7 +2212,9 @@ void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
     std::vector<D3D12_RECT> rs;
     ClearArgs c{.count = count, .rects = rects, .flags = flags, .color = color, .z = z, .stencil = stencil};
     for (Target* t : {rt, ds}) {
-        if (t) ClearTarget(*t, s, c, rs);
+        if (!t) continue;
+        ClearTarget(*t, s, c, rs);
+        t->written = ++writes_;
     }
 }
 
