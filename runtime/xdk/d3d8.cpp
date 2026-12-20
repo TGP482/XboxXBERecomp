@@ -129,6 +129,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_GetProjectionViewportMatrix FFFFFE12
 #define HAS_D3DDevice_GetProjectionViewportMatrix 0
 #endif
+#ifndef SYM_D3DDevice_IsBusy
+#define SYM_D3DDevice_IsBusy FFFFFE13
+#define HAS_D3DDevice_IsBusy 0
+#endif
 
 namespace d3d {
 
@@ -576,6 +580,13 @@ HLE_STDCALL(D3D_KickOffAndWaitForIdle, 0) {
     return 0;
 }
 HLE_FASTCALL(CDevice_KickOff, 0) { return 0; }
+// (): BOOL, the GPU still runs commands. The library reads the FIFO and PGRAPH registers; the host runs what is pending
+HLE_STDCALL(D3DDevice_IsBusy, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Walk(Dev(kDevPush));
+    if (g_backend) g_backend->Flush();
+    return 0;
+}
 // (index, result, time stamp): titles spin on it until the report lands, so a pending one runs the commands first
 HLE_STDCALL(D3DDevice_GetVisibilityTestResult, 3) {
     XDK_REQUIRE("d3d", XDK_KEY(CDevice_ReportPages));
