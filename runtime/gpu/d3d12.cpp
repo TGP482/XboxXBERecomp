@@ -2252,6 +2252,7 @@ void D3D12Backend::CopyByDraw(const Target& src_t, ID3D12Resource* src_res, D3D1
         Blit(src_res, src_t.fmt, uv, o);
     }
     dst_t.drawn = true;
+    dst_t.written = ++writes_;
     bound_rt_ = bound_ds_ = nullptr;
 }
 
@@ -2289,6 +2290,7 @@ void D3D12Backend::CopyByRegion(const Target& src_t, ID3D12Resource* src_res, D3
         cl_->CopyTextureRegion(&dl, dx, dy, 0, &sl, &b);
     }
     dst_t.drawn = true;
+    dst_t.written = ++writes_;
     bound_rt_ = bound_ds_ = nullptr;
 }
 
