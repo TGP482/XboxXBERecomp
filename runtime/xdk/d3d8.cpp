@@ -210,6 +210,14 @@ void Release(X86Context& ctx, uint32_t res) {
     drop(res);
 }
 
+// The caller's references count in the low word. A surface's first one also holds its parent.
+void CallerRef(uint32_t res) {
+    uint32_t common = R32(res);
+    if (!(common & 0xFFFF) && (common & 0x70000) == 0x50000)
+        if (uint32_t parent = R32(res + 0x14)) W32(parent, R32(parent) + 1);
+    W32(res, common + 1);
+}
+
 void Walk(uint32_t end);
 
 // Hardware commands a caller still pushes go to a scratch buffer, rewound at every request once Walk has read it
@@ -683,7 +691,7 @@ HLE_STDCALL(D3DDevice_SetRenderTargetFast, 3) {
 
 static uint32_t BackBuffer(int32_t i) {
     uint32_t s = i < 0 ? g_buffers[0] : g_buffers[std::min<uint32_t>(uint32_t(i) + 1, g_buffer_count - 1)];
-    W32(s, R32(s) + 1);
+    CallerRef(s);
     return s;
 }
 
@@ -696,13 +704,13 @@ HLE_STDCALL(D3DDevice_GetBackBuffer, 3) {
 
 HLE_STDCALL(D3DDevice_GetRenderTarget2, 0) {
     uint32_t s = Dev(kDevRenderTarget);
-    if (s) W32(s, R32(s) + 1);
+    if (s) CallerRef(s);
     return s;
 }
 
 static uint32_t DepthSurface() {
     uint32_t s = Dev(kDevDepth);
-    if (s) W32(s, R32(s) + 1);
+    if (s) CallerRef(s);
     return s;
 }
 
