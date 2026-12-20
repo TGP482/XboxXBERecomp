@@ -283,14 +283,28 @@ uint32_t HostRs(uint32_t guest) {
     return gpu::kRsMax;
 }
 
+// D3D_DeferredTextureState index of a 5849 numbered stage state
+uint32_t GuestTss(uint32_t type) {
+    if (!XDK_TextureState_Sampler || type >= gpu::kTssBumpEnvMat00) return type;
+    return type < gpu::kTssColorOp ? type + XDK_TextureState_Sampler : type - gpu::kTssColorOp;
+}
+
+// the 5849 number of a D3D_DeferredTextureState index
+uint32_t HostTss(uint32_t guest) {
+    if (!XDK_TextureState_Sampler || guest >= gpu::kTssBumpEnvMat00) return guest;
+    return guest < XDK_TextureState_Sampler ? guest + gpu::kTssColorOp : guest - XDK_TextureState_Sampler;
+}
+
 void SyncDeferred() {
     // deferred states live in the title's memory, the inline SetRenderState and SetTextureStageState write them
     for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) {
         uint32_t g = GuestRs(i);
         if (g != kNoState) g_state.rs[i] = R32(kRenderState + g * 4);
     }
-    for (int s = 0; s < 4; s++)
-        for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) g_state.tss[s][i] = R32(kTextureState + (s * kStageStates + i) * 4);
+    for (uint32_t s = 0; s < 4; s++) {
+        uint32_t stage = kTextureState + s * kStageStates * 4;
+        for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) g_state.tss[s][i] = R32(stage + GuestTss(i) * 4);
+    }
 }
 
 float ZScale(const gpu::Surface& zs) {
@@ -896,10 +910,10 @@ HLE_STDCALL(D3DDevice_SetTextureState_ColorKeyColor, 2) {
     return 0;
 }
 HLE_STDCALL(D3DDevice_SetTextureStageStateNotInline, 3) {
-    uint32_t stage = a[0] & 3, type = a[1], v = a[2];
-    if (type < gpu::kTssCount) {
-        g_state.tss[stage][type] = v;
-        W32(kTextureState + (stage * kStageStates + type) * 4, v);
+    uint32_t stage = a[0] & 3, guest = a[1], v = a[2];
+    if (guest < gpu::kTssCount) {
+        g_state.tss[stage][HostTss(guest)] = v;
+        W32(kTextureState + (stage * kStageStates + guest) * 4, v);
     }
     return 0;
 }

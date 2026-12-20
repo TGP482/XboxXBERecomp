@@ -199,6 +199,10 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_RenderState_ComplexAbsent
 #define XDK_RenderState_ComplexAbsent 0u
 #endif
+// D3DTSS_ADDRESSU's number where the sampler states come after the combiner ones (XDK 3911: 10)
+#ifndef XDK_TextureState_Sampler
+#define XDK_TextureState_Sampler 0u
+#endif
 // 1 where DirectSound takes mix bins as a mask (XDK 3911), not a DSMIXBINS list
 #ifndef XDK_MixBins_Mask
 #define XDK_MixBins_Mask 0u
