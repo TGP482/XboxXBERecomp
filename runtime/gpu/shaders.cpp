@@ -396,6 +396,8 @@ std::string TexUv(const TexInfo& t, int i, const std::string& uv) {
     if (t.rect) n += F(" / texsize[%d].xy", i);
     n += F(" + texsize[%d].zw", i);
     if (!(t.flags & kTexTarget)) return n;
+    // a shadow map is not laid over the screen: its casters' half pixel is half a texel of its own
+    if (t.shadow) return n + F(" - 0.5 / texsize[%d].xy", i);
     std::string step = "ddx(" + n + ") + ddy(" + n + ")";
     return n + F(" + rtshift[%d] * (", i) + step + ")";
 }
@@ -1072,10 +1074,11 @@ std::string QuadHlsl(std::string s) {
 namespace {
 
 // A w buffer's reversed depth comes from the clip w alone, zparams.x * (zparams.y / w - 1), exact where z / w had
-// already rounded away; a z buffer's is 1 - z, given as w - z. zparams.z is the polygon offset in the units of each
+// already rounded away; a z buffer's is 1 - z, given as w - z. zparams.z is the polygon offset in the units of each,
+// zparams.w the share of its own depth a pixel moves toward the camera
 const char* kReversedClipHlsl = R"(float ReversedClip(float wz, float w) {
-    if (zparams.x != 0) return zparams.x * (zparams.y - (w + zparams.z));
-    return wz - zparams.z * w;
+    float z = zparams.x != 0 ? zparams.x * (zparams.y - (w + zparams.z)) : wz - zparams.z * w;
+    return z * (1 + zparams.w);
 }
 )";
 
@@ -1097,6 +1100,11 @@ std::string ReversedDepthHlsl(std::string s) {
     InsertAfter(s, "    o.pos = cp;\n",
                 "    precise float wz = dot(ip, wvp._m03_m13_m23_m33 - wvp._m02_m12_m22_m32);\n"
                 "    o.pos.z = ReversedClip(wz, cp.w);\n");
+    return s;
+}
+
+std::string UnoffsetHlsl(std::string s) {
+    InsertAfter(s, "    precise float4 p = oPos;\n", "    p.xy -= 0.53125;\n");
     return s;
 }
 

@@ -57,7 +57,14 @@ constexpr uint32_t kZUseW = 2;  // D3DZB_USEW
 constexpr uint32_t kZEqual = 0x202;
 constexpr uint32_t kZLessEqual = 0x203;
 constexpr uint32_t kZAlways = 0x207;
-constexpr int32_t kEqualBias = 1 << 13;  // 2^-10 of the depth, over the two transforms' rounding
+constexpr float kEqualNudge = 1.0f / 1024;  // of a pixel's depth, over the two transforms' rounding
+constexpr float kEqualSlope = 1.0f / 16;  // of a console pixel, the console's position grid
+
+// An EQUAL pass that only tests, after a first pass another transform path drew: the depths never match bit for bit
+bool LooseEqual(const State& s, bool fixed_transform) {
+    bool tests = s.rs[kRsZEnable] && SimpleState(s, kMZFunc) == kZEqual && !SimpleState(s, kMZWriteEnable);
+    return tests && !fixed_transform;
+}
 
 bool OffsetsPolygons(const State& s, Topology topology) {
     return topology == Topology::Triangles && SimpleState(s, kMSolidOffsetEnable);
@@ -421,6 +428,8 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh) {
     if (sh.prog) {
         std::string src = VertexProgramHlsl(s.vs->program, a.regs, a.decode);
+        // without c-37 the positions are the console's own, half a pixel right and down of every other draw here
+        if (!ReadsViewportOffset(s.vs->program)) src = UnoffsetHlsl(std::move(src));
         return sh.sprite ? SpriteSizeHlsl(std::move(src)) : src;
     }
     return FixedVertexHlsl(a.regs, a.pretransformed, a.decode, sh.fk);
@@ -455,13 +464,13 @@ void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, P
     }
     // polygon offset: the slope here, toward the camera is up on reversed depth; the units are in ReversedDepthHlsl
     if (OffsetsPolygons(s, a.topology)) k.zslope = -HostSlopeScale(s, ds);
-    // an EQUAL pass whose depth another transform path wrote never matches it bit for bit, nor where a title adds
-    // the console's pixel offset itself: in front or level, nudged toward the camera by more than both
+    // LooseEqual: in front or level passes, nudged toward the camera by kEqualNudge (FillDepthConstants) and this
+    // slope. A rasterizer bias is no use: it grows with the polygon's nearest corner, and a wall that starts by the
+    // camera then lights the pipes in front of its far end
     bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-    if (k.zen && k.zfunc == kZEqual && !k.zwrite && (program || a.pretransformed)) {
+    if (LooseEqual(s, !program && !a.pretransformed)) {
         k.zfunc = kZLessEqual;
-        k.zbias = kEqualBias;
-        k.zslope = ds ? float(ds->w) / ds->gw : 1.0f;
+        k.zslope = kEqualSlope * (ds ? float(ds->w) / ds->gw : 1.0f);
     }
 }
 
@@ -563,10 +572,11 @@ void FillLightConstants(const State& s, const FixedKey& fk, DrawConstants& c) {
 }
 
 // ReversedDepthHlsl's zparams: x the w buffer's scale (0 for a z buffer), y its far w, z the polygon offset in units of
-// the clip w for a w buffer, of depth for a z buffer
+// the clip w for a w buffer, of depth for a z buffer, w a LooseEqual pass's nudge
 void FillDepthConstants(const State& s, const DrawShaders& sh, const PsoKey& k, DrawConstants& c) {
     bool offset = OffsetsPolygons(s, Topology(k.topo));
     float units = offset ? Bits(SimpleState(s, kMDepthOffset)) : 0;
+    if (LooseEqual(s, sh.fixed_transform)) c.zparams[3] = kEqualNudge;
     if (s.rs[kRsZEnable] != kZUseW) {
         c.zparams[2] = units / s.zscale;
         return;
@@ -723,11 +733,10 @@ void LogPerf() {
     }
 }
 
-// the XDK's screen space offset puts the console's positions half a pixel right and down of the host's, unless a
-// program writes them without c-37; render target reads move back that far (TexUv)
-float RenderTargetShift(const State& s, const DrawShaders& sh, float target_scale) {
-    bool offset = !sh.prog || ReadsViewportOffset(s.vs->program);
-    return offset ? -0.5f * target_scale : 0.0f;
+// the XDK's screen space offset puts the console's positions half a pixel right and down of the host's (VertexHlsl
+// takes it out of the programs that add it themselves); render target reads move back that far (TexUv)
+float RenderTargetShift(const State&, const DrawShaders&, float target_scale) {
+    return -0.5f * target_scale;
 }
 
 // viewport covers the target, the guest viewport is in the shader; the scissor clips to it in w x h host pixels
