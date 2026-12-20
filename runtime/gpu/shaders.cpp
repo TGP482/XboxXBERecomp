@@ -55,6 +55,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 lt[56];
     float4 rtshift;
     float4 zparams;
+    float4 attr[16];
 };
 )";
 
@@ -133,7 +134,7 @@ std::string Src(const Tok& k, int which, uint16_t regs) {
         base = reg == 12 ? "oPos" : F("R%u", reg);
     } else if (mux == 2) {
         uint32_t v = k.f(1, 9, 4);
-        base = (regs >> v) & 1 ? F("i.v%u", v) : (v == 3 ? "float4(1,1,1,1)" : "float4(0,0,0,1)");
+        base = (regs >> v) & 1 ? F("i.v%u", v) : F("attr[%u]", v);
     } else {
         uint32_t cr = k.f(1, 13, 8);
         base = k.f(3, 1, 1) ? F("c[clamp(a0 + %u, 0, 191)]", cr) : F("c[%u]", cr);
@@ -882,8 +883,8 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
         s += "    oD0 = float4(me.rgb + ma.rgb * (amb.rgb + la) + md.rgb * ld, md.a);\n";
         s += (f.light & 2) ? "    oD1 = float4(ms.rgb * ls, ms.a);\n" : "    oD1 = float4(0,0,0,0);\n";
     } else {
-        s += "    oD0 = " + v(3, "float4(1,1,1,1)") + ";\n";
-        s += "    oD1 = " + v(4, "float4(0,0,0,0)") + ";\n";
+        s += "    oD0 = " + v(3, "attr[3]") + ";\n";
+        s += "    oD1 = " + v(4, "attr[4]") + ";\n";
     }
     s += "    oB0 = oD0;\n    oB1 = oD1;\n";
     for (int t = 0; t < 4; t++) {

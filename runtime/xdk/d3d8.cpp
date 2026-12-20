@@ -1097,6 +1097,25 @@ HLE_STDCALL(D3DDevice_GetVertexShaderFunction, 3) {
     return 0;
 }
 
+namespace {
+// D3DVSDE registers of the colours and the FVF bits of the front two
+constexpr uint32_t kRegDiffuse = 3, kRegSpecular = 4, kRegBackDiffuse = 7, kRegBackSpecular = 8;
+constexpr uint32_t kFvfDiffuse = 0x40, kFvfSpecular = 0x80;
+
+// the library's SetVertexShader pushes defaults for the colours a fixed function shader's streams leave out
+void ResetAbsentColours(uint32_t handle, const gpu::VertexShader* vs) {
+    bool fvf = !(handle & 1);
+    if (!fvf && (!vs || !vs->program.empty())) return;
+    auto has = [&](uint32_t reg, uint32_t fvf_bit) {
+        return fvf ? (handle & fvf_bit) != 0 : vs->inputs[reg].stream >= 0;
+    };
+    if (!has(kRegDiffuse, kFvfDiffuse)) g_state.attr[kRegDiffuse] = {1, 1, 1, 1};
+    if (!has(kRegSpecular, kFvfSpecular)) g_state.attr[kRegSpecular] = {0, 0, 0, 0};
+    if (!has(kRegBackDiffuse, 0)) g_state.attr[kRegBackDiffuse] = {1, 1, 1, 1};
+    if (!has(kRegBackSpecular, 0)) g_state.attr[kRegBackSpecular] = {0, 0, 0, 0};
+}
+}  // namespace
+
 HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Walk(Dev(kDevPush));  // older pushed program starts first
@@ -1116,6 +1135,7 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
             LOG_FIRST(8, "d3d: SetVertexShader with unknown handle %08X", h);
         }
     }
+    ResetAbsentColours(h, g_state.vs.get());
     return 0;
 }
 
@@ -1432,7 +1452,7 @@ uint32_t g_push_begin = 0;
 namespace d3d {
 namespace {
 uint32_t g_im_prim = 0, g_im_mask = 0;  // open primitive, slots it wrote
-float g_im_attr[64];                    // 16 slots of x y z w
+float* const g_im_attr = g_state.attr[0].data();  // 16 slots of x y z w, kept after the primitive
 std::vector<float> g_im_vertices;       // every slot per vertex
 
 // visibility tests: depth passing pixels are counted while enabled, a report gets the count since the clear,

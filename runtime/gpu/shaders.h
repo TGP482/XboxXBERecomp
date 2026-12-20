@@ -105,6 +105,8 @@ struct DrawConstants {
     float lt[8][7][4];   // per light: diffuse, specular, ambient, position range, direction falloff, attenuation, cos theta/2 phi/2
     float rtshift[4];    // per kTexTarget stage: host pixels its reads move along x and y, negative up and left
     float zparams[4];    // ReversedDepthHlsl: a w buffer's scale (0 for a z buffer), its far w, the polygon offset
+    // State::attr; a renderer that does not fill it draws with the start values
+    std::array<std::array<float, 4>, 16> attr = UnsetAttributes();
 };
 
 }  // namespace gpu
