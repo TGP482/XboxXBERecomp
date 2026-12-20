@@ -2583,6 +2583,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     GuestExtent size;
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
     DrawConstants c{};
+    if (sh.quad) FillQuadConstants(a, c);
     Bindings b{};
     if (!UploadConstants(s, sh, k, stages, size, c, b)) return;
     if (cap_.file) {

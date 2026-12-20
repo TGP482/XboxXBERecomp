@@ -56,6 +56,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 rtshift;
     float4 zparams;
     float4 attr[16];
+    float4 quadb;
 };
 )";
 
@@ -1053,22 +1054,41 @@ std::string PixelHlsl(const PixelKey& k) {
     return k.quad ? QuadHlsl(std::move(s)) : s;
 }
 
-// the vertex shader hands on the pixel position as drawn and as pulled (e), the pixel shader takes the stretch back out
+// The vertex shader hands on the pixel position as drawn and as pulled (e) and its position input (a). The pixel shader
+// takes the stretch back out. The console drew the quad's pixel centres only, so a host pixel past the first or last of
+// them reads what that centre read: further out a linear filter takes in texels the console never sampled.
 std::string QuadHlsl(std::string s) {
     auto sub = [&](const char* at, const char* before, const char* after) {
         size_t p = s.find(at);
         if (p != std::string::npos) s.replace(p, std::strlen(at), std::string(before) + at + after);
     };
-    sub("    float fogamt : TEXCOORD4;\n", "", "    noperspective float4 e : TEXCOORD5;\n");
-    sub("    if (surf.w == 0 && abs(p.x - (surf.x - 0.5)) < 1e-3) p.x = surf.x;\n", "    o.e.xy = p.xy;\n", "");
+    bool position = s.find("    float4 v0") != std::string::npos;  // the vertex shader has input register 0
+    const char* drawn = position ? "    o.e.xy = p.xy;\n    o.a = i.v0.xy;\n" : "    o.e.xy = p.xy;\n    o.a = 0;\n";
+    sub("    float fogamt : TEXCOORD4;\n", "",
+        "    noperspective float4 e : TEXCOORD5;\n    noperspective float2 a : TEXCOORD6;\n");
+    sub("    if (surf.w == 0 && abs(p.x - (surf.x - 0.5)) < 1e-3) p.x = surf.x;\n", drawn, "");
     sub("    if (surf.w == 0 && abs(p.y - (surf.y - 0.5)) < 1e-3) p.y = surf.y;\n", "", "    o.e.zw = p.xy;\n");
-    sub("    o.pos = cp;\n", "    o.e = float4(sp, (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy);\n", "");
-    sub("float4 main(VOut i, bool front", R"(float4 unstretch(float4 t, float4 e) {
-    float2 d = e.zw - e.xy, g = float2(ddx(e.x), ddy(e.y));
+    sub("    o.pos = cp;\n",
+        "    o.e = float4(sp, (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy);\n    o.a = ip.xy;\n", "");
+    sub("float4 main(VOut i, bool front", R"(// p less its drawn place, p held between the centres inside the edges
+float held(float drawn, float p, float edge0, float edge1, bool on) {
+    float first = ceil(min(edge0, edge1) - 1.0 / 32), last = ceil(max(edge0, edge1) - 1.0 / 32) - 1;
+    return (on && first <= last ? clamp(p, first, last) : p) - drawn;
+}
+// quadb's edges in pixels as drawn, from how the position input changes across them; an axis the input turns on is left
+float2 quadshift(float4 e, float2 a) {
+    float2 g = float2(ddx(e.x), ddy(e.y)), along = float2(ddx(a.x), ddy(a.y)), across = float2(ddy(a.x), ddx(a.y));
+    float2 edge0 = e.xy + (quadb.xy - a) * g / along, edge1 = e.xy + (quadb.zw - a) * g / along;
+    bool x = quadb.z > quadb.x && abs(across.x) < 0.01 * abs(along.x);
+    bool y = quadb.w > quadb.y && abs(across.y) < 0.01 * abs(along.y);
+    return float2(held(e.x, e.z, edge0.x, edge1.x, x), held(e.y, e.w, edge0.y, edge1.y, y));
+}
+float4 unstretch(float4 t, float4 e, float2 d) {
+    float2 g = float2(ddx(e.x), ddy(e.y));
     return t + (d.x ? d.x / g.x * ddx(t) : 0) + (d.y ? d.y / g.y * ddy(t) : 0);
 }
 )", "");
-    for (int i = 0; i < 4; i++) sub(F("i.tc%d", i).c_str(), "unstretch(", ", i.e)");
+    for (int i = 0; i < 4; i++) sub(F("i.tc%d", i).c_str(), "unstretch(", ", i.e, quadshift(i.e, i.a))");
     return s;
 }
 

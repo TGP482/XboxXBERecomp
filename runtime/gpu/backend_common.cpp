@@ -613,6 +613,32 @@ bool UnitTexcoords(const Assembled& a) {
     return any;
 }
 
+// DrawConstants::quad of a quad whose positions are floats in the title's buffers
+void FillQuadConstants(const Assembled& a, DrawConstants& c) {
+    constexpr int kPositionRegister = 0;
+    const VertexElement& e = a.elements[kPositionRegister];
+    bool floats = e.format == DXGI_FORMAT_R32G32_FLOAT || e.format == DXGI_FORMAT_R32G32B32_FLOAT ||
+                  e.format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+    if (!a.vertices.empty() || !(a.regs & 1) || !floats || !a.vertex_count || a.vertex_count > kQuadVertices) return;
+    const VertexBuffer& vb = a.buffers[e.buffer];
+    if (!vb.src || !vb.stride || uint64_t(a.vertex_count) * vb.stride > vb.bytes) return;
+    float xy[2];
+    std::memcpy(xy, vb.src + e.offset, sizeof(xy));
+    float least[2] = {xy[0], xy[1]};
+    float most[2] = {xy[0], xy[1]};
+    for (uint32_t v = 1; v < a.vertex_count; v++) {
+        std::memcpy(xy, vb.src + size_t(v) * vb.stride + e.offset, sizeof(xy));
+        for (int i = 0; i < 2; i++) {
+            least[i] = std::min(least[i], xy[i]);
+            most[i] = std::max(most[i], xy[i]);
+        }
+    }
+    c.quad[0] = least[0];
+    c.quad[1] = least[1];
+    c.quad[2] = most[0];
+    c.quad[3] = most[1];
+}
+
 // UnitTexcoords only changes stages that wrap
 bool AnyStageWraps(const State& s) {
     for (const auto& t : s.tss) {
@@ -794,6 +820,7 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
             fprintf(cap.file, "\n     c%d %g %g %g %g", r - kVsConstantBias, v[0], v[1], v[2], v[3]);
         }
     }
+    fprintf(cap.file, "\n     quad %g %g %g %g", c.quad[0], c.quad[1], c.quad[2], c.quad[3]);
     fprintf(cap.file, "\n     pc");
     for (size_t r = 0; r < std::size(c.pc); r++) {
         fprintf(cap.file, " (%.3f %.3f %.3f %.3f)", c.pc[r][0], c.pc[r][1], c.pc[r][2], c.pc[r][3]);
