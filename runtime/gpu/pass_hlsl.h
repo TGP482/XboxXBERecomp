@@ -59,6 +59,24 @@ O vs(uint id : SV_VertexID) {
 float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
 )";
 
+// a depth buffer as the 32 bit colour the console reads over its D24S8 words: stencil in blue, the depth's low,
+// middle and high bytes in green, red and alpha
+inline constexpr const char* kDepthBitsHlsl = R"(
+cbuffer B : register(b1) { float4 opts; };  // x 1 when the depth is stored reversed
+Texture2D<float> depth : register(t0);
+Texture2D<uint2> stencil : register(t1);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 psmain(float4 p : SV_Position) : SV_Target {
+    int3 at = int3(p.xy, 0);
+    float z = depth.Load(at);
+    uint d = uint(saturate(opts.x > 0 ? 1 - z : z) * 16777215.0 + 0.5);
+    return float4((d >> 8) & 255, d & 255, stencil.Load(at).g, d >> 16) / 255.0;
+}
+)";
+
 inline constexpr const char* kClearHlsl = R"(
 cbuffer B : register(b1) { float4 colour; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
