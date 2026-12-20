@@ -125,6 +125,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_GetVisibilityTestResult FFFFFE11
 #define HAS_D3DDevice_GetVisibilityTestResult 0
 #endif
+#ifndef SYM_D3DDevice_GetProjectionViewportMatrix
+#define SYM_D3DDevice_GetProjectionViewportMatrix FFFFFE12
+#define HAS_D3DDevice_GetProjectionViewportMatrix 0
+#endif
 
 namespace d3d {
 
@@ -661,10 +665,11 @@ HLE_STDCALL(D3DDevice_SetRenderTarget, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t rt = a[0] ? a[0] : Dev(kDevRenderTarget);
     ApplyRenderTarget(ctx, rt, a[1]);
-    // SetRenderTarget resets the viewport to the whole target
+    // SetRenderTarget resets the viewport to the whole target, through SetViewport, which drops the scissors
     uint32_t w, h;
     gpu::SurfaceSize(g_state.rt, w, h);
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};
+    g_state.scissor_count = 0;
     UpdateViewportConstants();
     return 0;
 }
@@ -899,6 +904,42 @@ HLE_STDCALL(D3DDevice_SetTransform, 2) {
     std::memcpy(HostPtr(kDevice + kDevTransforms + t * 64), HostPtr(a[1]), 64);
     uint32_t pc = t < 2 ? t + 2 : t < 6 ? t + 14 : t + 250;
     std::memcpy(g_state.transforms[pc].data(), HostPtr(a[1]), 64);
+    return 0;
+}
+
+constexpr uint32_t kProjectionSlot = 3;  // D3DTS_PROJECTION in the renderer's numbering
+constexpr uint32_t kZUseW = 2;           // D3DZB_USEW
+
+// the far w D3DDevice_SetTransform finds in a projection, 1 when it has none
+float ProjectionFarW(const float* m) {
+    if (m[10] == m[11] || m[10] == 0) return 1;
+    return (m[15] - m[14]) / (m[10] - m[11]) * m[11] + m[15];
+}
+
+// projection times the viewport scale, as the library's D3D_UpdateProjectionViewport builds it; titles load it as
+// their own vertex programs' screen transform
+HLE_STDCALL(D3DDevice_GetProjectionViewportMatrix, 1) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    const auto& v = g_state.viewport;
+    float hw = v.w * 0.5f;
+    float hh = v.h * 0.5f;
+    // the library leaves the viewport's x and y out
+    const float scale[4][4] = {{hw, 0, 0, 0},
+                               {0, -hh, 0, 0},
+                               {0, 0, (v.max_z - v.min_z) * g_state.zscale, 0},
+                               {hw, hh, v.min_z * g_state.zscale, 1}};
+    const float* p = g_state.transforms[kProjectionSlot].data();
+    // a w buffer's also takes clip w to buffer units
+    float w_scale = g_state.rs[gpu::kRsZEnable] == kZUseW ? 1.0f / ProjectionFarW(p) * g_state.zscale : 1.0f;
+    float out[16];
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            float sum = 0;
+            for (int k = 0; k < 4; k++) sum += p[r * 4 + k] * scale[k][c];
+            out[r * 4 + c] = sum * w_scale;
+        }
+    }
+    std::memcpy(HostPtr(a[0]), out, sizeof(out));
     return 0;
 }
 
