@@ -1557,6 +1557,12 @@ bool ApplyImmediate(uint32_t m, uint32_t v) {
         a[last] = f;
         a[2] = 0;
         a[3] = 1;
+    } else if (m >= 0x1900 && m < 0x1940) {  // 2 shorts as they are, z = 0 and w = 1
+        a += (m - 0x1900) / 4 * 4;
+        a[0] = float(int16_t(v));
+        a[1] = float(int16_t(v >> 16));
+        a[2] = 0;
+        a[3] = 1;
     } else if (m >= 0x1940 && m < 0x1980) {  // 4 bytes
         a += (m - 0x1940) / 4 * 4;
         for (int c = 0; c < 4; c++) a[c] = (v >> c * 8 & 0xFF) / 255.0f;

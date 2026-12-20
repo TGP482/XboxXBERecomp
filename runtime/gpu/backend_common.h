@@ -302,6 +302,7 @@ struct CaptureLog {
     uint32_t i = 0;   // the next line's number
     uint32_t rt = 0;  // surface data of the target the frame is drawing to
     std::unordered_set<uint32_t> seen;     // textures saved
+    std::unordered_set<uint32_t> levels;   // textures whose lower levels were saved
     std::unordered_set<uint64_t> shaders;  // shaders written
 };
 // a draw as its capture line has it: ds the depth surface bound, 0 without

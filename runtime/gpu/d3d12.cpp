@@ -150,6 +150,7 @@ struct Tex {
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
     uint32_t levels = 1;
     uint64_t sig = 0;
+    uint64_t whole = 0;  // hash of every byte uploaded, the capture's stale check
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
     uint8_t flags = 0;  // Extension::Decoded's
@@ -291,6 +292,21 @@ private:
     ID3D12Resource* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                       DrawTextures& stages);
     ID3D12Resource* BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
+    // a texture drawn level by level: its level targets in one host texture, by level 0's address
+    struct TargetMips {
+        ComPtr<ID3D12Resource> res;
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        uint32_t w = 0;
+        uint32_t h = 0;
+        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+        std::vector<uint32_t> views;  // an RTV per level
+        uint64_t written = 0;         // the newest level write it holds
+    };
+    std::unordered_map<uint32_t, TargetMips> target_mips_;
+    ID3D12Resource* BindTargetMips(const TextureDesc& d, Target& t, D3D12_SHADER_RESOURCE_VIEW_DESC& sv);
+    bool CreateTargetMips(TargetMips& m, const Target& t, uint32_t levels);
+    void ReleaseTargetMips(TargetMips& m);
+    bool StaleTexture(const State& s, int stage, const TextureDesc& d);
     ID3D12Resource* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                      DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
@@ -1414,10 +1430,81 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     sv.Format = t.depth ? kDepthRead : t.fmt;
     // the console reads the pixels it is about to overwrite: give the draw a copy
     if (feedback) return Feedback(t);
+    ID3D12Resource* mips = t.depth || d.levels < 2 ? nullptr : BindTargetMips(d, t, sv);
+    if (mips) return mips;
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
     info.kind = kTex2D;
     return t.res.Get();
+}
+
+void D3D12Backend::ReleaseTargetMips(TargetMips& m) {
+    for (uint32_t view : m.views) free_rtv_.push_back(view);
+    if (m.res) CurrentFrame().garbage.push_back(m.res);
+    m = TargetMips{};
+}
+
+// one texture of t's host size and format with a view per level; false when the views run out
+bool D3D12Backend::CreateTargetMips(TargetMips& m, const Target& t, uint32_t levels) {
+    if (free_rtv_.size() < levels) return false;
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC td = Texture2DDesc(t.fmt, t.w, t.h);
+    td.MipLevels = UINT16(levels);
+    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv{t.fmt};
+    m.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, m.state, &cv, IID_PPV_ARGS(&m.res)))) {
+        return false;
+    }
+    m.w = t.w;
+    m.h = t.h;
+    m.fmt = t.fmt;
+    for (uint32_t l = 0; l < levels; l++) {
+        D3D12_RENDER_TARGET_VIEW_DESC rv{};
+        rv.Format = t.fmt;
+        rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        rv.Texture2D.MipSlice = l;
+        m.views.push_back(free_rtv_.back());
+        free_rtv_.pop_back();
+        dev_->CreateRenderTargetView(m.res.Get(), &rv, Cpu(rtv_heap_.Get(), m.views[l], rtv_inc_));
+    }
+    return true;
+}
+
+// the console keeps a texture's levels in one block and a title may draw each as a surface: the host has a target
+// per level, so the draw reads a texture they are all blitted into. Null when level 1 was never drawn
+ID3D12Resource* D3D12Backend::BindTargetMips(const TextureDesc& d, Target& t, D3D12_SHADER_RESOURCE_VIEW_DESC& sv) {
+    constexpr uint32_t kMaxLevels = 16;
+    Target* level[kMaxLevels] = {&t};
+    uint32_t levels = 1;
+    uint64_t newest = t.written;
+    // the host texture has no level past its last halving
+    while (levels < std::min(d.levels, kMaxLevels) && std::max(t.w, t.h) >> levels) {
+        uint32_t gw = std::max(d.width >> levels, 1u);
+        uint32_t gh = std::max(d.height >> levels, 1u);
+        auto it = targets_.find(SizedTargetKey(d.data + LevelOffset(d, levels), false, gw, gh));
+        if (it == targets_.end() || it->second.fmt != t.fmt) break;
+        newest = std::max(newest, it->second.written);
+        level[levels++] = &it->second;
+    }
+    if (levels == 1) return nullptr;
+    TargetMips& m = target_mips_[d.data];
+    if (m.res && (m.w != t.w || m.h != t.h || m.fmt != t.fmt || m.views.size() != levels)) ReleaseTargetMips(m);
+    if (!m.res && !CreateTargetMips(m, t, levels)) return nullptr;
+    if (m.written != newest) {
+        const float whole[4] = {0, 0, 1, 1};
+        Transition(m.res.Get(), m.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        for (uint32_t l = 0; l < levels; l++) {
+            Target& src = *level[l];
+            Transition(src.res.Get(), src.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            SetBlitTarget(Cpu(rtv_heap_.Get(), m.views[l], rtv_inc_), std::max(m.w >> l, 1u), std::max(m.h >> l, 1u));
+            Blit(src.res.Get(), src.fmt, whole, BlitOptions{.alpha = true, .rtv = m.fmt});
+        }
+        m.written = newest;
+    }
+    Transition(m.res.Get(), m.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    sv.Texture2D.MipLevels = levels;
+    return m.res.Get();
 }
 
 // z's D24S8 words drawn into a colour copy of the corner d covers, made again when that changes size
@@ -1602,6 +1689,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
+            tx.whole = Hash(p, total);
             UploadTexture(tx, d, fi, p, colours, same);
             tx.pack_gen = 0;
         }
@@ -1865,6 +1953,15 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     binds_.dc = last_dc_gpu_;
 }
 
+// guest memory no longer holds the bytes uploaded: the change check missed a write
+bool D3D12Backend::StaleTexture(const State& s, int stage, const TextureDesc& d) {
+    StagePalette palette;
+    ReadStagePalette(s, stage, d, palette);
+    auto it = textures_.find(uint64_t(palette.va) << 32 | d.data);
+    if (it == textures_.end() || !it->second.whole) return false;
+    return Hash(kernel::HostPtr(d.data), TotalSize(d)) != it->second.whole;
+}
+
 void D3D12Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
     for (int i = 0; i < 4; i++) {
         ID3D12Resource* res = stages.res[i];
@@ -1873,6 +1970,8 @@ void D3D12Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
         bool tg = targets_.count(SizedTargetKey(d.data, Format(d.format).depth, d.width, d.height));
         fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
                 tg ? " target" : "", res ? "" : " unbound");
+        if (res) fprintf(cap_.file, " mips %u", stages.sv[i].Texture2D.MipLevels);
+        if (res && !tg && StaleTexture(s, i, d)) fprintf(cap_.file, " stale");
         if (res && !tg && stages.info[i].kind == kTex2D && cap_.seen.insert(d.data).second) {
             cap_tex_.push_back({res, stages.sv[i].Format, d.data, d.width, d.height});
         }
@@ -2584,6 +2683,8 @@ void D3D12Backend::ApplySettings() {
         Flush();
         for (auto& [key, tg] : targets_) (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
         targets_.clear();
+        for (auto& [data, m] : target_mips_) ReleaseTargetMips(m);
+        target_mips_.clear();
         scale_ = want;
         if (ext_) ext_->Reset(*this);
         bound_rt_ = bound_ds_ = nullptr;

@@ -821,9 +821,43 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
         }
     }
     fprintf(cap.file, "\n     quad %g %g %g %g", c.quad[0], c.quad[1], c.quad[2], c.quad[3]);
+}
+
+constexpr uint32_t kCapturedLevels = 3;  // below level 0
+
+// a texture's lower levels as guest memory holds them, once: what far draws read
+void CaptureLevels(CaptureLog& cap, const State& s, int stage, const TextureDesc& d) {
+    if (Format(d.format).host != Host::BGRA8 || d.linear || d.cube || d.depth > 1) return;
+    if (d.levels < 2 || !cap.levels.insert(d.data).second) return;
+    StagePalette palette;
+    ReadStagePalette(s, stage, d, palette);
+    const uint8_t* guest = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
+    for (uint32_t l = 1; l < std::min(d.levels, kCapturedLevels + 1); l++) {
+        std::vector<uint8_t> px;
+        uint32_t pitch = 0;
+        DecodeLevel(d, l, 0, guest, palette.va ? palette.colours : nullptr, px, pitch);
+        char name[40];
+        snprintf(name, sizeof(name), "tex_%08X_level%u", d.data, l);
+        WriteBmp(cap, name, px, std::max(d.width >> l, 1u), std::max(d.height >> l, 1u));
+    }
+}
+
+// every draw: alpha test and combiner constants, then each stage's texture levels and sampler states
+void CaptureStages(CaptureLog& cap, const State& s, const DrawConstants& c) {
+    fprintf(cap.file, "\n     alpha func %g ref %g", c.misc[1], c.misc[0]);
     fprintf(cap.file, "\n     pc");
     for (size_t r = 0; r < std::size(c.pc); r++) {
         fprintf(cap.file, " (%.3f %.3f %.3f %.3f)", c.pc[r][0], c.pc[r][1], c.pc[r][2], c.pc[r][3]);
+    }
+    for (int i = 0; i < 4; i++) {
+        TextureDesc d;
+        if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d)) continue;
+        const auto& t = s.tss[size_t(i)];
+        fprintf(cap.file, "\n     s%d levels %u palette %08X address %u %u filter %u %u %u lod %g max %u", i, d.levels,
+                s.palettes[size_t(i)], t[kTssAddressU], t[kTssAddressV], t[kTssMagFilter], t[kTssMinFilter],
+                t[kTssMipFilter], Bits(t[kTssMipLodBias]), t[kTssMaxMipLevel]);
+        fprintf(cap.file, " key %u %08X kill %u", t[kTssColorKeyOp], t[kTssColorKeyColor], t[kTssAlphaKill]);
+        CaptureLevels(cap, s, i, d);
     }
 }
 
@@ -852,6 +886,7 @@ void StartCapture(CaptureLog& cap) {
     cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
     cap.i = cap.rt = 0;
     cap.seen.clear();
+    cap.levels.clear();
     cap.shaders.clear();
 }
 
@@ -864,9 +899,10 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
             c.pc[0][3]);
 }
 
-// small draws: their inputs and constants; then ends the draw's line
+// small draws: their inputs and constants; every draw: its stages; then ends the draw's line
 void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
     if (count <= kQuadVertices) CaptureInputs(cap, s, a, c);
+    CaptureStages(cap, s, c);
     fputc('\n', cap.file);
 }
 
