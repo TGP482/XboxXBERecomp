@@ -648,18 +648,19 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     k.two_sided = s.rs[kRsTwoSidedLighting] != 0;
     k.alphatest = s.simple[kMAlphaTestEnable >> 2] != 0;
     if (s.ps) {
-        const uint32_t* d = s.ps->def;
         k.programmable = 1;
-        // D3DPIXELSHADERDEF dwords: alpha inputs 0, final 8 and 9, alpha outputs 26, rgb inputs 34, compare mode 42, rgb outputs 45, count 53, dot mapping 55, input texture 56
-        k.count = d[53];
-        for (int i = 0; i < 8; i++) {
-            k.a_in[i] = d[i];
-            k.a_out[i] = d[26 + i];
-            k.rgb_in[i] = d[34 + i];
-            k.rgb_out[i] = d[45 + i];
+        // SetPixelShader loads the definition into the combiner registers, a title may then write them itself
+        auto reg = [&](uint32_t method) { return s.simple[method >> 2]; };
+        k.count = reg(kMPsCombinerCount);
+        uint32_t stages = std::min<uint32_t>(k.count & 0xFF, 8);
+        for (uint32_t i = 0; i < stages; i++) {
+            k.a_in[i] = reg(kMPsAlphaInputs + i * 4);
+            k.a_out[i] = reg(kMPsAlphaOutputs + i * 4);
+            k.rgb_in[i] = reg(kMPsRgbInputs + i * 4);
+            k.rgb_out[i] = reg(kMPsRgbOutputs + i * 4);
         }
-        k.final_abcd = d[8];
-        k.final_efg = d[9];
+        k.final_abcd = reg(kMPsFinalAbcd);
+        k.final_efg = reg(kMPsFinalEfgh);
         // the stage modes follow the bound textures, as D3D's lazy shader stage setup does
         uint32_t modes = s.rs[kRsPsTextureModes];
         for (int i = 0; i < 4; i++) {
@@ -670,9 +671,9 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
             else if (m == 0xD || m == 0xE) m = t.kind == kTexCube ? 0xE : 0xD;
             k.tex_modes |= m << (i * 5);
         }
-        k.dot_mapping = d[55];
-        k.input_texture = d[56];
-        k.compare_mode = d[42];
+        k.dot_mapping = reg(kMPsDotMapping);
+        k.input_texture = reg(kMPsInputTexture);
+        k.compare_mode = reg(kMPsCompareMode);
         return k;
     }
     // the console's stages divide by q; a vertex program's q is its own

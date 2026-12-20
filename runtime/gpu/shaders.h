@@ -23,7 +23,7 @@ enum : uint8_t {
 
 struct PixelKey {
     uint32_t programmable = 0;
-    // combiners, straight from D3DPIXELSHADERDEF
+    // combiners, D3DPIXELSHADERDEF words as the registers hold them
     uint32_t count = 0, rgb_in[8] = {}, rgb_out[8] = {}, a_in[8] = {}, a_out[8] = {}, final_abcd = 0, final_efg = 0;
     uint32_t tex_modes = 0, dot_mapping = 0, input_texture = 0, compare_mode = 0;
     // fixed function stages: colorop, arg1, arg2, arg0, alphaop, arg1, arg2, arg0, result
