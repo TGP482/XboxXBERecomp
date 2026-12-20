@@ -62,7 +62,7 @@ float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
 // a depth buffer as the 32 bit colour the console reads over its D24S8 words: stencil in blue, the depth's low,
 // middle and high bytes in green, red and alpha
 inline constexpr const char* kDepthBitsHlsl = R"(
-cbuffer B : register(b1) { float4 opts; };  // x 1 when the depth is stored reversed
+cbuffer B : register(b1) { float4 opts; };  // x 1 when the depth is stored reversed, y Target::wscale
 Texture2D<float> depth : register(t0);
 Texture2D<uint2> stencil : register(t1);
 float4 vs(uint id : SV_VertexID) : SV_Position {
@@ -72,7 +72,10 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 float4 psmain(float4 p : SV_Position) : SV_Target {
     int3 at = int3(p.xy, 0);
     float z = depth.Load(at);
-    uint d = uint(saturate(opts.x > 0 ? 1 - z : z) * 16777215.0 + 0.5);
+    float unit = opts.x > 0 ? 1 - z : z;
+    // a w buffer is stored as wscale * (far / w - 1), the console keeps w / far
+    if (opts.y > 0) unit = opts.y / (z + opts.y);
+    uint d = uint(saturate(unit) * 16777215.0 + 0.5);
     return float4((d >> 8) & 255, d & 255, stencil.Load(at).g, d >> 16) / 255.0;
 }
 )";

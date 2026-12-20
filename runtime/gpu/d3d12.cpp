@@ -1462,7 +1462,7 @@ ID3D12Resource* D3D12Backend::BindDepthBits(const TextureDesc& d, Target& z, int
     zv.Texture2D.PlaneSlice = 1;
     dev_->CreateShaderResourceView(z.res.Get(), &zv, Cpu(srv_heap_.Get(), slot + 1, srv_inc_));
     Alloc cb = Upload(256, 256);
-    float opts[4] = {g_reversed_depth ? 1.0f : 0.0f};
+    float opts[4] = {g_reversed_depth ? 1.0f : 0.0f, z.wscale};
     std::memcpy(cb.cpu, opts, sizeof(opts));
     SetBlitTarget(Cpu(rtv_heap_.Get(), b.view, rtv_inc_), b.w, b.h);
     DrawFullScreen(pso, cb.gpu, slot);
@@ -2107,6 +2107,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     DrawConstants c{};
     UploadConstants(s, sh, k, stages, size, c);
     if (ext_) binds_ = {};
+    // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
+    if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
 
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);

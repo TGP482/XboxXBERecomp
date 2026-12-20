@@ -29,6 +29,7 @@ struct Target : TargetBase {
     Microsoft::WRL::ComPtr<ID3D12Resource> fb;  // copy read by draws that sample the target they render to
     D3D12_RESOURCE_STATES fb_state = D3D12_RESOURCE_STATE_COPY_DEST;
     uint64_t written = 0;  // the renderer's write count when last drawn or cleared
+    float wscale = 0;      // a depth target's zparams.x from the last w buffer draw that wrote it, 0 when none has
 };
 
 // what the renderer lends an extension, on the render thread
