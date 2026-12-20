@@ -53,9 +53,10 @@ std::string SpriteSizeHlsl(std::string s) {
 }
 
 constexpr uint32_t kZUseW = 2;  // D3DZB_USEW
-// the console's D3DCMP_EQUAL and D3DCMP_LESSEQUAL
+// the console's D3DCMP_EQUAL, D3DCMP_LESSEQUAL and D3DCMP_ALWAYS
 constexpr uint32_t kZEqual = 0x202;
 constexpr uint32_t kZLessEqual = 0x203;
+constexpr uint32_t kZAlways = 0x207;
 constexpr int32_t kEqualBias = 1 << 13;  // 2^-10 of the depth, over the two transforms' rounding
 
 bool OffsetsPolygons(const State& s, Topology topology) {
@@ -392,9 +393,10 @@ DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count) 
     DrawShaders sh;
     // a shader made from a declaration alone (no program) is the fixed function pipeline on those inputs
     sh.prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-    // up to a quad with no depth test: it may be a pass over the whole target, see QuadHlsl; points never are
+    // up to a quad no depth test can reject: it may be a pass over the whole target, see QuadHlsl; points never are
     bool points = a.topology == Topology::Points;
-    sh.quad = count <= kQuadVertices && !s.rs[kRsZEnable] && !points;
+    bool untested = !s.rs[kRsZEnable] || SimpleState(s, kMZFunc) == kZAlways;
+    sh.quad = count <= kQuadVertices && untested && !points;
     sh.fixed_transform = !sh.prog && !a.pretransformed;
     sh.sprite = points && sh.prog && s.rs[kRsPointSpriteEnable];
     if (!sh.prog) sh.fk = MakeFixedKey(s);
