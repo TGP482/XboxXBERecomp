@@ -238,6 +238,7 @@ struct Voice {
     bool playing = false, looping = false, paused = false;
     bool sync = false;  // held until IDirectSound_SynchPlayback
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
+    bool stopped = false;                 // stream: dsound::StopStream, until its next flush
     double pos = 0;  // frames
     uint32_t freq = 0;
     // stream
@@ -763,7 +764,7 @@ void Render(float* out, uint32_t frames) {
     bins.assign(size_t(frames) * kBins, 0.0f);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
-        if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        if (v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
         MixVoice(v, bins.data(), frames);
     }
     if (dsp::Loaded()) dsp::Run(bins.data(), frames);
@@ -1458,6 +1459,7 @@ static void FlushStream(Voice& v) {
         it = g_done.erase(it);
     }
     Deactivate(v);
+    v.stopped = false;
 }
 
 STREAM(AddRef, 1) { return uint32_t(++v.refs); }
@@ -1598,5 +1600,10 @@ STREAM(SetI3DL2Source, 3) {
 bool dsound::StreamPlaying(uint32_t stream) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Voice* v = Find(stream);
-    return v && v->active && !v->paused;
+    return v && v->active && !v->paused && !v->stopped;
+}
+
+void dsound::StopStream(uint32_t stream) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = Find(stream)) v->stopped = true;
 }
