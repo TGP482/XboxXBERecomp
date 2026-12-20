@@ -378,12 +378,13 @@ struct Ps {
     }
 };
 
-// a dot stage's operand: the source stage's rgb, raw or read back as signed bytes
+// a dot stage's operand: the source stage's rgb, raw or read back as signed bytes, or its two 16 bit halves
 std::string DotInput(uint32_t map, uint32_t src) {
     switch (map) {
         case 1: return F("sbyte(t%u.rgb, 128, 128, 127)", src);        // offset by 128
         case 2: return F("sbyte(t%u.rgb, -0.5, 255.5, 127.5)", src);  // two's complement, (2b + 1) / 255
         case 3: return F("sbyte(t%u.rgb, 0, 256, 127)", src);         // two's complement
+        case 4: return F("hilo(t%u)", src);                           // HILO_1
         default: return F("t%u.rgb", src);
     }
 }
@@ -478,6 +479,8 @@ std::string TexFetch(const PixelKey& k, int i) {
 const char* kPsSbyte = R"(
 // unorm to byte b, less lo under 128 or hi from 128, over d
 float3 sbyte(float3 u, float lo, float hi, float d) { float3 b = u * 255; return (b - (b >= 128 ? hi : lo)) / d; }
+// the texel's high word (alpha, red) and low word (green, blue) over 0..1, then 1
+float3 hilo(float4 t) { float4 b = round(t * 255); return float3(b.a * 256 + b.r, b.g * 256 + b.b, 65535) / 65535; }
 )";
 const char* kPsTail = R"(float4 spreadtap(Texture2D t, SamplerState s, float2 uv, float4 w, float m) {
     float4 c = 0;
