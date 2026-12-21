@@ -1,0 +1,56 @@
+# XDK 4039 library data layouts the runtime reads or writes. Each value is proven by the bond.xbe
+# (007: Agent Under Fire) code at the address given, or by its Driving.xbe where the comment says so.
+[layout]
+# D3D8 CDevice at D3D_Device 0x1A0160; its miniport is at +0x23E8 (D3DDevice_SetGammaRamp 0x193B65)
+CDevice_Push              = 0x0    # D3DDevice_SetScissors 0x194D09 reads it
+CDevice_PushThreshold     = 0x4    # D3DDevice_SetScissors 0x194D0C compares the push pointer with it
+CDevice_BaseVertex        = 0x1C   # D3DDevice_DrawIndexedVertices 0x194EDE passes it to the state flush
+CDevice_IndexBuffer       = 0x504  # D3DDevice_SetIndices 0x194B4A reads the old one
+CDevice_ZScale            = 0x5C4  # the viewport transform 0x192AD6 scales the Z range by it
+CDevice_SuperSampleX      = 0x5CC  # the viewport transform 0x192A86 scales the viewport width by it
+CDevice_SuperSampleY      = 0x5D0  # the viewport transform 0x192AAC scales the viewport height by it
+CDevice_Transforms        = 0x8D0  # D3DDevice_SetTransform 0x193C06 copies 16 dwords to +0x8D0 + type * 64
+CDevice_Textures          = 0xBF8  # D3DDevice_SetTexture 0x1949B0 reads [stage]
+CDevice_Palettes          = 0xC08  # D3DDevice_SetPalette 0x11536D (Driving) reads [stage]
+CDevice_ReportPages       = 0x514  # D3DDevice_GetVisibilityTestResult 0x1145B5 (Driving) reads [index >> 8]
+CDevice_RenderTarget      = 0x21F0 # D3DDevice_SetRenderTarget 0x193FE6 reads the old one
+CDevice_Depth             = 0x21F4 # D3DDevice_GetDepthStencilSurface 0x194545 returns it
+CDevice_BackBuffer        = 0x21FC # D3DDevice_GetBackBuffer 0x19451D returns it for index 0
+CDevice_FrontBuffer       = 0x2200 # D3DDevice_GetBackBuffer 0x19451D returns it for index -1
+CDevice_SwapCount         = 0x2C38 # D3DDevice_Swap 0x195D60 stores the count it incremented
+CDevice_Size              = 0x2C60 # D3DDevice_Release 0x193D4B clears 0xB18 dwords of the device
+CDevice_Flags             = 0x8    # Direct3D_CreateDevice 0x1952FE stores them (0x1A0168)
+CDevice_Time              = 0x30   # D3D_SetFence 0x19776A reads it
+CDevice_PixelShader       = 0x4E8  # D3DDevice_SetPixelShader 0x19CC64 stores the handle
+CDevice_VertexShader      = 0x4F8  # D3DDevice_SetVertexShader 0x1970B8 stores the FVF shader object 0x1A2E90
+CDevice_VertexShaderHandle = 0x4FC # D3DDevice_SetVertexShader 0x1970BE stores the handle
+CDevice_BackBufferScale   = 0x5DC  # the frame buffer init 0x198ABA stores the X scale, 0x198AD3 the Y scale at +4
+CDevice_Viewport          = 0xB50  # D3DDevice_SetViewport 0x19466B stores X
+CDevice_ScreenSpaceOffset = 0xB68  # D3DDevice_SetScreenSpaceOffset 0x194E63 stores x
+CDevice_AutoDepth         = 0x2208 # the frame buffer init 0x198B40 stores it
+CDevice_VBlankCallback    = 0x25AC # D3DDevice_SetVerticalBlankCallback 0x193D8A stores it
+CDevice_VBlankEvent       = 0x25B0 # D3DDevice_BlockUntilVerticalBlank 0x193DB7 waits on it
+CDevice_DisplayFlags      = 0x25D0 # the mode set 0x19A1E9 stores miniport + 0x1E8
+CDevice_VBlankCount       = 0x25DC # the vertical blank handler 0x19A353 stores miniport + 0x1F4
+CDevice_GammaRamps        = 0x25F8 # D3DDevice_SetGammaRamp 0x193B80 writes miniport + 0x210 + index * 0x300
+CDevice_GammaPending      = 0x2BF8 # D3DDevice_SetGammaRamp 0x193BAE sets [miniport + 0x810 + index * 4]
+# D3D8 globals
+DirtyFlags_Texture        = 0x4800 # D3DDevice_SetTexture 0x194A25 ors it into D3D_DirtyFlags
+TextureState_Stage        = 32     # D3DDevice_SetTextureStageStateNotInline 0x19332B: [stage * 32 + type] dwords
+Stream_Size               = 12     # D3DDevice_SetStreamSource 0x196CCA indexes the stream table by n * 12
+Stream_Stride             = 0x0    # D3DDevice_SetStreamSource 0x196D12 stores Stride
+Stream_Buffer             = 0x8    # D3DDevice_SetStreamSource 0x196D18 stores the vertex buffer
+PixelShader_Definition    = 0x8    # D3DDevice_CreatePixelShader 0x119321 (Driving) stores the definition pointer
+# D3D8 4039 render state numbers (5849 less 10 for the deferred ones, fewer complex states)
+RenderState_Deferred      = 82     # D3DDevice_SetRenderStateNotInline 0x192A05: below 0x52 simple
+RenderState_DeferredCount = 35     # D3DDevice_SetRenderStateNotInline 0x192A29: deferred below 0x75
+RenderState_Complex       = 117    # D3DDevice_SetRenderStateNotInline 0x192A4F calls [0x19E9B4 + State * 4]
+RenderState_ComplexAbsent = 0x400000 # table 0x19E9B4: 117 to 145 lacks SAMPLEALPHA
+# DSOUND
+EffectsImage_Skip0        = 0x804  # 0x1C30E2 adds this dword count
+EffectsImage_Skip1        = 0x80C  # 0x1C30DC loads this dword count
+EffectsImage_Desc         = 0x818  # 0x1C30EA: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
+# XAPI XPP device type record
+XPP_Current               = 0x0    # XGetDeviceChanges 0x1CBCD5 reads it
+XPP_Changed               = 0x4    # XGetDeviceChanges 0x1CBCB4 tests it, 0x1CBCF5 clears it
+XPP_Previous              = 0x8    # XGetDeviceChanges 0x1CBCF9 copies Current into it
