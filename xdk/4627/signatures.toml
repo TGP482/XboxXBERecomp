@@ -205,7 +205,7 @@ IDirectSoundBuffer_SetOutputBuffer = {}
 IDirectSoundBuffer_SetPitch = {}
 IDirectSoundBuffer_SetPlayRegion = {}
 IDirectSoundBuffer_SetPosition = {sec = "DSOUND", len = 0x35, hash = "0xA75396ED26FDDEF8", deep = true, calls = [[0x67, "0xFA99C6F0228DF751", [[0x1E, "0x77CF69460E7107DD"], [0x54, "0x1FE118102BE06BCD"]]]], ret = 20, regs = []}
-IDirectSoundBuffer_SetRolloffCurve = {sec = "DSOUND", len = 0x24, hash = "0x16089413899A14CC", calls = [[0x56, "0x31118AB4C8E139E2", [[0x1E, "0x77CF69460E7107DD"], [0x43, "0x983A202DACCCB114"]]]], ret = 16, regs = []}
+IDirectSoundBuffer_SetRolloffCurve = {}
 IDirectSoundBuffer_SetVelocity = {sec = "DSOUND", len = 0x35, hash = "0xA75396ED26FDDEF8", deep = true, calls = [[0x67, "0xFA99C6F0228DF751", [[0x1E, "0x77CF69460E7107DD"], [0x52, "0xA353D246E03A3B72"]]]], ret = 20, regs = []}
 IDirectSoundBuffer_SetVolume = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x1C, "0xFC6E09B4AD4AB568"]]]], ret = 8, regs = []}
 IDirectSoundBuffer_Stop = {sec = "DSOUND", len = 0x18, hash = "0x6B88620E3F09B885", calls = [[0x4F, "0x8E32B086615BD924", [[0x1E, "0x77CF69460E7107DD"], [0x90, "0x5579419AD1A5093C"]]]], ret = 4, regs = []}
