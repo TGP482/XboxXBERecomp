@@ -278,6 +278,32 @@ bool RawReadable(const State& s, const Inputs& inputs) {
     return true;
 }
 
+// every stream's vertex range lies in memory the guest has; the console's GPU reads whatever is past the end of its RAM,
+// the host would fault there, so such a draw is skipped
+bool RangeMapped(const State& s, const Inputs& inputs, const DrawRange& d) {
+    using namespace kernel;
+    constexpr uint64_t kPage = 0x1000;
+    constexpr int kMaxReports = 8;
+    static std::atomic<int> reports{0};
+    for (int k = 0; k < inputs.nregs; k++) {
+        const auto& in = inputs.layout.inputs[size_t(inputs.regs[k])];
+        const auto& st = s.streams[size_t(in.stream)];
+        uint32_t stride = StrideOf(s, inputs.layout, in);
+        uint32_t data = mem::VirtualFromPhysical(R32(st.vb + kResData));
+        uint64_t lo = uint64_t(data) + uint64_t(d.first_vertex) * stride;
+        uint64_t hi = lo + uint64_t(d.span) * stride;
+        bool mapped = hi <= 0x100000000ull;
+        for (uint64_t p = lo & ~(kPage - 1); mapped && p < hi; p += kPage) mapped = mem::IsCommitted(uint32_t(p));
+        if (mapped) continue;
+        if (reports.fetch_add(1) < kMaxReports) {
+            LOGE("vertex: draw skipped, stream %d data %08X stride %u vertices %u to %u (prim %u, %u indices) past "
+                 "mapped memory", in.stream, data, stride, d.first_vertex, d.first_vertex + d.span - 1, d.prim, d.count);
+        }
+        return false;
+    }
+    return true;
+}
+
 // sparse indices: the vertices they read, copied in draw order
 void GatherVertices(const State& s, const DrawRange& d, const uint8_t* data, uint32_t stride,
                     std::vector<uint8_t>& g) {
@@ -459,6 +485,7 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     int nregs = CollectRegs(s, *layout, regs, out);
     if (!nregs) return false;
     Inputs inputs = {*layout, regs, nregs};
+    if (!RangeMapped(s, inputs, d)) return false;
 
     // the guest's own vertices when the input assembler can read every element of them
     bool raw = RawReadable(s, inputs);
