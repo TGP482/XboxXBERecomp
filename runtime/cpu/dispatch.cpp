@@ -7,7 +7,6 @@
 #include <windows.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -272,10 +271,8 @@ void x86_debug_service(X86Context& ctx) {
 
 // the guest measured time against a 733.33 MHz time stamp counter
 uint64_t x86_rdtsc() {
-    using namespace std::chrono;
-    static const auto start = steady_clock::now();
-    auto ns = duration_cast<nanoseconds>(steady_clock::now() - start).count();
-    uint64_t sec = uint64_t(ns) / 1000000000ull, rem = uint64_t(ns) % 1000000000ull;
+    uint64_t ns = uint64_t(kernel::GuestNs());
+    uint64_t sec = ns / 1000000000ull, rem = ns % 1000000000ull;
     return sec * 733333333ull + rem * 733333333ull / 1000000000ull;
 }
 
