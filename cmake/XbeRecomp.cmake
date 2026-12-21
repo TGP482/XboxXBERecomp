@@ -92,14 +92,27 @@ file(GLOB XBE_RUNTIME_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/*/*.cpp)
 # SDL's headers go to the input code alone (it is linked LINK_ONLY)
 set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
 
+# The folder a config's [xbe] path keeps the game in: assets, or another when one repository holds two games.
+function(xbe_assets_dir out config)
+    set(dir assets)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/config/${config})
+        file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/config/${config} line REGEX "^path *=" LIMIT_COUNT 1)
+        if(line MATCHES "\"([^/\"]+)/")
+            set(dir ${CMAKE_MATCH_1})
+        endif()
+    endif()
+    set(${out} ${CMAKE_CURRENT_SOURCE_DIR}/${dir} PARENT_SCOPE)
+endfunction()
+
 # One executable per recompiled image: the SDK runtime, XBE_HOST_SOURCES shared by every image of the game, and
 # src/<game_dir> hooks only this image has. The image's code goes to <target>.dll beside it, which the executable delay
 # loads: built here from config/<config> (partitions as that config sets them, library = "<target>.dll"), while a
 # release leaves it out and the executable builds it from the player's xbe (runtime/app/game_code.cpp, which compiles
-# with the same flags). Expects assets/<xbe> and the config's out = "generated/<game_dir>". At run time the game may be
-# a disc image instead.
+# with the same flags). Expects <xbe> in the folder of the config's [xbe] path and its out = "generated/<game_dir>".
+# At run time the game may be a disc image instead.
 function(add_xbe_image target xbe config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
+    xbe_assets_dir(assets ${config})
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
     math(EXPR last "${partitions} - 1")
     foreach(i RANGE ${last})
@@ -113,14 +126,14 @@ function(add_xbe_image target xbe config partitions game_dir)
         COMMAND xbe_recomp config/${config} --xdk ${XBE_SDK_DIR}/xdk
         COMMAND ${XBE_LLVM_BIN}/lld-link.exe /lib /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
-        DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
+        DEPENDS xbe_recomp ${configs} ${assets}/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Recompiling ${xbe}"
         VERBATIM)
     add_custom_target(recompile_${target} DEPENDS ${GEN}/codegen.stamp)
     file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${game_dir}/*.cpp)
     # the xbe's SHA-1: the executable checks the game it finds is the release it was made from
-    set(xbe_file ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe})
+    set(xbe_file ${assets}/${xbe})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${xbe_file})
     file(SHA1 ${xbe_file} xbe_sha1)
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)

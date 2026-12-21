@@ -1332,7 +1332,9 @@ uint32_t Partitions(const Image& img) {
 std::string XbeTable(const fs::path& xbe_path, const xbe::Image& x, uint16_t build, const std::string& name,
                      uint32_t parts, const std::vector<std::string>& sections) {
     std::string s = "# Recompiler input for " + xbe_path.filename().string() + ", written by xbe_symbols\n\n[xbe]\n";
-    s += "path = \"assets/" + xbe_path.filename().string() + "\"\n";
+    // the folder the xbe was given in, so two games of one repository keep their own
+    std::string folder = xbe_path.parent_path().filename().string();
+    s += "path = \"" + (folder.empty() ? "assets" : folder) + "/" + xbe_path.filename().string() + "\"\n";
     s += "title = " + Hex(x.title_id) + "\nentry = " + Hex(x.entry) + "\nxdk = " + std::to_string(build) + "\n";
     s += "out = \"generated/" + name + "\"\n";
     s += "partitions = " + std::to_string(parts) + "\n";

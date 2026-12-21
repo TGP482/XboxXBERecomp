@@ -1,5 +1,6 @@
-// The game in assets: its files, or a disc image (.iso) with this executable's xbe on it. The xbe must be the one
-// this executable was recompiled from; another release's would run its own data under this code.
+// The game in its folder, assets unless the config's [xbe] path names another: its files, or a disc image (.iso) with
+// this executable's xbe on it. The xbe must be the one this executable was recompiled from; another release's would run
+// its own data under this code.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -27,12 +28,12 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// assets beside the exe or in any folder above it (the build output)
+// the game folder beside the exe or in any folder above it (the build output)
 fs::path FindAssets() {
     auto dir = ExeDir();
     std::error_code ec;
     for (int i = 0; i < 6; i++) {
-        if (fs::is_directory(dir / "assets", ec)) return dir / "assets";
+        if (fs::is_directory(dir / IMAGE_ASSETS, ec)) return dir / IMAGE_ASSETS;
         if (!dir.has_parent_path() || dir.parent_path() == dir) break;
         dir = dir.parent_path();
     }

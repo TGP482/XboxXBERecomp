@@ -206,6 +206,9 @@ bool CodeGen::Run() {
     // recompiled body traps, so the host override still links
     std::string syms = "#pragma once\n";
     syms += F("#define IMAGE_XBE \"%s\"\n", fs::path(an_.cfg.xbe_path).filename().string().c_str());
+    std::string assets = fs::path(an_.cfg.xbe_path).parent_path().filename().string();
+    if (assets.empty()) assets = "assets";
+    syms += F("#define IMAGE_ASSETS \"%s\"  // the folder the game goes in\n", assets.c_str());
     std::vector<uint32_t> absent;
     std::map<std::string, uint32_t> functions = an_.cfg.symbols;
     functions.insert(an_.cfg.names.begin(), an_.cfg.names.end());
