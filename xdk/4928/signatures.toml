@@ -289,6 +289,7 @@ shutdown = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0x9D
 socket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0x130, "0x97B5AF1140CEB562", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x1D1, "0x7F6A78C9CEE024E4"], [0x38, "0xA511AB318415C475"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
 
 [anchors]
+MU_Init = {sec = "XPP", len = 0x108, hash = "0x8A382A67A63EB9CA", calls = [[0xC, "0xB4FEBA12352D5015", []], [0x37, "0xEFCA603492CF88F8", []], [0x28, "0xA1C751BD53BDF375", []], [0x202, "0x45F61C95865B4BB", []]]}
 
 [data]
 D3D_DeferredTextureState = {in = "D3DDevice_SetTextureStageStateNotInline", insn = 13, op = "disp"}
@@ -305,4 +306,4 @@ DSound_HrtfIndex = {}
 DSound_StreamVtable = {}
 DSound_StreamVtable2 = {}
 XPP_GamepadType = {in = "XLaunchNewImageA", insn = 3, op = "imm", deref = [0x10]}
-XPP_MemoryUnitType = {in = "XInitDevices", insn = 14, op = "imm", deref = [0x28]}
+XPP_MemoryUnitType = {in = "MU_Init", insn = 26, op = "imm"}

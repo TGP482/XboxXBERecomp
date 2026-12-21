@@ -295,6 +295,7 @@ shutdown = {}
 socket = {}
 
 [anchors]
+MU_Init = {sec = "XPP", len = 0x10C, hash = "0x9F0C8B48FD85FEAC", calls = [[0x68, "0xD7FC8F6EE4431777", []], [0xC, "0xB4FEBA12352D5015", []], [0x37, "0xEFCA603492CF88F8", []], [0x28, "0xA1C751BD53BDF375", []], [0x202, "0x7B805699559C4494", []]]}
 XPP_GamepadType_ref = {sec = "XPP", len = 0x37, hash = "0x786D1AFA7B5012BB"}
 
 [data]
@@ -312,4 +313,4 @@ DSound_HrtfIndex = {}
 DSound_StreamVtable = {}
 DSound_StreamVtable2 = {}
 XPP_GamepadType = {in = "XPP_GamepadType_ref", insn = 2, op = "imm", deref = [0x0, 0x4], xtlid = 0x1007C}
-XPP_MemoryUnitType = {in = "XPP_GamepadType_ref", insn = 2, op = "imm", deref = [0x4, 0x38], xtlid = 0x1007E}
+XPP_MemoryUnitType = {in = "MU_Init", insn = 27, op = "imm", xtlid = 0x1007E}

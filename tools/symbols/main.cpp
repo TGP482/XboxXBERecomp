@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -207,12 +208,13 @@ struct Image {
         if (in.raw.imm[0].is_relative && (cond || in.raw.imm[0].size == 8)) labels.insert(Target(va, in));
     }
 
-    // sweeps the named sections, then restarts decoding at call targets the sweep ran past
+    // sweeps the named sections, then restarts decoding at functions the sweep ran past
     void Sweep(const std::vector<std::string>& names) {
         for (auto& s : x.sections) {
             if (std::find(names.begin(), names.end(), s.name) == names.end()) continue;
             code.push_back(SweepSection(s));
         }
+        FollowPointers();
         FollowCalls();
         std::sort(calls.begin(), calls.end());
         calls.erase(std::unique(calls.begin(), calls.end()), calls.end());
@@ -231,14 +233,31 @@ struct Image {
         return c;
     }
 
+    // decodes from o until it falls back in step with an instruction start the sweep already has
+    void SweepFrom(Code& c, size_t o) {
+        do o += SweepInstruction(c, o);
+        while (o < c.b.size() && !c.start[o]);
+    }
+
     void FollowCalls() {
         for (uint32_t va : std::vector<uint32_t>(calls)) {
             auto c = const_cast<Code*>(CodeAt(va));
-            if (!c || c->start[va - c->va]) continue;
-            size_t o = va - c->va;
-            // stops once decoding falls back in step with an instruction start the sweep already has
-            do o += SweepInstruction(*c, o);
-            while (o < c->b.size() && !c->start[o]);
+            if (c && !c->start[va - c->va]) SweepFrom(*c, va - c->va);
+        }
+    }
+
+    // library functions behind data that only a table in their own section points at
+    void FollowPointers() {
+        constexpr uint8_t kFrame[] = {0x55, 0x8B, 0xEC};  // push ebp; mov ebp, esp
+        for (auto& c : code) {
+            if (c.name == ".text") continue;
+            for (size_t o = 0; o + 4 <= c.b.size(); o += 4) {
+                uint32_t va = 0;
+                std::memcpy(&va, c.b.data() + o, 4);
+                size_t t = va - c.va;
+                if (va < c.va || t + sizeof kFrame > c.b.size() || c.start[t]) continue;
+                if (std::equal(std::begin(kFrame), std::end(kFrame), c.b.begin() + t)) SweepFrom(c, t);
+            }
         }
     }
 
@@ -1190,6 +1209,18 @@ std::set<std::string> Loose(const std::map<std::string, uint32_t>& symbols,
     return loose;
 }
 
+std::string Convention(const Sig& s) {
+    std::string r = s.regs ? "reads " + Regs(s.regs) : "reads no register";
+    for (size_t i = 0; i < s.ret.size(); i++) r += (i ? " or " : ", pops ") + std::to_string(s.ret[i]);
+    return r + (s.ret.empty() ? ", leaves by jump" : "");
+}
+
+// a function that leaves by jump does not tell its stack bytes
+bool SameConvention(const Sig& c, const Sig& reference) {
+    bool same_ret = c.ret == reference.ret || c.ret.empty() || reference.ret.empty();
+    return !reference.shape || (c.regs == reference.regs && same_ret);
+}
+
 // addresses of the missing symbols whose constants match one unclaimed start
 std::map<std::string, uint32_t> FindByConstants(const Image& img, SigFile& sf,
                                                 const std::map<std::string, uint32_t>& symbols,
@@ -1205,22 +1236,24 @@ std::map<std::string, uint32_t> FindByConstants(const Image& img, SigFile& sf,
     for (size_t i = 0; i < named.size(); i++) {
         auto& r = by_name[i];
         if (symbols.at(named[i]) || r.best < kAccept || r.best - r.next < kLead) continue;
-        uint32_t va = starts[sf.symbols[named[i]].sec][r.who].first;
+        const Sig& s = sf.symbols[named[i]];
+        auto& [va, shape] = starts[s.sec][r.who];
         // accepted only when the start's own best match is this name, by kLead too
         auto& rival = by_start[va];
         if (rival.who != i || rival.best - rival.next < kLead) continue;
-        matches[named[i]] = va;
         char b[16];
         std::snprintf(b, sizeof b, "%.2f", r.best);
-        report.push_back("  " + named[i] + " found by constants (" + b + ") at " + Hex(va));
+        std::string match = "by constants (" + std::string(b) + ") at " + Hex(va);
+        // only Direct3D comes link time compiled, any other function keeps its convention
+        if (s.sec != "D3D" && !SameConvention(shape, s)) {
+            report.push_back("  " + named[i] + " not taken " + match + ", it " + Convention(shape) +
+                             "; reference " + Convention(s));
+            continue;
+        }
+        matches[named[i]] = va;
+        report.push_back("  " + named[i] + " found " + match);
     }
     return matches;
-}
-
-std::string Convention(const Sig& s) {
-    std::string r = s.regs ? "reads " + Regs(s.regs) : "reads no register";
-    for (size_t i = 0; i < s.ret.size(); i++) r += (i ? " or " : ", pops ") + std::to_string(s.ret[i]);
-    return r + (s.ret.empty() ? ", leaves by jump" : "");
 }
 
 constexpr uint32_t kSlotBytes = 4;  // one stack argument
@@ -1242,10 +1275,7 @@ std::map<std::string, std::string> CheckConventions(const Image& img, const std:
     for (auto& k : loose) {
         auto& s = sf.symbols[k];
         Sig c = ShapeAt(img, bounds, symbols.at(k));
-        // a function that leaves by jump does not tell its stack bytes
-        bool same_ret = c.ret == s.ret || c.ret.empty() || s.ret.empty();
-        bool same_convention = c.regs == s.regs && same_ret;
-        if (!s.shape || same_convention) continue;
+        if (SameConvention(c, s)) continue;
         size_t args = ArgCount(s);
         abi[k] = "[\"?\"";
         for (size_t i = 1; i < args; i++) abi[k] += ", \"?\"";

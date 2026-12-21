@@ -298,6 +298,7 @@ socket = {}
 [anchors]
 CDirectSoundStream_Constructor = {sec = "DSOUND", len = 0x25, hash = "0xA8574C55272D2AC1", calls = [[0x2A, "0x78974EFD4119FCCF", [[0x15, "0xA06C401FA8F9EA12"]]]]}
 DSound_FullHrtfFilterPair = {sec = "DSOUND", len = 0x137, hash = "0x3415B9B4120CCDA2", calls = [[0x9, "0x5AE13FDFB3B6A4DF", []], [0x9, "0x5AE13FDFB3B6A4DF", []], [0x9, "0x5AE13FDFB3B6A4DF", []], [0x9, "0x5AE13FDFB3B6A4DF", []]]}
+MU_Init = {sec = "XPP", len = 0x108, hash = "0x8A382A67A63EB9CA", calls = [[0xC, "0xB4FEBA12352D5015", []], [0x37, "0xEFCA603492CF88F8", []], [0x28, "0xA1C751BD53BDF375", []], [0x202, "0x45F61C95865B4BB", []]]}
 XPP_GamepadType_ref = {sec = "XPP", len = 0x37, hash = "0x764B1E34B04F7173"}
 
 [data]
@@ -315,4 +316,4 @@ DSound_HrtfIndex = {in = "DSound_FullHrtfFilterPair", insn = 93, op = "disp"}
 DSound_StreamVtable = {in = "CDirectSoundStream_Constructor", insn = 9, op = "imm"}
 DSound_StreamVtable2 = {in = "CDirectSoundStream_Constructor", insn = 7, op = "imm"}
 XPP_GamepadType = {in = "XPP_GamepadType_ref", insn = 3, op = "imm", deref = [0x0, 0x4]}
-XPP_MemoryUnitType = {in = "XInitDevices", insn = 14, op = "imm", deref = [0x2C]}
+XPP_MemoryUnitType = {in = "MU_Init", insn = 26, op = "imm"}
