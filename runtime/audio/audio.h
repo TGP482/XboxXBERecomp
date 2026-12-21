@@ -23,5 +23,6 @@ constexpr uint32_t kOutputStereo = 1;
 constexpr uint32_t kOutputSurround = 2;
 constexpr uint32_t kOutputMono = 3;
 void SetOutputMode(uint32_t mode);
+void SetPaused(bool paused);  // any thread: the output stops and holds its queue
 
 }  // namespace audio
