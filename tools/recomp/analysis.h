@@ -75,6 +75,8 @@ public:
         return s && va >= s->va + s->rsize;
     }
     bool Decode(uint32_t va, ZydisDecodedInstruction& insn, ZydisDecodedOperand* ops) const;
+    // the int3 after int 0x2D, which the kernel's debug service steps over
+    bool AfterDebugService(uint32_t va) const;
     const Insn* InsnAt(uint32_t va) const {
         auto it = insns_.find(va);
         return it == insns_.end() ? nullptr : &it->second;

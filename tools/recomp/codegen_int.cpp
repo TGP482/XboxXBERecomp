@@ -484,11 +484,18 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
             Line("\tx86_cpuid(ctx);");
             return true;
         case ZYDIS_MNEMONIC_INT3:
+            if (an_.AfterDebugService(va)) return true;
+            [[fallthrough]];
         case ZYDIS_MNEMONIC_UD2:
         case ZYDIS_MNEMONIC_HLT:
             Line(F("\tx86_trap(ctx, 0x%X, \"%s\");", va, ZydisMnemonicGetString(m)));
             return true;
         case ZYDIS_MNEMONIC_INT:
+            if (ops[0].imm.value.u == 0x2D) {
+                Line("\tx86_debug_service(ctx);");
+                return true;
+            }
+            [[fallthrough]];
         case ZYDIS_MNEMONIC_IN:
         case ZYDIS_MNEMONIC_OUT:
         case ZYDIS_MNEMONIC_CLI:

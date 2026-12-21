@@ -70,6 +70,8 @@ X86_HOST_API void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r)
 X86_HOST_API void x86_kernel(X86Context& ctx, uint8_t* base, uint32_t ordinal);
 [[noreturn]] X86_HOST_API void x86_trap(X86Context& ctx, uint32_t va, const char* what);
 X86_HOST_API void x86_priv(X86Context& ctx, uint32_t va, const char* what);
+// int 0x2D, the kernel's debug service: eax 1 prints the ANSI_STRING at ecx
+X86_HOST_API void x86_debug_service(X86Context& ctx);
 // ret 0 on entry, returns the return address
 X86_HOST_API uint32_t x86_trace(X86Context& ctx, uint32_t va, uint32_t ret);
 X86_HOST_API uint64_t x86_rdtsc();

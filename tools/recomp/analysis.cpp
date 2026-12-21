@@ -54,6 +54,12 @@ bool Analysis::Decode(uint32_t va, ZydisDecodedInstruction& insn, ZydisDecodedOp
     return ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec_, p, std::min<uint32_t>(avail, 15), &insn, ops));
 }
 
+bool Analysis::AfterDebugService(uint32_t va) const {
+    uint32_t avail = 0;
+    const uint8_t* p = Bytes(va - 2, avail);
+    return p && avail >= 3 && p[0] == 0xCD && p[1] == 0x2D && p[2] == 0xCC;
+}
+
 bool Analysis::ReadTable(uint32_t jmp_va, const ZydisDecodedOperand& mem, JumpTable& jt) {
     jt.insn = jmp_va;
     jt.table = uint32_t(mem.mem.disp.value);
@@ -132,6 +138,8 @@ bool Analysis::DecodeFlow(uint32_t va, Insn& out, JumpTable* jt) {
         out.target = uint32_t(va + in.length + ops[0].imm.value.s);
     } else if (m == ZYDIS_MNEMONIC_RET) {
         out.flow = Flow::Ret;
+    } else if (m == ZYDIS_MNEMONIC_INT3 && AfterDebugService(va)) {
+        out.flow = Flow::Normal;
     } else if (m == ZYDIS_MNEMONIC_IRETD || m == ZYDIS_MNEMONIC_IRET || m == ZYDIS_MNEMONIC_INT3 ||
                m == ZYDIS_MNEMONIC_HLT || m == ZYDIS_MNEMONIC_UD2 || m == ZYDIS_MNEMONIC_UD0 ||
                m == ZYDIS_MNEMONIC_UD1 || m == ZYDIS_MNEMONIC_INTO || m == ZYDIS_MNEMONIC_BOUND) {
