@@ -9,6 +9,7 @@
 # not an image address, a branch target or below 0x40; an address inside .text counts in a library section,
 # which holds no such pointer. ret = stack bytes its rets pop, regs = registers it reads before it writes
 # them. A function the bytes do not find is matched by k; ret and regs then show a changed convention.
+# abi = where it takes each argument, for a config's [abi], when link time code moved them.
 # [anchors] functions only used to find data. [data] in = function, insn = instruction index, op = operand,
 # deref = offsets of the dwords then read in turn, for data behind a table, xtlid = the id .XTLID lists the
 # address under, used when in finds nothing.
