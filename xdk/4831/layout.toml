@@ -12,6 +12,7 @@ CDevice_SuperSampleY      = 0x51C  # D3DDevice_GetViewportOffsetAndScale 0x10065
 CDevice_Transforms        = 0x810  # D3DDevice_SetTransform 0x103996 copies 16 dwords to +0x810 + type * 64
 CDevice_Textures          = 0xB38  # D3DDevice_SetTexture 0x103EC0 reads, 0x103EF9 stores [stage]
 CDevice_Palettes          = 0xB48  # Driving.xbe D3DDevice_SetPalette 0x1669ED reads, 0x166A25 stores [stage]
+CDevice_ReportPages       = 0x39C  # D3DDevice_GetVisibilityTestResult 0x165FE5 (Driving) reads [index >> 8]
 CDevice_RenderTarget      = 0x21B4 # D3DDevice_GetRenderTarget2 0x103D16 returns it
 CDevice_Depth             = 0x21B8 # D3DDevice_GetDepthStencilSurface2 0x103D36 returns it
 CDevice_BackBuffer        = 0x21C0 # D3DDevice_GetBackBuffer2 0x103C80 returns it for index 0
