@@ -261,10 +261,13 @@ struct Voice {
     uint32_t voice_data[14] = {};
     uint8_t nbins = 0, bin[8] = {};
     int32_t bin_mb[32] = {};  // by mix bin
-    // DSI3DL2BUFFER: direct and room levels in mB, the room level's rolloff
+    // DSI3DL2BUFFER: direct and room levels in mB with their HF levels, the room level's rolloff
     int32_t direct_mb = 0;
+    int32_t direct_hf = 0;
     int32_t room_mb = 0;
+    int32_t room_hf = 0;
     float room_rolloff = 0;
+    dsound::OnePole direct_filter, room_filter;
     std::vector<float> curve;  // rolloff
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
@@ -291,6 +294,7 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 std::deque<Done> g_done;
@@ -329,6 +333,7 @@ void ForgetBlocks(Voice& v) {
 
 void ClearFilters(Voice& v) {
     for (dsound::LowPass& f : v.filter) f.Clear();
+    v.direct_filter = v.room_filter = {};
 }
 
 float Db(int32_t hundredths) { return hundredths <= -10000 ? 0.0f : std::pow(10.0f, hundredths / 2000.0f); }
@@ -467,10 +472,13 @@ Gains SlotGains(const Voice& v) {
 struct Place {
     bool on = false;
     float att = 1;      // distance, every bin
+    float direct = 1;   // crosstalk and centre bins
     float front = 1;    // crosstalk front pair
     float back = 0;     // crosstalk back pair
     float centre = 1;   // centre bin
     float room = 1;     // I3DL2 send
+    uint32_t direct_filter = 0;  // the crosstalk bins' one pole coefficient
+    uint32_t room_filter = 0;    // the other bins'
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
 };
@@ -562,6 +570,8 @@ constexpr uint32_t kDataRoom = 8;
 constexpr uint32_t kDataPitch = 9;
 constexpr uint32_t kDataAzimuth = 10;
 constexpr uint32_t kDataElevation = 11;
+constexpr uint32_t kDataDirectFilter = 12;
+constexpr uint32_t kDataRoomFilter = 13;
 
 // the title's 3D pass already did distance, cone and the centre share
 Place DataPlace(const Voice& v) {
@@ -572,7 +582,10 @@ Place DataPlace(const Voice& v) {
     at.centre = Db(int32_t(v.voice_data[kDataCentre]));
     at.azimuth = std::bit_cast<float>(v.voice_data[kDataAzimuth]);
     at.elevation = std::bit_cast<float>(v.voice_data[kDataElevation]);
+    at.direct = Db(int32_t(v.voice_data[kDataDirect]));
     at.room = Db(int32_t(v.voice_data[kDataRoom]));
+    at.direct_filter = v.voice_data[kDataDirectFilter];
+    at.room_filter = v.voice_data[kDataRoomFilter];
     return at;
 }
 
@@ -588,10 +601,13 @@ Place Locate(const Voice& v) {
     float d[3] = {v.p[0], v.p[1], v.p[2]};
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
     float dist = std::sqrt(Dot(d, d));
-    float distance = Attenuation(v, dist);
-    at.att = distance * Db(v.direct_mb);
-    // the room level falls with distance only by its own rolloff factor
-    at.room = Db(v.room_mb + int32_t(v.room_rolloff * 2000 * std::log10(distance)));
+    at.att = Attenuation(v, dist);
+    at.direct = Db(v.direct_mb);
+    // the reverb fades with the sound, the two rolloff factors raise it again further out
+    float scaled = dist * v.room_rolloff * g_room_rolloff;
+    at.room = Db(v.room_mb + (scaled > 1 ? int32_t(2000 * std::log10(scaled)) : 0));
+    at.direct_filter = dsound::OnePoleCoefficient(v.direct_hf, g_hf_reference);
+    at.room_filter = dsound::OnePoleCoefficient(v.room_hf, g_hf_reference);
     float right[3] = {g_top[1] * g_front[2] - g_top[2] * g_front[1], g_top[2] * g_front[0] - g_top[0] * g_front[2],
                       g_top[0] * g_front[1] - g_top[1] * g_front[0]};
     const float* front = relative ? kAhead : g_front;
@@ -606,16 +622,20 @@ Place Locate(const Voice& v) {
         at.back = std::sqrt(back);
     }
     at.centre = at.front;
-    if (v.nbins >= 5 && v.bin[4] == kCentre) ShareCentre(at);
+    if (v.nbins >= 5 && v.bin[4] == kCentre) {
+        ShareCentre(at);
+        at.room_filter = at.direct_filter;  // the centre shares a filter with the reverb send
+    }
     return at;
 }
 
 float BinScale(const Place& at, uint32_t b) {
     if (!at.on) return 1;
-    if (b == kI3dl2) return at.room;
-    if (b == kCentre) return at.att * at.centre;
-    if (b == kCrosstalkFrontLeft || b == kCrosstalkFrontRight) return at.att * at.front;
-    if (b == kCrosstalkBackLeft || b == kCrosstalkBackRight) return at.att * at.back;
+    if (b == kI3dl2) return std::min(at.att * at.room, 1.0f);
+    float direct = at.att * at.direct;
+    if (b == kCentre) return direct * at.centre;
+    if (b == kCrosstalkFrontLeft || b == kCrosstalkFrontRight) return direct * at.front;
+    if (b == kCrosstalkBackLeft || b == kCrosstalkBackRight) return direct * at.back;
     return at.att;
 }
 
@@ -779,9 +799,10 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         }
         if (ears) {
             v.itd += itd_step;
-            PushEar(v, row[0]);
+            PushEar(v, v.direct_filter.Run(row[0], at.direct_filter));
             row[kLeftEar] = EarAt(v, v.itd);
             row[kRightEar] = EarAt(v, -v.itd);
+            row[0] = v.room_filter.Run(row[0], at.room_filter);
         }
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
@@ -1464,6 +1485,8 @@ DEVICE(SetI3DL2Listener, 3) {
         bool integer = i < 2 || i == 5 || i == 7;
         p[i] = integer ? float(int32_t(v)) : F32(v);
     }
+    g_room_rolloff = p[2];
+    g_hf_reference = p[11];
     dsp::SetListener(p);
 }
 DEVICE(SetPosition, 5) {
@@ -1575,11 +1598,21 @@ HLE_STDCALL(IDirectSound_GetOutputLevels, 3) {
 HLE_STDCALL(DirectSoundCreateBuffer, 2) { return NewBuffer(a[0], a[1]); }
 HLE_STDCALL(IDirectSound_CreateSoundBuffer, 4) { return NewBuffer(a[1], a[2]); }
 
-// DSI3DL2BUFFER: direct at +0, room at +8, room rolloff at +0x10
+// DSI3DL2BUFFER: direct, direct HF, room, room HF, room rolloff, then obstruction and occlusion, each an HF level and
+// the ratio of it that the lows lose too
 static void SetSource(Voice& v, uint32_t source) {
-    v.direct_mb = int32_t(R32(source));
-    v.room_mb = int32_t(R32(source + 8));
+    int32_t direct = int32_t(R32(source));
+    int32_t direct_hf = int32_t(R32(source + 4));
+    int32_t room = int32_t(R32(source + 8));
     v.room_rolloff = F32(R32(source + 0x10));
+    double obstruction = int32_t(R32(source + 0x14));
+    double obstruction_lf = F32(R32(source + 0x18));
+    double occlusion = int32_t(R32(source + 0x1C));
+    double occlusion_lf = F32(R32(source + 0x20));
+    v.direct_mb = direct + int32_t(float(occlusion * occlusion_lf + obstruction * obstruction_lf));
+    v.direct_hf = direct_hf + int32_t(float(occlusion * (1 - occlusion_lf) + obstruction * (1 - obstruction_lf)));
+    v.room_mb = room + int32_t(float(occlusion * occlusion_lf));
+    v.room_hf = room + int32_t(float(occlusion * (1 - occlusion_lf)));  // the library reads room, not room HF
 }
 
 // DSFILTERDESC: mode, the equalizer's Q, then cutoff and damping for the left and the right channel
