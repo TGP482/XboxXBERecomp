@@ -662,6 +662,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     k.flat = s.simple[kMShadeMode >> 2] == 0x1D00;  // D3DSHADE_FLAT
     k.two_sided = s.rs[kRsTwoSidedLighting] != 0;
     k.alphatest = s.simple[kMAlphaTestEnable >> 2] != 0;
+    k.variant = Hooks().PixelVariant(s);
     if (s.ps) {
         k.programmable = 1;
         // SetPixelShader loads the definition into the combiner registers, a title may then write them itself
@@ -1065,6 +1066,7 @@ std::string PixelHlsl(const PixelKey& k) {
     if (k.alphatest) body += "alphatest(outc.a);\n";
     body += Hooks().Output() + "return outc;\n}\n";
     s += body;
+    if (k.variant) s = Hooks().Pixel(std::move(s), k.variant);
     return k.quad ? QuadHlsl(std::move(s)) : s;
 }
 

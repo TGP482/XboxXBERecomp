@@ -35,6 +35,7 @@ struct PixelKey {
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
     uint32_t alphatest = 0;  // alpha test on: only then may the shader discard, which turns off early depth tests
+    uint32_t variant = 0;    // ShaderHooks::PixelVariant
     bool operator==(const PixelKey& o) const;
 };
 
@@ -85,6 +86,11 @@ struct ShaderHooks {
     virtual std::string Fetched(const TexInfo&, int) const { return {}; }
     // outc to the target, after the alpha test
     virtual std::string Output() const;
+    // which version of its shaders a draw takes, 0 the console's; Vertex and Pixel write the others from its HLSL
+    virtual uint32_t VertexVariant(const State&) const { return 0; }
+    virtual uint32_t PixelVariant(const State&) const { return 0; }
+    virtual std::string Vertex(std::string hlsl, uint32_t /*variant*/) const { return hlsl; }
+    virtual std::string Pixel(std::string hlsl, uint32_t /*variant*/) const { return hlsl; }
 };
 inline const ShaderHooks* g_shader_hooks = nullptr;
 inline bool g_reversed_depth = false;  // the renderer stores depth reversed: shadow compares turn r with it

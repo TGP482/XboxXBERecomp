@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -16,7 +17,12 @@
 #include "gpu/target.h"
 #include "gpu/texture.h"
 
+struct tagRECT;
+
 namespace gpu {
+
+struct Assembled;  // gpu/vertex.h
+struct PsoKey;     // gpu/backend_common.h
 
 // an image a pass reads or draws, in the renderer's own form
 struct Picture {
@@ -87,6 +93,11 @@ public:
     // into a picture of MakePicture's or a colour target; false when its shaders failed
     virtual bool RunPass(const PassInfo& p, Picture& out) = 0;
     virtual bool RunPass(const PassInfo& p, TargetBase& out) = 0;
+    // from Drawn, before any pass: the same draw into a picture of the target's size, untested and unblended, with
+    // a pixel shader changed from PixelHlsl's; false when it failed
+    virtual bool Redraw(const std::string& pixel_hlsl, Picture& out) = 0;
+    // starts reading one texel of a MakePicture picture; true when texel got one asked for some frames before
+    virtual bool ReadTexel(Picture& p, uint32_t x, uint32_t y, void* texel) = 0;
     virtual void Capture(TargetBase& t, const char* tag, float mul) = 0;  // F3: saves t as NNNN_tag_data
     virtual float Scale() const = 0;                                      // render scale
     virtual void GuestSize(uint32_t& w, uint32_t& h) const = 0;           // the title's back buffer
@@ -111,6 +122,8 @@ public:
                             uint32_t& /*samples*/, DXGI_FORMAT& /*fmt*/) {}
     virtual void BeginDraw(const State&) {}
     virtual void EndDraw() {}
+    // a draw's vertices and indices, which may be pointed at the hooks' own copies; false leaves the draw out
+    virtual bool Geometry(const State&, Assembled&) { return true; }
     // targets bound for a draw; true when it used the context, which binds them again
     virtual bool Bound(RenderContext&, const State&, TargetBase* /*rt*/, TargetBase* /*ds*/, bool /*pretransformed*/) {
         return false;
@@ -123,8 +136,14 @@ public:
     // a texture level decoded for upload
     virtual void Decoded(const TextureDesc&, const FormatInfo&, uint32_t /*face*/, uint32_t /*level*/,
                          const std::vector<uint8_t>& /*px*/, uint32_t /*pitch*/, uint8_t& /*flags*/) {}
-    // a draw's constants: the vertex registers as uploaded, DrawConstants::ext; src_blend 1 without blending
-    virtual void Constants(float (*/*vsc*/)[4], float* /*ext*/, const TargetBase* /*rt*/, uint32_t /*src_blend*/) {}
+    // a draw's blend, depth, stencil and rasterizer states, with the console's values
+    virtual void Pipeline(const State&, PsoKey&, uint32_t& /*stencil_ref*/) {}
+    // a draw's constants, all filled in: the vertex registers as uploaded, then the rest; src_blend 1 without blending
+    virtual void Constants(float (*/*vsc*/)[4], DrawConstants&, const TargetBase* /*rt*/, uint32_t /*src_blend*/) {}
+    // a draw's viewport (x, y, width, height) and scissor, in pixels of the bound target
+    virtual void Viewport(const State&, const TargetBase&, float /*view*/[4], tagRECT& /*scissor*/) {}
+    // a draw is done
+    virtual void Drawn(RenderContext&, const State&, const PixelKey&) {}
     // a target with range other than 1 is read, copied or presented
     virtual void Resolve(RenderContext&, TargetBase&) {}
     // what the game sent with d3d::Post, in order with its draws: n values at p, the state as it was then

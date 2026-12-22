@@ -178,6 +178,10 @@ struct Pic : Picture {
     uint32_t samples = 1;
     ComPtr<ID3D12Resource> own;
     D3D12_RESOURCE_STATES own_state = D3D12_RESOURCE_STATE_COPY_DEST;
+    // ReadTexel's copies, a fence each, 0 for none
+    ComPtr<ID3D12Resource> texel[kFrames];
+    uint64_t fence[kFrames] = {};
+    uint32_t next = 0;
 };
 
 constexpr DXGI_FORMAT kStencilRead = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;  // of a depth target
@@ -277,6 +281,8 @@ public:
     Picture* ReadTarget(TargetBase& t) override;
     Picture* CopyTarget(TargetBase& t) override;
     Picture* ReadStencil(TargetBase& t) override;
+    bool Redraw(const std::string& pixel_hlsl, Picture& out) override;
+    bool ReadTexel(Picture& p, uint32_t x, uint32_t y, void* texel) override;
     bool RunPass(const PassInfo& p, Picture& out) override;
     bool RunPass(const PassInfo& p, TargetBase& out) override;
     void Capture(TargetBase& t, const char* tag, float mul) override;
@@ -402,7 +408,7 @@ private:
     uint32_t EnsureViewSet(const DrawTextures& stages);
     uint32_t EnsureStageSamplers(const State& s, const DrawTextures& stages, bool clamp, bool fixed);
     void SetViewportScissor(const State& s, uint32_t gw);
-    void SetBlendFactorStencilRef(const State& s);
+    void SetBlendFactorStencilRef(const State& s, uint32_t ref);
     void UpdateTargetUsed(uint32_t data);
     void DrawGeometry(const Assembled& a);
     void UploadVertexBuffers(const Assembled& a);
@@ -569,6 +575,12 @@ private:
     std::vector<std::unique_ptr<Pic>> pictures_;  // MakePicture's
     std::deque<Pic> lent_;                        // targets lent to the hooks since the last present
     Picture* stencil_ = nullptr;                  // ReadStencil's, one of pictures_
+    // the draw Drawn is told of, for Redraw
+    struct LastDraw {
+        const Assembled* geometry = nullptr;
+        const PsoKey* key = nullptr;
+        ID3DBlob* vs = nullptr;
+    } last_draw_;
     // one frame capture: every draw in a text file, each target as the frame leaves it, the textures it read
     CaptureLog cap_;
     struct CapTex {
@@ -1394,6 +1406,7 @@ void D3D12Backend::ReleasePicture(Picture* p) {
     if (it == pictures_.end()) return;
     free_rtv_.push_back((*it)->view);
     Release(std::move((*it)->own));
+    for (auto& t : (*it)->texel) Release(std::move(t));
     pictures_.erase(it);
 }
 
@@ -1447,6 +1460,62 @@ Picture* D3D12Backend::ReadStencil(TargetBase& base) {
     // left readable it would pass for copied in Feedback
     if (ms) Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     return ok ? stencil_ : nullptr;
+}
+
+bool D3D12Backend::Redraw(const std::string& pixel_hlsl, Picture& out) {
+    Pic& to = static_cast<Pic&>(out);
+    const Target* bound = bound_rt_ ? bound_rt_ : bound_ds_;
+    if (!last_draw_.key || !bound || to.view == kNoView || to.w != bound->w || to.h != bound->h) return false;
+    PsoKey k = RedrawKey(*last_draw_.key, to.fmt);
+    ID3DBlob* ps = Compile(pixel_hlsl, "main", "ps_5_0", k.ps);
+    ID3D12PipelineState* pso = ps ? EnsurePipeline(k, last_draw_.vs, ps) : nullptr;
+    if (!pso) return false;
+    Transition(to.res, *to.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = Cpu(rtv_heap_.Get(), to.view, rtv_inc_);
+    cl_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    cl_->SetPipelineState(pso);
+    binds_.pso = pso;
+    DrawGeometry(*last_draw_.geometry);
+    // the draw's own targets again, for another Redraw's size check and the next draw
+    D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), bound_rt_ ? bound_rt_->view : 0, rtv_inc_);
+    D3D12_CPU_DESCRIPTOR_HANDLE dh = Cpu(dsv_heap_.Get(), bound_ds_ ? bound_ds_->view : 0, dsv_inc_);
+    cl_->OMSetRenderTargets(bound_rt_ ? 1 : 0, bound_rt_ ? &rh : nullptr, FALSE, bound_ds_ ? &dh : nullptr);
+    return true;
+}
+
+bool D3D12Backend::ReadTexel(Picture& picture, uint32_t x, uint32_t y, void* texel) {
+    Pic& p = static_cast<Pic&>(picture);
+    if (!p.own || x >= p.w || y >= p.h) return false;
+    ComPtr<ID3D12Resource>& buffer = p.texel[p.next];
+    uint64_t& fence = p.fence[p.next];
+    if (fence > fence_->GetCompletedValue()) return false;
+    bool got = false;
+    if (fence) {
+        D3D12_RANGE range{0, TexelBytes(p.fmt)};
+        D3D12_RANGE none{0, 0};
+        void* from = nullptr;
+        got = SUCCEEDED(buffer->Map(0, &range, &from));
+        if (got) std::memcpy(texel, from, TexelBytes(p.fmt));
+        if (got) buffer->Unmap(0, &none);
+        fence = 0;
+    }
+    if (!buffer) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+        D3D12_RESOURCE_DESC bd = BufferDesc(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 nullptr, IID_PPV_ARGS(&buffer)))) {
+            return got;
+        }
+    }
+    D3D12_TEXTURE_COPY_LOCATION dst{buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    dst.PlacedFootprint.Footprint = {p.fmt, 1, 1, 1, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT};
+    D3D12_TEXTURE_COPY_LOCATION src{p.res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_BOX box{x, y, 0, x + 1, y + 1, 1};
+    Transition(p.res, *p.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cl_->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    fence = fence_value_ + 1;  // the next Submit signals it
+    p.next = (p.next + 1) % kFrames;
+    return got;
 }
 
 // kept in blit_psos_; null when it can't be made
@@ -1626,7 +1695,7 @@ void D3D12Backend::FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps,
     d.RasterizerState.FrontCounterClockwise = k.ccw;
     d.RasterizerState.DepthBias = k.zbias;
     d.RasterizerState.SlopeScaledDepthBias = k.zslope;
-    d.RasterizerState.DepthClipEnable = TRUE;
+    d.RasterizerState.DepthClipEnable = !k.unclipped;
     d.RasterizerState.MultisampleEnable = k.samples > 1;
     FillDepthStencilDesc(k, d.DepthStencilState);
     d.PrimitiveTopologyType = TopologyType(k.topo);
@@ -2203,7 +2272,6 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     if (k.topo == uint32_t(Topology::Points)) c.surf[3] = TargetScale();
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
-    if (hooks_) hooks_->Constants(reinterpret_cast<float(*)[4]>(vsc), c.ext, bound_rt_, k.blend ? k.src : 1);
     FillDepthConstants(s, sh, k, c);
     bool reads_target = stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3];
     float rt_shift = reads_target ? RenderTargetShift(s, sh, TargetScale()) : 0.0f;
@@ -2212,6 +2280,7 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
         FillTransformConstants(s, size, c);
         FillLightConstants(s, sh.fk, c);
     }
+    if (hooks_) hooks_->Constants(reinterpret_cast<float(*)[4]>(vsc), c, bound_rt_, k.blend ? k.src : 1);
     if (!last_dc_gpu_ || std::memcmp(&last_dc_, &c, sizeof(c))) {
         Alloc dc = Upload(sizeof(DrawConstants), 256);
         std::memcpy(dc.cpu, &c, sizeof(c));
@@ -2293,8 +2362,10 @@ void D3D12Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a
 void D3D12Backend::SetViewportScissor(const State& s, uint32_t gw) {
     float W = float(bound_rt_ ? bound_rt_->w : bound_ds_->w);
     float H = float(bound_rt_ ? bound_rt_->h : bound_ds_->h);
-    D3D12_VIEWPORT vp{0, 0, W, H, 0, 1};
+    float view[4] = {0, 0, W, H};
     D3D12_RECT rect = ViewportScissorRect(s, gw, W, H);
+    if (hooks_) hooks_->Viewport(s, bound_rt_ ? *bound_rt_ : *bound_ds_, view, rect);
+    D3D12_VIEWPORT vp{view[0], view[1], view[2], view[3], 0, 1};
     bool same = binds_.rasterizer && !std::memcmp(&vp, &binds_.viewport, sizeof(vp)) &&
                 !std::memcmp(&rect, &binds_.scissor, sizeof(rect));
     if (same) return;
@@ -2305,10 +2376,9 @@ void D3D12Backend::SetViewportScissor(const State& s, uint32_t gw) {
     binds_.scissor = rect;
 }
 
-void D3D12Backend::SetBlendFactorStencilRef(const State& s) {
+void D3D12Backend::SetBlendFactorStencilRef(const State& s, uint32_t ref) {
     float bf[4];
     Color(SimpleState(s, kMBlendColor), bf);
-    uint32_t ref = SimpleState(s, kMStencilRef) & 0xFF;
     if (binds_.output && !std::memcmp(bf, binds_.blend, sizeof(bf)) && ref == binds_.stencil) return;
     cl_->OMSetBlendFactor(bf);
     cl_->OMSetStencilRef(ref);
@@ -2447,6 +2517,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (!AssembleDraw(s, prim, start, count, indices, a)) return skip(kNoVertices);
     // past the ring every upload is a buffer of its own: seconds lost on a frame that draws a whole level once
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
+    if (hooks_ && !hooks_->Geometry(s, a)) return skip("the game's hooks");
     if (!BindTargets(s)) return skip("no target");
     if (hooks_ && hooks_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) {
         return skip("no target");
@@ -2471,6 +2542,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
     k.sprite = sh.sprite;
+    uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
     ID3D12PipelineState* pso = EnsurePipeline(k, sh.vs_code, sh.ps_code);
     if (!pso) return skip("pipeline failed");
     if (pso != binds_.pso) cl_->SetPipelineState(pso);
@@ -2496,12 +2569,16 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // texture views and samplers, viewport and scissor, blend factor and stencil reference
     SetTextureViewsAndSamplers(s, a, stages);
     SetViewportScissor(s, size.w);
-    SetBlendFactorStencilRef(s);
+    SetBlendFactorStencilRef(s, stencil_ref);
 
     // geometry, counted while the title runs a visibility test or F3 captures
     uint32_t query = BeginCountedDraw(s);
     DrawGeometry(a);
     EndCountedDraw(s, query);
+    if (!hooks_) return;
+    last_draw_ = {&a, &k, sh.vs_code};
+    hooks_->Drawn(*this, s, pk);
+    last_draw_ = {};
 }
 
 // rs: the rects buffer, reused across targets

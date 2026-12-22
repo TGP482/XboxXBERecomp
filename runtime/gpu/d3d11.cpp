@@ -166,6 +166,10 @@ struct Target : TargetBase {
 struct Pic : Picture {
     ComPtr<ID3D11ShaderResourceView> srv;
     ComPtr<ID3D11RenderTargetView> rtv;
+    // ReadTexel's copies, those the GPU may still be writing
+    ComPtr<ID3D11Texture2D> texel[kLateCopies];
+    bool pending[kLateCopies] = {};
+    uint32_t next = 0;
 };
 
 constexpr DXGI_FORMAT kStencilRead = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;  // of a depth target
@@ -224,7 +228,7 @@ struct Program {
 struct StateKey {
     uint32_t blend, src, dst, op, wmask;
     uint32_t zen, zwrite, zfunc, sten, sfunc, smask, swmask, sfail, szfail, spass;
-    uint32_t fill, cull, ccw, points;
+    uint32_t fill, cull, ccw, points, unclipped;
     int32_t zbias;
     float zslope;
 };
@@ -232,7 +236,7 @@ struct StateKey {
 StateKey MakeStateKey(const PsoKey& k) {
     return {k.blend,  k.src,   k.dst,    k.op,    k.wmask, k.zen,  k.zwrite, k.zfunc,
             k.sten,   k.sfunc, k.smask,  k.swmask, k.sfail, k.szfail, k.spass, k.fill,
-            k.cull,   k.ccw,   k.topo == uint32_t(Topology::Points), k.zbias, k.zslope};
+            k.cull,   k.ccw,   k.topo == uint32_t(Topology::Points), k.unclipped, k.zbias, k.zslope};
 }
 
 struct States {
@@ -280,6 +284,8 @@ public:
     Picture* ReadTarget(TargetBase& t) override;
     Picture* CopyTarget(TargetBase& t) override;
     Picture* ReadStencil(TargetBase& t) override;
+    bool Redraw(const std::string& pixel_hlsl, Picture& out) override;
+    bool ReadTexel(Picture& p, uint32_t x, uint32_t y, void* texel) override;
     bool RunPass(const PassInfo& p, Picture& out) override;
     bool RunPass(const PassInfo& p, TargetBase& out) override;
     void Capture(TargetBase& t, const char* tag, float mul) override;
@@ -357,7 +363,8 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     const Program* EnsureProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
     const States& EnsureStates(const PsoKey& k);
-    void ApplyStates(const State& s, const PsoKey& k);
+    bool BindProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
+    void ApplyStates(const State& s, const PsoKey& k, uint32_t stencil_ref);
     void UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                          GuestExtent size, DrawConstants& c);
     void SetTextureViewsAndSamplers(const State& s, const Assembled& a, DrawTextures& stages);
@@ -538,6 +545,13 @@ private:
     std::vector<std::unique_ptr<Pic>> pictures_;  // MakePicture's
     std::deque<Pic> lent_;                        // targets lent to the hooks since the last present
     Picture* stencil_ = nullptr;                  // ReadStencil's, one of pictures_
+    // the draw Drawn is told of, for Redraw
+    struct LastDraw {
+        const State* state = nullptr;
+        const Assembled* geometry = nullptr;
+        const PsoKey* key = nullptr;
+        ID3DBlob* vs = nullptr;
+    } last_draw_;
     CaptureLog cap_;
     struct CapTex {
         ComPtr<ID3D11ShaderResourceView> srv;
@@ -816,6 +830,51 @@ Picture* D3D11Backend::ReadStencil(TargetBase& base) {
     src.srv = t.stencil;
     bool ok = RunPass({.hlsl = ms ? kStencilMsHlsl.c_str() : kStencilHlsl, .in = {&src}}, *stencil_);
     return ok ? stencil_ : nullptr;
+}
+
+bool D3D11Backend::Redraw(const std::string& pixel_hlsl, Picture& out) {
+    Pic& to = static_cast<Pic&>(out);
+    const Target* bound = bound_rt_ ? bound_rt_ : bound_ds_;
+    if (!last_draw_.key || !bound || !to.rtv || to.w != bound->w || to.h != bound->h) return false;
+    PsoKey k = RedrawKey(*last_draw_.key, to.fmt);
+    ID3DBlob* ps = Compile(pixel_hlsl, "main", "ps_5_0", k.ps);
+    if (!ps || !BindProgram(k, last_draw_.vs, ps)) return false;
+    ApplyStates(*last_draw_.state, k, 0);
+    ID3D11RenderTargetView* rtv = to.rtv.Get();
+    ctx_->OMSetRenderTargets(1, &rtv, nullptr);
+    DrawGeometry(*last_draw_.geometry);
+    // the draw's own targets again, for another Redraw's size check and the next draw
+    rtv = bound_rt_ ? bound_rt_->rtv.Get() : nullptr;
+    ctx_->OMSetRenderTargets(rtv ? 1 : 0, rtv ? &rtv : nullptr, bound_ds_ ? bound_ds_->dsv.Get() : nullptr);
+    return true;
+}
+
+bool D3D11Backend::ReadTexel(Picture& picture, uint32_t x, uint32_t y, void* texel) {
+    Pic& p = static_cast<Pic&>(picture);
+    if (!p.rtv || x >= p.w || y >= p.h) return false;
+    ComPtr<ID3D11Texture2D>& copy = p.texel[p.next];
+    bool got = p.pending[p.next];
+    if (got) {
+        D3D11_MAPPED_SUBRESOURCE from;
+        if (FAILED(ctx_->Map(copy.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &from))) return false;
+        std::memcpy(texel, from.pData, TexelBytes(p.fmt));
+        ctx_->Unmap(copy.Get(), 0);
+        p.pending[p.next] = false;
+    }
+    if (!copy) {
+        D3D11_TEXTURE2D_DESC td = Texture2DDesc(p.fmt, 1, 1);
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(dev_->CreateTexture2D(&td, nullptr, &copy))) return false;
+    }
+    ComPtr<ID3D11Resource> src;
+    p.rtv->GetResource(&src);
+    D3D11_BOX box{x, y, 0, x + 1, y + 1, 1};
+    ctx_->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, src.Get(), 0, &box);
+    p.pending[p.next] = true;
+    p.next = (p.next + 1) % kLateCopies;
+    return got;
 }
 
 bool D3D11Backend::DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h) {
@@ -1582,19 +1641,29 @@ const States& D3D11Backend::EnsureStates(const PsoKey& k) {
     rd.FrontCounterClockwise = k.ccw && !points;
     rd.DepthBias = k.zbias;
     rd.SlopeScaledDepthBias = k.zslope;
-    rd.DepthClipEnable = TRUE;
+    rd.DepthClipEnable = !k.unclipped;
     rd.ScissorEnable = TRUE;
     dev_->CreateRasterizerState(&rd, &st.raster);
     return st;
 }
 
 // the key's states with the blend factor and stencil reference
-void D3D11Backend::ApplyStates(const State& s, const PsoKey& k) {
+bool D3D11Backend::BindProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
+    const Program* prog = EnsureProgram(k, vs, ps);
+    if (!prog->vs) return false;
+    ctx_->VSSetShader(prog->vs.Get(), nullptr, 0);
+    ctx_->GSSetShader(prog->gs.Get(), nullptr, 0);
+    ctx_->PSSetShader(prog->ps.Get(), nullptr, 0);
+    ctx_->IASetInputLayout(prog->layout.Get());
+    return true;
+}
+
+void D3D11Backend::ApplyStates(const State& s, const PsoKey& k, uint32_t stencil_ref) {
     const States& st = EnsureStates(k);
     float factor[4];
     Color(SimpleState(s, kMBlendColor), factor);
     ctx_->OMSetBlendState(st.blend.Get(), factor, 0xFFFFFFFF);
-    ctx_->OMSetDepthStencilState(st.depth.Get(), SimpleState(s, kMStencilRef) & 0xFF);
+    ctx_->OMSetDepthStencilState(st.depth.Get(), stencil_ref);
     ctx_->RSSetState(st.raster.Get());
 }
 
@@ -1605,13 +1674,6 @@ void D3D11Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     if (k.topo == uint32_t(Topology::Points)) c.surf[3] = TargetScale();
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
-    // the hooks edit a copy of the vertex registers
-    decltype(State::vsc) edited;
-    if (hooks_) {
-        edited = s.vsc;
-        hooks_->Constants(reinterpret_cast<float(*)[4]>(edited.data()), c.ext, bound_rt_, k.blend ? k.src : 1);
-    }
-    const decltype(State::vsc)& vsc = hooks_ ? edited : s.vsc;
     FillDepthConstants(s, sh, k, c);
     bool reads_target = stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3];
     float rt_shift = reads_target ? RenderTargetShift(s, sh, TargetScale()) : 0.0f;
@@ -1620,6 +1682,13 @@ void D3D11Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
         FillTransformConstants(s, size, c);
         FillLightConstants(s, sh.fk, c);
     }
+    // the hooks edit a copy of the vertex registers
+    decltype(State::vsc) edited;
+    if (hooks_) {
+        edited = s.vsc;
+        hooks_->Constants(reinterpret_cast<float(*)[4]>(edited.data()), c, bound_rt_, k.blend ? k.src : 1);
+    }
+    const decltype(State::vsc)& vsc = hooks_ ? edited : s.vsc;
     if (!constants_held_ || std::memcmp(last_vsc_.data(), vsc.data(), sizeof(vsc))) {
         WriteConstants(vsc_cb_.Get(), vsc.data(), sizeof(vsc));
         std::memcpy(last_vsc_.data(), vsc.data(), sizeof(vsc));
@@ -1700,9 +1769,11 @@ void D3D11Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a
 void D3D11Backend::SetViewportScissor(const State& s, uint32_t gw) {
     float W = float(bound_rt_ ? bound_rt_->w : bound_ds_->w);
     float H = float(bound_rt_ ? bound_rt_->h : bound_ds_->h);
-    D3D11_VIEWPORT vp{0, 0, W, H, 0, 1};
-    ctx_->RSSetViewports(1, &vp);
+    float view[4] = {0, 0, W, H};
     D3D11_RECT rect = ViewportScissorRect(s, gw, W, H);
+    if (hooks_) hooks_->Viewport(s, bound_rt_ ? *bound_rt_ : *bound_ds_, view, rect);
+    D3D11_VIEWPORT vp{view[0], view[1], view[2], view[3], 0, 1};
+    ctx_->RSSetViewports(1, &vp);
     ctx_->RSSetScissorRects(1, &rect);
 }
 
@@ -1784,6 +1855,7 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     g_perf.verts += a.vertex_count;
     g_perf.raw += a.vertices.empty();
+    if (hooks_ && !hooks_->Geometry(s, a)) return skip("the game's hooks");
     if (!BindTargets(s)) return skip("no target");
     if (hooks_ && hooks_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) {
         return skip("no target");
@@ -1808,13 +1880,10 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
     k.sprite = sh.sprite;
-    const Program* prog = EnsureProgram(k, sh.vs_code, sh.ps_code);
-    if (!prog->vs) return skip("shader failed");
-    ctx_->VSSetShader(prog->vs.Get(), nullptr, 0);
-    ctx_->GSSetShader(prog->gs.Get(), nullptr, 0);
-    ctx_->PSSetShader(prog->ps.Get(), nullptr, 0);
-    ctx_->IASetInputLayout(prog->layout.Get());
-    ApplyStates(s, k);
+    uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
+    if (!BindProgram(k, sh.vs_code, sh.ps_code)) return skip("shader failed");
+    ApplyStates(s, k, stencil_ref);
 
     // constants, texture views and samplers, viewport and scissor
     GuestExtent size;
@@ -1836,6 +1905,10 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     uint32_t query = BeginCountedDraw(s);
     DrawGeometry(a);
     EndCountedDraw(s, query);
+    if (!hooks_) return;
+    last_draw_ = {&s, &a, &k, sh.vs_code};
+    hooks_->Drawn(*this, s, pk);
+    last_draw_ = {};
 }
 
 void D3D11Backend::CaptureTextures(const State& s, const DrawTextures& stages) {

@@ -404,6 +404,7 @@ DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count) 
     sh.fixed_transform = !sh.prog && !a.pretransformed;
     sh.sprite = points && sh.prog && s.rs[kRsPointSpriteEnable];
     if (!sh.prog) sh.fk = MakeFixedKey(s);
+    if (g_shader_hooks) sh.variant = g_shader_hooks->VertexVariant(s);
     return sh;
 }
 
@@ -419,10 +420,13 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     if (sh.quad) vkey ^= kQuadSalt;
     if (sh.sprite) vkey ^= kSpriteSalt;
     if (!sh.prog) vkey = Hash(&sh.fk, sizeof(sh.fk), vkey);
+    if (sh.variant) vkey = Hash(&sh.variant, sizeof(sh.variant), vkey);
     return vkey;
 }
 
-std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh) {
+namespace {
+
+std::string ConsoleVertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh) {
     if (sh.prog) {
         std::string src = VertexProgramHlsl(s.vs->program, a.regs, a.decode);
         // without c-37 the positions are the console's own, half a pixel right and down of every other draw here
@@ -430,6 +434,13 @@ std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh
         return sh.sprite ? SpriteSizeHlsl(std::move(src)) : src;
     }
     return FixedVertexHlsl(a.regs, a.pretransformed, a.decode, sh.fk);
+}
+
+}  // namespace
+
+std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh) {
+    std::string src = ConsoleVertexHlsl(s, a, sh);
+    return sh.variant ? g_shader_hooks->Vertex(std::move(src), sh.variant) : src;
 }
 
 void KeyBlend(const State& s, PsoKey& k) {
@@ -475,6 +486,14 @@ void KeyRasterizer(const State& s, const Assembled& a, PsoKey& k) {
     k.cull = cull != 0 && a.topology == Topology::Triangles;
     k.ccw = cull == kCullCw;  // culling clockwise leaves counter clockwise as the front
     k.fill = s.rs[kRsFillMode];
+}
+
+PsoKey RedrawKey(PsoKey k, DXGI_FORMAT fmt) {
+    k.has_rt = k.samples = 1;
+    k.rtfmt = fmt;
+    k.wmask = 0xF;
+    k.has_ds = k.zen = k.zwrite = k.sten = k.blend = 0;
+    return k;
 }
 
 // table mode none under a vertex program: oFog is the blend factor, passed on as linear fog from 1 to 0

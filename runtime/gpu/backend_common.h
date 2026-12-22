@@ -125,6 +125,7 @@ struct PsoKey {
     uint32_t rtfmt;
     uint32_t sprite;   // DrawShaders::sprite
     uint32_t samples;  // of the bound targets
+    uint32_t unclipped;  // no clipping at the near and far planes, set by RenderHooks::Pipeline
 };
 
 // Blit's settings past the source and its rectangle
@@ -157,6 +158,7 @@ struct DrawShaders {
     bool fixed_transform = false;  // fixed function on untransformed vertices: the shader reads matrices and lights
     bool sprite = false;           // a program's points drawn as point sprites (SpriteHlsl)
     FixedKey fk;
+    uint32_t variant = 0;  // ShaderHooks::VertexVariant
     uint64_t vkey = 0;
     uint64_t vh = 0;
     uint64_t pkey = 0;
@@ -271,6 +273,8 @@ std::string SpriteHlsl();
 void KeyBlend(const State& s, PsoKey& k);
 void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, PsoKey& k);
 void KeyRasterizer(const State& s, const Assembled& a, PsoKey& k);
+// a draw's key for drawing it again into a target of format fmt alone, untested and unblended
+PsoKey RedrawKey(PsoKey k, DXGI_FORMAT fmt);
 bool UnitTexcoords(const Assembled& a);
 void FillQuadConstants(const Assembled& a, DrawConstants& c);
 bool AnyStageWraps(const State& s);
