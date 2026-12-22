@@ -150,6 +150,16 @@ public:
     virtual void Command(RenderContext&, const State&, uint32_t /*id*/, const float* /*p*/, uint32_t /*n*/) {}
     // at present, the picture to show in place of the target; null shows the target
     virtual Picture* Frame(RenderContext&, TargetBase&) { return nullptr; }
+
+    // on the title's thread, as it calls Direct3D
+
+    // a draw may change the state, gpu::MarkSimple for its simple ones, and vertices the title gave in the call (null
+    // for vertex buffers, stride bytes apiece); false leaves the draw out
+    virtual bool TitleDraw(State&, std::vector<uint32_t>* /*vertices*/, uint32_t /*stride*/) { return true; }
+    // after every TitleDraw, to put the state back
+    virtual void TitleDrawn(State&) {}
+    // the rects a clear covers, count D3DRECTs or the viewport when null, and count with them
+    virtual const uint8_t* TitleClear(const State&, uint32_t& /*count*/, const uint8_t* rects) { return rects; }
 };
 
 inline std::unique_ptr<RenderHooks> g_render_hooks;

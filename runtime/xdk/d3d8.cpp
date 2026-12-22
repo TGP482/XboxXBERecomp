@@ -23,6 +23,7 @@
 #include "core/diag.h"
 #include "gpu/backend.h"
 #include "gpu/capture.h"
+#include "gpu/render_hooks.h"
 #include "gpu/shaders.h"
 #include "gpu/simple_dirty.h"
 #include "gpu/texture.h"
@@ -824,8 +825,10 @@ HLE_STDCALL(D3DDevice_Present, 4) {
 
 HLE_STDCALL(D3DDevice_Clear, 6) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    const uint8_t* rects = a[0] && a[1] ? static_cast<const uint8_t*>(HostPtr(a[1])) : nullptr;
-    if (g_backend) g_backend->Clear(g_state, a[0], rects, a[2], a[3], ArgF(a, 4), a[5]);
+    uint32_t count = a[0];
+    const uint8_t* rects = count && a[1] ? static_cast<const uint8_t*>(HostPtr(a[1])) : nullptr;
+    if (gpu::g_render_hooks) rects = gpu::g_render_hooks->TitleClear(g_state, count, rects);
+    if (g_backend) g_backend->Clear(g_state, count, rects, a[2], a[3], ArgF(a, 4), a[5]);
     return 0;
 }
 
@@ -1438,11 +1441,26 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 
 // drawing
 
+namespace {
+// the render hooks' changes to a draw, put back as this goes
+struct HookedDraw {
+    explicit HookedDraw(std::vector<uint32_t>* vertices = nullptr, uint32_t stride = 0) {
+        if (gpu::g_render_hooks) kept = gpu::g_render_hooks->TitleDraw(g_state, vertices, stride);
+        if (!kept && gpu::g_calls) gpu::g_calls.Add("draw left out by the game's hooks");
+    }
+    ~HookedDraw() {
+        if (gpu::g_render_hooks) gpu::g_render_hooks->TitleDrawn(g_state);
+    }
+    bool kept = true;
+};
+}  // namespace
+
 HLE_STDCALL(D3DDevice_DrawVertices, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Walk(Dev(kDevPush));  // a visibility test begun since the last draw counts this one
     SyncDeferred();
-    if (g_backend) g_backend->Draw(g_state, a[0], a[1], a[2], nullptr);
+    HookedDraw draw;
+    if (g_backend && draw.kept) g_backend->Draw(g_state, a[0], a[1], a[2], nullptr);
     return 0;
 }
 
@@ -1451,7 +1469,8 @@ HLE_STDCALL(D3DDevice_DrawIndexedVertices, 3) {
     Walk(Dev(kDevPush));
     SyncDeferred();
     const uint8_t* indices = a[2] ? static_cast<const uint8_t*>(HostPtr(a[2])) : nullptr;
-    if (g_backend) g_backend->Draw(g_state, a[0], 0, a[1], indices);
+    HookedDraw draw;
+    if (g_backend && draw.kept) g_backend->Draw(g_state, a[0], 0, a[1], indices);
     return 0;
 }
 
@@ -1495,6 +1514,15 @@ void DrawUp(uint32_t prim, uint32_t count, const void* vertices, uint32_t stride
     if (gpu::g_calls && used * stride > kUpHalf) {
         gpu::g_calls.Add("next draw's vertices cut from %u to %u bytes", used * stride, kUpHalf);
     }
+    // the hooks edit a copy
+    static std::vector<uint32_t> edited;
+    if (gpu::g_render_hooks) {
+        edited.resize((size_t(used) * stride + 3) / 4);
+        std::memcpy(edited.data(), vertices, size_t(used) * stride);
+    }
+    HookedDraw draw(&edited, stride);
+    if (!draw.kept) return;
+    if (gpu::g_render_hooks) vertices = edited.data();
     auto stream = g_state.streams[0];
     g_state.streams[0] = {UpVertices(vertices, used * stride), stride};
     g_backend->Draw(g_state, prim, 0, count, reinterpret_cast<const uint8_t*>(indices));
