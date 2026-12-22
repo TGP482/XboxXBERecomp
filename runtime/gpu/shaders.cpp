@@ -1090,19 +1090,21 @@ float held(float drawn, float p, float edge0, float edge1, bool on) {
     return (on && first <= last ? clamp(p, first, last) : p) - drawn;
 }
 // quadb's edges in pixels as drawn, from how the position input changes across them; an axis the input turns on is left
-float2 quadshift(float4 e, float2 a) {
+float2 quadshift(float4 e, float2 a, float w) {
     float2 g = float2(ddx(e.x), ddy(e.y)), along = float2(ddx(a.x), ddy(a.y)), across = float2(ddy(a.x), ddx(a.y));
     float2 edge0 = e.xy + (quadb.xy - a) * g / along, edge1 = e.xy + (quadb.zw - a) * g / along;
     bool x = quadb.z > quadb.x && abs(across.x) < 0.01 * abs(along.x);
     bool y = quadb.w > quadb.y && abs(across.y) < 0.01 * abs(along.y);
-    return float2(held(e.x, e.z, edge0.x, edge1.x, x), held(e.y, e.w, edge0.y, edge1.y, y));
+    // w changes across a surface seen at an angle, such as a sky face: with a corner behind the camera e is meaningless
+    bool facing = fwidth(w) <= 1e-5 * w;
+    return facing ? float2(held(e.x, e.z, edge0.x, edge1.x, x), held(e.y, e.w, edge0.y, edge1.y, y)) : 0;
 }
 float4 unstretch(float4 t, float4 e, float2 d) {
     float2 g = float2(ddx(e.x), ddy(e.y));
     return t + (d.x ? d.x / g.x * ddx(t) : 0) + (d.y ? d.y / g.y * ddy(t) : 0);
 }
 )", "");
-    for (int i = 0; i < 4; i++) sub(F("i.tc%d", i).c_str(), "unstretch(", ", i.e, quadshift(i.e, i.a))");
+    for (int i = 0; i < 4; i++) sub(F("i.tc%d", i).c_str(), "unstretch(", ", i.e, quadshift(i.e, i.a, i.pos.w))");
     return s;
 }
 
