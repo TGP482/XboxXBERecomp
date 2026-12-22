@@ -663,10 +663,10 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     k.two_sided = s.rs[kRsTwoSidedLighting] != 0;
     k.alphatest = s.simple[kMAlphaTestEnable >> 2] != 0;
     k.variant = Hooks().PixelVariant(s);
-    if (s.ps) {
+    auto reg = [&](uint32_t method) { return s.simple[method >> 2]; };
+    // SetPixelShader loads the definition into the combiner registers, a title may also write them without a shader
+    if (s.ps || reg(kMPsCombinerCount)) {
         k.programmable = 1;
-        // SetPixelShader loads the definition into the combiner registers, a title may then write them itself
-        auto reg = [&](uint32_t method) { return s.simple[method >> 2]; };
         k.count = reg(kMPsCombinerCount);
         uint32_t stages = std::min<uint32_t>(k.count & 0xFF, 8);
         for (uint32_t i = 0; i < stages; i++) {
