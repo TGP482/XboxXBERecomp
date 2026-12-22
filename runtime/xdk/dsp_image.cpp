@@ -3,7 +3,7 @@
 // in image order on 32 sample frames; a mix bin b is X memory 0x1400 + b * 0x20 to read and 0xC00 + b * 0x20 to
 // write, the same storage. Effects are recognised by their decrypted code, the same in every 5849 image seen (HL2,
 // Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others (the sample rate
-// converters that feed DMA outputs) are left out and logged.
+// converters that feed DMA outputs) are left out and logged. XDK 3911 has a mixer and a crosstalk of its own.
 #include "xdk/dsp_image.h"
 
 #include <algorithm>
@@ -76,7 +76,7 @@ void Decrypt(const uint8_t* key, uint8_t* data, size_t n) {
     }
 }
 
-enum class Kind { None, Gain, Mixer, Filter, Reverb, Crosstalk };
+enum class Kind { None, Gain, Mixer, Mixer3911, Filter, Reverb, Crosstalk, Crosstalk3911 };
 
 // FNV-1a of the decrypted code with word 1, the effect's state address, left out
 uint64_t CodeHash(const std::vector<uint8_t>& code) {
@@ -90,12 +90,13 @@ uint64_t CodeHash(const std::vector<uint8_t>& code) {
 
 Kind KindOf(uint64_t hash) {
     switch (hash) {
-        case 0xDDD7C789A714E88Bull: return Kind::Gain;       // 36 words
-        case 0xFA00AFA73549BF9Bull: return Kind::Mixer;      // 42 words
-        case 0xA8ACC4A41FE77751ull: return Kind::Filter;     // 48 words
-        case 0x13CF05D0E014E22Eull: return Kind::Reverb;     // 1211 words
-        case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;  // 116 words
-        case 0x75E2A9BFF66390D0ull: return Kind::Crosstalk;  // 107 words, XDK 3911
+        case 0xDDD7C789A714E88Bull: return Kind::Gain;           // 36 words
+        case 0xFA00AFA73549BF9Bull: return Kind::Mixer;          // 42 words
+        case 0x7A9792E91C15902Cull: return Kind::Mixer3911;      // 39 words
+        case 0xA8ACC4A41FE77751ull: return Kind::Filter;         // 48 words
+        case 0x13CF05D0E014E22Eull: return Kind::Reverb;         // 1211 words
+        case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;      // 116 words
+        case 0x75E2A9BFF66390D0ull: return Kind::Crosstalk3911;  // 107 words
         default: return Kind::None;
     }
 }
@@ -309,11 +310,13 @@ struct Crosstalk {
     float lp[2] = {};
     uint32_t at = 0;
 
-    // in and out: left then right; cross: flag bit 1, the cross term is kept
-    void Run(const Buffer* in[2], Buffer* out[2], uint32_t frames, bool cross) {
+    // in and out: left then right; cross: flag bit 1, the cross term is kept; once: XDK 3911's loop overwrites the
+    // pole, only a frame's first sample has it
+    void Run(const Buffer* in[2], Buffer* out[2], uint32_t frames, bool cross, bool once) {
         for (uint32_t i = 0; i < frames; i++) {
-            lp[0] = kPole * lp[0] + kFeed * line[0][at];
-            lp[1] = kPole * lp[1] + kFeed * line[1][at];
+            float pole = once && i ? 0 : kPole;
+            lp[0] = pole * lp[0] + kFeed * line[0][at];
+            lp[1] = pole * lp[1] + kFeed * line[1][at];
             float left = Limit((*in[0])[i] + lp[1]);
             float right = Limit((*in[1])[i] + lp[0]);
             line[0][at] = left;
@@ -382,15 +385,17 @@ void RunGain(const Effect& e, uint32_t n) {
     }
 }
 
-// out = out + g0 * in0 + g1 * in1, saturating; without flag bit 1 the output and in0 are not read
+// out = out + g0 * in0 + g1 * in1, saturating; without flag bit 1 the output and in0 are not read. XDK 3911's looks at
+// no flag and has g1 for both.
 void RunMixer(const Effect& e, uint32_t n) {
     constexpr uint32_t kGain0 = 8;
     constexpr uint32_t kGain1 = 9;
     const Buffer& in0 = Pointer(e, 0);
     const Buffer& in1 = Pointer(e, 1);
     Buffer& out = Pointer(e, 2);
-    bool add = Word(e, kFlags) & kAddToOutput;
-    float g0 = Frac(Word(e, kGain0));
+    bool old = e.kind == Kind::Mixer3911;
+    bool add = old || Word(e, kFlags) & kAddToOutput;
+    float g0 = Frac(Word(e, old ? kGain1 : kGain0));
     float g1 = Frac(Word(e, kGain1));
     for (uint32_t i = 0; i < n; i++) {
         float sum = g1 * in1[i];
@@ -426,17 +431,19 @@ void RunCrosstalk(Effect& e, uint32_t n) {
     for (uint32_t p = 0; p < 2; p++) {
         const Buffer* in[2] = {&Pointer(e, p * 2), &Pointer(e, p * 2 + 1)};
         Buffer* out[2] = {&Pointer(e, 4 + p * 2), &Pointer(e, 4 + p * 2 + 1)};
-        e.crosstalk[p].Run(in, out, n, cross);
+        e.crosstalk[p].Run(in, out, n, cross, e.kind == Kind::Crosstalk3911);
     }
 }
 
 void RunEffect(Effect& e, uint32_t n) {
     switch (e.kind) {
         case Kind::Gain: RunGain(e, n); break;
-        case Kind::Mixer: RunMixer(e, n); break;
+        case Kind::Mixer:
+        case Kind::Mixer3911: RunMixer(e, n); break;
         case Kind::Filter: RunFilter(e, n); break;
         case Kind::Reverb: RunReverb(e, n); break;
-        case Kind::Crosstalk: RunCrosstalk(e, n); break;
+        case Kind::Crosstalk:
+        case Kind::Crosstalk3911: RunCrosstalk(e, n); break;
         case Kind::None: break;
     }
 }
@@ -444,10 +451,12 @@ void RunEffect(Effect& e, uint32_t n) {
 const char* KindName(Kind k) {
     switch (k) {
         case Kind::Gain: return "gain";
-        case Kind::Mixer: return "mixer";
+        case Kind::Mixer:
+        case Kind::Mixer3911: return "mixer";
         case Kind::Filter: return "filter";
         case Kind::Reverb: return "reverb";
-        case Kind::Crosstalk: return "crosstalk";
+        case Kind::Crosstalk:
+        case Kind::Crosstalk3911: return "crosstalk";
         case Kind::None: break;
     }
     return "not reproduced";

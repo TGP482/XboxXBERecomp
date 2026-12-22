@@ -257,6 +257,7 @@ struct Voice {
     bool sync = false;  // held until IDirectSound_SynchPlayback
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
     bool stopped = false;                 // stream: dsound::StopStream, until its next flush
+    bool (*muted)() = nullptr;            // stream: dsound::MuteStream
     double pos = 0;  // frames
     uint32_t freq = 0;
     // stream
@@ -744,6 +745,7 @@ void SplitEars(Gains& g) {
 }
 
 Gains Levels(const Voice& v, const Place& at) {
+    if (v.muted && v.muted()) return {};
     Gains g = SlotGains(v, at);
     if (at.on && v.channels == 1) SplitEars(g);
     if (!HasEffects()) RouteWithoutImage(v, g);
@@ -2235,6 +2237,11 @@ void dsound::SetMixHook(MixHook hook, bool effects) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_mix_hook = hook;
     g_own_effects = effects;
+}
+
+void dsound::MuteStream(uint32_t stream, bool (*muted)()) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = Find(stream)) v->muted = muted;
 }
 
 void dsound::StopStream(uint32_t stream) {

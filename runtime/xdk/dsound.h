@@ -7,6 +7,8 @@ namespace dsound {
 bool StreamPlaying(uint32_t stream);
 // the library voice's stop on a host stream: quiet with its packets kept, until the title flushes it
 void StopStream(uint32_t stream);
+// silences a host stream for as long as muted says, asked each block; its packets still play out
+void MuteStream(uint32_t stream, bool (*muted)());
 
 constexpr uint32_t kMixBins = 32;  // DSMIXBIN 0 to 31, the speakers first in audio::kChannels' order
 
