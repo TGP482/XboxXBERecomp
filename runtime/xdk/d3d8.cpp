@@ -143,6 +143,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_UpdateOverlay FFFFFE15
 #define HAS_D3DDevice_UpdateOverlay 0
 #endif
+#ifndef SYM_D3D_UpdateProjectionViewport
+#define SYM_D3D_UpdateProjectionViewport FFFFFE16
+#define HAS_D3D_UpdateProjectionViewport 0
+#endif
 
 namespace d3d {
 
@@ -938,12 +942,15 @@ HLE_STDCALL(D3DDevice_CopyRects, 5) {
 }
 
 HLE_STDCALL(D3DDevice_SetViewport, 1) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
-    uint32_t v = a[0];
-    // null keeps the stored viewport, as the library does
-    if (v) g_state.viewport = {R32(v), R32(v + 4), R32(v + 8), R32(v + 12), GF(v + 16), GF(v + 20)};
-    g_state.scissor_count = 0;
-    UpdateViewportConstants();
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_lock);
+        uint32_t v = a[0];
+        // null keeps the stored viewport, as the library does
+        if (v) g_state.viewport = {R32(v), R32(v + 4), R32(v + 8), R32(v + 12), GF(v + 16), GF(v + 20)};
+        g_state.scissor_count = 0;
+        UpdateViewportConstants();
+    }
+    if (HAS(D3D_UpdateProjectionViewport)) GUEST_CALL(D3D_UpdateProjectionViewport, ctx, {});
     return 0;
 }
 
@@ -1044,12 +1051,16 @@ HLE_STDCALL(D3DDevice_SetTextureStageStateNotInline, 3) {
 
 // the XDK's transform types: view 0, projection 1, texture 2-5, world 6-9; the renderer keeps Direct3D 8's numbers
 // (view 2, projection 3, texture 16, world 256). The device copy is what GetTransform reads.
+constexpr uint32_t kProjection = 1;
+
 HLE_STDCALL(D3DDevice_SetTransform, 2) {
     uint32_t t = a[0];
     if (t >= 10) return 0;
     std::memcpy(HostPtr(kDevice + kDevTransforms + t * 64), HostPtr(a[1]), 64);
     uint32_t pc = t < 2 ? t + 2 : t < 6 ? t + 14 : t + 250;
     std::memcpy(g_state.transforms[pc].data(), HostPtr(a[1]), 64);
+    // the library's projection times viewport matrix, which titles read for their own vertex programs
+    if (t == kProjection && HAS(D3D_UpdateProjectionViewport)) GUEST_CALL(D3D_UpdateProjectionViewport, ctx, {});
     return 0;
 }
 
