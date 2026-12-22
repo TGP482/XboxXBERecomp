@@ -22,6 +22,7 @@
 #include "app/app.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
+#include "gpu/capture.h"
 #include "gpu/shaders.h"
 #include "gpu/simple_dirty.h"
 #include "gpu/texture.h"
@@ -1460,10 +1461,17 @@ uint32_t UpVertices(const void* src, uint32_t bytes) {
 }
 
 void DrawUp(uint32_t prim, uint32_t count, const void* vertices, uint32_t stride, const uint16_t* indices = nullptr) {
-    if (!g_backend || !count || !stride) return;
+    if (!g_backend) return;
+    if (!count || !stride) {
+        if (gpu::g_calls) gpu::g_calls.Add("draw prim %u left out, %u vertices of %u bytes", prim, count, stride);
+        return;
+    }
     SyncDeferred();
     // indexed: count is of indices, the ring takes the vertices up to the highest one
     uint32_t used = indices ? *std::max_element(indices, indices + count) + 1u : count;
+    if (gpu::g_calls && used * stride > kUpHalf) {
+        gpu::g_calls.Add("next draw's vertices cut from %u to %u bytes", used * stride, kUpHalf);
+    }
     auto stream = g_state.streams[0];
     g_state.streams[0] = {UpVertices(vertices, used * stride), stride};
     g_backend->Draw(g_state, prim, 0, count, reinterpret_cast<const uint8_t*>(indices));
@@ -1508,7 +1516,11 @@ void EndPrimitive() {
     static std::vector<float> packed;
     uint32_t prim = g_im_prim, count = uint32_t(g_im_vertices.size() / 64), handle = g_state.vs_handle;
     g_im_prim = 0;
-    if (!prim || !count) return;
+    if (!prim) return;
+    if (!count) {
+        if (gpu::g_calls) gpu::g_calls.Add("immediate draw prim %u left out, no vertices", prim);
+        return;
+    }
     if (!(handle & 1) && (handle & 0xE) == 4) LOG_FIRST(1, "d3d: pretransformed immediate mode vertices are not supported");
     auto bound = g_state.vs, from = handle & 1 ? bound : nullptr;
     Made& m = made[{from.get(), g_im_mask}];
@@ -1631,7 +1643,10 @@ void Walk(uint32_t end) {
         // count in bits 18 to 28, bit 30 keeps the method for every value
         uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
         p += 4;
-        if ((head & 0xA0030003) || n * 4 > end - p) break;  // anything but a method header
+        if ((head & 0xA0030003) || n * 4 > end - p) {  // anything but a method header
+            if (gpu::g_calls) gpu::g_calls.Add("pushed commands stop at %08X, %u bytes left out", head, end - p);
+            break;
+        }
         for (uint32_t i = 0; i < n; i++, p += 4) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4;
             uint32_t v = R32(p);
@@ -1671,8 +1686,12 @@ static void DrawInline(uint32_t prim, const std::vector<uint32_t>& vertices) {
     if (vertices.empty()) return;
     uint32_t stride = VertexBytes();
     uint32_t bytes = uint32_t(vertices.size()) * 4;
-    if (stride && bytes % stride == 0) DrawUp(prim, bytes / stride, vertices.data(), stride);
-    else LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
+    if (stride && bytes % stride == 0) {
+        DrawUp(prim, bytes / stride, vertices.data(), stride);
+        return;
+    }
+    LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
+    if (gpu::g_calls) gpu::g_calls.Add("pushed draw prim %u left out, %u bytes of vertices of %u", prim, bytes, stride);
 }
 
 static void RunCommands(uint32_t begin, uint32_t end) {
@@ -1687,6 +1706,7 @@ static void RunCommands(uint32_t begin, uint32_t end) {
         p += 4;
         if ((head & 0xA0030003) || n * 4 > end - p) {  // anything but a method header
             LOG_FIRST(8, "d3d: pushed commands stop at %08X, %u bytes before the end", head, end - p);
+            if (gpu::g_calls) gpu::g_calls.Add("pushed commands stop at %08X, %u bytes left out", head, end - p);
             break;
         }
         for (uint32_t i = 0; i < n; i++, p += 4) {
@@ -1701,6 +1721,7 @@ static void RunCommands(uint32_t begin, uint32_t end) {
                 ApplyImmediate(m, v);
             } else if ((m >= kArrayOffsets && m < kArrayFormatsEnd) || (m >= kArrayDraws && m < kInlineArray)) {
                 LOG_FIRST(16, "d3d: pushed commands draw from vertex arrays (method %04X), which is not run", m);
+                if (gpu::g_calls) gpu::g_calls.Add("pushed vertex array method %04X %08X left out", m, v);
             } else if (!ApplyConstant(m, v) && !ApplyImmediate(m, v) && m >> 2 < g_state.simple.size()) {
                 SetSimple(m, v);
             }
@@ -1723,6 +1744,7 @@ HLE_STDCALL(D3DDevice_RunPushBuffer, 2) {
     uint32_t data = R32(a[0] + 4), size = R32(a[0] + 12);
     LOG_FIRST(8, "d3d: RunPushBuffer %08X, %u bytes, first command %08X", data, size, size ? R32(data) : 0);
     if (a[1]) LOG_FIRST(1, "d3d: RunPushBuffer fixups are not applied");
+    if (gpu::g_calls) gpu::g_calls.Add("run push buffer %08X, %u bytes", data, size);
     Walk(Dev(kDevPush));
     if (size >= 4) RunCommands(data, data + size - 4);
     return 0;
