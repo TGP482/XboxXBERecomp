@@ -97,6 +97,23 @@ float4 psmain(float4 p : SV_Position) : SV_Target {
 }
 )";
 
+// a depth buffer's stencil as one channel, 1 for 255
+inline constexpr const char* kStencilHlsl = R"(
+#ifdef MS
+Texture2DMS<uint2> stencil : register(t0);
+#define TEXEL(img) img.Load(int2(p.xy), 0)
+#else
+Texture2D<uint2> stencil : register(t0);
+#define TEXEL(img) img.Load(int3(p.xy, 0))
+#endif
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 psmain(float4 p : SV_Position) : SV_Target { return TEXEL(stencil).g / 255.0; }
+)";
+inline const std::string kStencilMsHlsl = std::string("#define MS\n") + kStencilHlsl;
+
 inline constexpr const char* kClearHlsl = R"(
 cbuffer B : register(b1) { float4 colour; };
 float4 vs(uint id : SV_VertexID) : SV_Position {

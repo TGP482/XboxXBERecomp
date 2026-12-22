@@ -159,6 +159,7 @@ struct Target : TargetBase {
     ComPtr<ID3D11ShaderResourceView> fb_srv;
     ComPtr<ID3D11DepthStencilView> fb_dsv;  // a depth target's copy is drawn
     bool fb_current = false;                // nothing wrote the target since the copy
+    ComPtr<ID3D11ShaderResourceView> stencil;  // made when ReadStencil first asks
 };
 
 // the hooks' picture: one of MakePicture's, or a target's lent out, which only reads
@@ -166,6 +167,8 @@ struct Pic : Picture {
     ComPtr<ID3D11ShaderResourceView> srv;
     ComPtr<ID3D11RenderTargetView> rtv;
 };
+
+constexpr DXGI_FORMAT kStencilRead = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;  // of a depth target
 
 // by PassBlend
 constexpr D3D11_BLEND kPassSrc[] = {D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
@@ -259,6 +262,7 @@ public:
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points,
               float src_kx, float src_ky) override;
     void Present(const Surface& front) override;
+    void Command(const State& s, uint32_t id, const float* p, uint32_t n) override;
     void Sync(uint32_t data, uint32_t size) override;
     bool ReadPicture(uint32_t data, kernel::HostPicture& out) override;
     void SyncLate(uint32_t data) override;
@@ -275,6 +279,7 @@ public:
     void ReleasePicture(Picture* p) override;
     Picture* ReadTarget(TargetBase& t) override;
     Picture* CopyTarget(TargetBase& t) override;
+    Picture* ReadStencil(TargetBase& t) override;
     bool RunPass(const PassInfo& p, Picture& out) override;
     bool RunPass(const PassInfo& p, TargetBase& out) override;
     void Capture(TargetBase& t, const char* tag, float mul) override;
@@ -292,7 +297,7 @@ private:
     void CreateBackBufferView();
     bool ResizeBackBuffers(uint32_t w, uint32_t h, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE space);
     bool EnsureOutTargets();
-    void DrawHdr10Frame(Target* t);
+    void DrawHdr10Frame(Pic* shown);
     void CreateBuffers();
     void CreatePassStates();
 
@@ -306,6 +311,8 @@ private:
     void Blit(ID3D11ShaderResourceView* src, const float uvrect[4], const BlitOptions& o = {});
     // the hooks' pictures and passes
     Picture* Lend(ID3D11ShaderResourceView* srv, const Target& t);
+    Picture* EnsureStencilPicture(const Target& t);
+    Pic* ShownPicture(Target* t);
     bool DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h);
     void Resolve(Target& t) {
         if (t.range != 1 && hooks_) hooks_->Resolve(*this, t);
@@ -313,7 +320,7 @@ private:
 
     // targets
     uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
-    Target* FindTarget(const Surface& s, bool depth);
+    Target* FindTarget(const Surface& s, bool depth) override;
     Target* EnsureTarget(const Surface& s, bool depth);
     bool CreateTargetResource(Target& t, const Surface& s);
     bool CreateTargetViews(Target& t);
@@ -393,8 +400,8 @@ private:
     void CapCounts();
     void ResizeSwap();
     void UploadGammaRamp();
-    void DrawFrame(Target* t);
-    void BlitFrame(Target& t);
+    void DrawFrame(Pic* shown);
+    void BlitFrame(Pic& shown);
     void RenderUi();
     void PollLate();
     void ReleaseOldTextures();
@@ -530,6 +537,7 @@ private:
     RenderHooks* hooks_ = nullptr;
     std::vector<std::unique_ptr<Pic>> pictures_;  // MakePicture's
     std::deque<Pic> lent_;                        // targets lent to the hooks since the last present
+    Picture* stencil_ = nullptr;                  // ReadStencil's, one of pictures_
     CaptureLog cap_;
     struct CapTex {
         ComPtr<ID3D11ShaderResourceView> srv;
@@ -783,6 +791,33 @@ Picture* D3D11Backend::CopyTarget(TargetBase& base) {
     return Lend(Feedback(t), t);
 }
 
+// an R8 picture of the target's size, kept for the next call
+Picture* D3D11Backend::EnsureStencilPicture(const Target& t) {
+    if (stencil_ && (stencil_->w != t.w || stencil_->h != t.h)) {
+        ReleasePicture(stencil_);
+        stencil_ = nullptr;
+    }
+    if (!stencil_) stencil_ = MakePicture(t.w, t.h, DXGI_FORMAT_R8_UNORM, nullptr, 0);
+    return stencil_;
+}
+
+Picture* D3D11Backend::ReadStencil(TargetBase& base) {
+    Target& t = static_cast<Target&>(base);
+    if (!t.depth || !EnsureStencilPicture(t)) return nullptr;
+    bool ms = t.samples > 1;
+    if (!t.stencil) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = kStencilRead;
+        sv.ViewDimension = ms ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        if (FAILED(dev_->CreateShaderResourceView(t.res.Get(), &sv, &t.stencil))) return nullptr;
+    }
+    Pic src;
+    src.srv = t.stencil;
+    bool ok = RunPass({.hlsl = ms ? kStencilMsHlsl.c_str() : kStencilHlsl, .in = {&src}}, *stencil_);
+    return ok ? stencil_ : nullptr;
+}
+
 bool D3D11Backend::DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h) {
     const Pass* pass = EnsurePass(PassSourceHash(p), p.hlsl, p.vs, p.ps);
     if (!pass) return false;
@@ -797,6 +832,10 @@ bool D3D11Backend::DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint
     if (p.bytes) std::memcpy(constants, p.constants, std::min(p.bytes, sizeof(constants)));
     BindPass(*pass, constants, sizeof(constants));
     ctx_->OMSetBlendState(pass_blend_[size_t(p.blend)].Get(), nullptr, 0xFFFFFFFF);
+    if (p.rect[2]) {
+        D3D11_RECT r{p.rect[0], p.rect[1], p.rect[2], p.rect[3]};
+        ctx_->RSSetScissorRects(1, &r);
+    }
     ctx_->Draw(3, 0);
     return true;
 }
@@ -1949,6 +1988,15 @@ void D3D11Backend::ClearRects(Target& t, const ClearArgs& c, const float col[4],
     }
 }
 
+void D3D11Backend::Command(const State& s, uint32_t id, const float* p, uint32_t n) {
+    if (!hooks_) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u command %u rt %08X ds %08X\n", cap_.i++, id, s.rt.data, s.zs.data);
+    }
+    hooks_->Command(*this, s, id, p, n);
+}
+
 void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                          uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
@@ -2149,7 +2197,7 @@ void D3D11Backend::UploadGammaRamp() {
     ctx_->UpdateSubresource(lut_.Get(), 0, nullptr, bgra, kRampBytes, 0);
 }
 
-void D3D11Backend::BlitFrame(Target& t) {
+void D3D11Backend::BlitFrame(Pic& shown) {
     float aspect = app::FrameAspect();
     float w = float(bb_w_);
     float h = float(bb_h_);
@@ -2160,10 +2208,8 @@ void D3D11Backend::BlitFrame(Target& t) {
     D3D11_RECT scissor{0, 0, LONG(bb_w_), LONG(bb_h_)};
     ctx_->RSSetViewports(1, &vp);
     ctx_->RSSetScissorRects(1, &scissor);
-    ID3D11ShaderResourceView* from = Flat(t);
-    if (!from) return;
     float rows[12];
-    Blit(from, uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
+    Blit(shown.srv.Get(), uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
 }
 
 void D3D11Backend::RenderUi() {
@@ -2176,16 +2222,16 @@ void D3D11Backend::RenderUi() {
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 }
 
-void D3D11Backend::DrawFrame(Target* t) {
+void D3D11Backend::DrawFrame(Pic* shown) {
     float black[4] = {0, 0, 0, 1};
     ctx_->ClearRenderTargetView(bb_rtv_.Get(), black);
     if (hdr_out_ && EnsureOutTargets()) {
-        DrawHdr10Frame(t);
+        DrawHdr10Frame(shown);
     } else {
         ID3D11RenderTargetView* bb = bb_rtv_.Get();
         ctx_->OMSetRenderTargets(1, &bb, nullptr);
         bound_rt_ = bound_ds_ = nullptr;
-        if (t) BlitFrame(*t);
+        if (shown) BlitFrame(*shown);
         RenderUi();
     }
     constants_held_ = false;
@@ -2221,7 +2267,7 @@ bool D3D11Backend::EnsureOutTargets() {
 constexpr uint64_t kHdr10PassKey = 0x4D10;
 
 // the frame and the panel each into a target of their own, then both into the back buffer as HDR10
-void D3D11Backend::DrawHdr10Frame(Target* t) {
+void D3D11Backend::DrawHdr10Frame(Pic* shown) {
     const Pass* pass = EnsurePass(kHdr10PassKey, kHdr10Hlsl, "vs", "psmain");
     if (!pass) return;
     float black[4] = {0, 0, 0, 1};
@@ -2231,7 +2277,7 @@ void D3D11Backend::DrawHdr10Frame(Target* t) {
     ID3D11RenderTargetView* frame = out_rtv_[0].Get();
     ctx_->OMSetRenderTargets(1, &frame, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
-    if (t) BlitFrame(*t);
+    if (shown) BlitFrame(*shown);
     ID3D11RenderTargetView* panel = out_rtv_[1].Get();
     ctx_->OMSetRenderTargets(1, &panel, nullptr);
     RenderUi();
@@ -2271,6 +2317,14 @@ void D3D11Backend::CountFps() {
     }
 }
 
+// the front buffer's target, or what the hooks show in its place
+Pic* D3D11Backend::ShownPicture(Target* t) {
+    if (!t) return nullptr;
+    Resolve(*t);
+    Picture* p = hooks_ ? hooks_->Frame(*this, *t) : nullptr;
+    return static_cast<Pic*>(p ? p : ReadTarget(*t));
+}
+
 void D3D11Backend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
     if (cap_.file) {
@@ -2285,9 +2339,9 @@ void D3D11Backend::Present(const Surface& front) {
     // a target made now has not seen what the CPU wrote before
     bool written = t && fresh && DirtyEpoch(t->data);
     if (t && (written || LatchCpuWrite(*t))) UploadTarget(*t, front);
-    if (t) Resolve(*t);
+    Pic* shown = ShownPicture(t);
     if (ramp_dirty_) UploadGammaRamp();
-    DrawFrame(t);
+    DrawFrame(shown);
     bool vsync = app::Get().vsync;
     auto perf_swap = PerfClock::now();
     swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -2319,6 +2373,7 @@ void D3D11Backend::ApplySettings() {
     msaa_set_ = msaa;
     bound_rt_ = bound_ds_ = nullptr;
     pictures_.clear();
+    stencil_ = nullptr;
     if (hooks_) hooks_->Reset(*this);
 }
 

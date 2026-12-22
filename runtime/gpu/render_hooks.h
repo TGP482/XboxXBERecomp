@@ -44,6 +44,7 @@ struct PassInfo {
     const void* constants = nullptr;
     size_t bytes = 0;  // of constants, up to kPassBytes
     PassBlend blend = PassBlend::None;
+    int32_t rect[4] = {};  // left, top, right and bottom of what it draws, all of the target when right is 0
 };
 constexpr size_t kPassBytes = 256;
 
@@ -79,6 +80,10 @@ public:
     virtual Picture* ReadTarget(TargetBase& t) = 0;
     // a copy of it, to read while drawing into it
     virtual Picture* CopyTarget(TargetBase& t) = 0;
+    // a depth target's stencil as R8, 1 for 255, until the next call; null on failure
+    virtual Picture* ReadStencil(TargetBase& t) = 0;
+    // the target a surface was drawn into, null when nothing drew there
+    virtual TargetBase* FindTarget(const Surface& s, bool depth) = 0;
     // into a picture of MakePicture's or a colour target; false when its shaders failed
     virtual bool RunPass(const PassInfo& p, Picture& out) = 0;
     virtual bool RunPass(const PassInfo& p, TargetBase& out) = 0;
@@ -122,6 +127,10 @@ public:
     virtual void Constants(float (*/*vsc*/)[4], float* /*ext*/, const TargetBase* /*rt*/, uint32_t /*src_blend*/) {}
     // a target with range other than 1 is read, copied or presented
     virtual void Resolve(RenderContext&, TargetBase&) {}
+    // what the game sent with d3d::Post, in order with its draws: n values at p, the state as it was then
+    virtual void Command(RenderContext&, const State&, uint32_t /*id*/, const float* /*p*/, uint32_t /*n*/) {}
+    // at present, the picture to show in place of the target; null shows the target
+    virtual Picture* Frame(RenderContext&, TargetBase&) { return nullptr; }
 };
 
 inline std::unique_ptr<RenderHooks> g_render_hooks;

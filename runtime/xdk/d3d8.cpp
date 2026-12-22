@@ -450,6 +450,11 @@ void VerticalBlank(X86Context& ctx) {
 gpu::State& State() { return g_state; }
 std::recursive_mutex& Lock() { return g_lock; }
 
+void Post(uint32_t id, const float* p, uint32_t n) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_backend) g_backend->Command(g_state, id, p, n);
+}
+
 }  // namespace d3d
 
 using namespace d3d;

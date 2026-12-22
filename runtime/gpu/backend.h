@@ -34,6 +34,8 @@ public:
     virtual void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects_va,
                       uint32_t dst_points_va, float src_kx, float src_ky) = 0;
     virtual void Present(const Surface& front) = 0;
+    // RenderHooks::Command
+    virtual void Command(const State& /*s*/, uint32_t /*id*/, const float* /*p*/, uint32_t /*n*/) {}
     // the CPU is about to touch this resource's memory: write GPU results back first
     virtual void Sync(uint32_t data_va, uint32_t size) = 0;
     // a target's picture at the size the host drew it, false when there is none

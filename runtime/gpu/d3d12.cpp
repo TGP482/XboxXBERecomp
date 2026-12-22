@@ -175,9 +175,24 @@ struct Pic : Picture {
     ID3D12Resource* res = nullptr;
     D3D12_RESOURCE_STATES* state = nullptr;
     uint32_t view = kNoView;
+    uint32_t samples = 1;
     ComPtr<ID3D12Resource> own;
     D3D12_RESOURCE_STATES own_state = D3D12_RESOURCE_STATE_COPY_DEST;
 };
+
+constexpr DXGI_FORMAT kStencilRead = DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;  // of a depth target
+
+D3D12_SHADER_RESOURCE_VIEW_DESC PictureViewDesc(const Pic* p) {
+    bool ms = p && p->samples > 1;
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = p ? p->fmt : kBgra;
+    sv.ViewDimension = ms ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    if (ms) return sv;  // a multisampled view takes the plane from its format
+    sv.Texture2D.MipLevels = 1;
+    sv.Texture2D.PlaneSlice = sv.Format == kStencilRead ? 1 : 0;
+    return sv;
+}
 
 // by PassBlend
 constexpr D3D12_BLEND kPassSrc[] = {D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_ZERO,
@@ -242,6 +257,7 @@ public:
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points,
               float src_kx, float src_ky) override;
     void Present(const Surface& front) override;
+    void Command(const State& s, uint32_t id, const float* p, uint32_t n) override;
     void WaitGpuFrame(uint64_t n) override;
     void Sync(uint32_t data, uint32_t size) override;
     bool ReadPicture(uint32_t data, kernel::HostPicture& out) override;
@@ -260,6 +276,7 @@ public:
     void ReleasePicture(Picture* p) override;
     Picture* ReadTarget(TargetBase& t) override;
     Picture* CopyTarget(TargetBase& t) override;
+    Picture* ReadStencil(TargetBase& t) override;
     bool RunPass(const PassInfo& p, Picture& out) override;
     bool RunPass(const PassInfo& p, TargetBase& out) override;
     void Capture(TargetBase& t, const char* tag, float mul) override;
@@ -325,6 +342,8 @@ private:
     // the hooks' pictures and passes
     Picture* Lend(ID3D12Resource* res, D3D12_RESOURCE_STATES* state, const Target& t);
     void FillPicture(Pic& p, const void* pixels, uint32_t pitch);
+    Picture* EnsureStencilPicture(const Target& t);
+    Pic* ShownPicture(Target* t);
     void ReleasePictures();
     bool DrawPass(const PassInfo& p, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h, DXGI_FORMAT fmt,
                   uint32_t samples = 1);
@@ -417,10 +436,10 @@ private:
     void ResizeSwap();
     bool ResizeBackBuffers(uint32_t w, uint32_t h, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE space);
     void UploadGammaRamp();
-    void DrawFrame(Target* t, uint32_t bi);
+    void DrawFrame(Pic* shown, uint32_t bi);
     bool EnsureOutTargets();
-    void DrawHdr10Frame(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE bb);
-    void BlitFrame(Target& t);
+    void DrawHdr10Frame(Pic* shown, D3D12_CPU_DESCRIPTOR_HANDLE bb);
+    void BlitFrame(Pic& shown);
     void RenderUi();
     void ReleaseOldTextures();
     void ResetFrame();
@@ -450,7 +469,7 @@ private:
         std::unordered_map<uint64_t, Target>::iterator it;
         bool sized;  // the entry is there at the surface's size
     };
-    Target* FindTarget(const Surface& s, bool depth);
+    Target* FindTarget(const Surface& s, bool depth) override;
     Target* EnsureTarget(const Surface& s, bool depth);
     // EnsureTarget's steps, in call order
     TargetSlot FindTargetSlot(const Surface& s, bool depth, uint64_t alt);
@@ -549,6 +568,7 @@ private:
     RenderHooks* hooks_ = nullptr;
     std::vector<std::unique_ptr<Pic>> pictures_;  // MakePicture's
     std::deque<Pic> lent_;                        // targets lent to the hooks since the last present
+    Picture* stencil_ = nullptr;                  // ReadStencil's, one of pictures_
     // one frame capture: every draw in a text file, each target as the frame leaves it, the textures it read
     CaptureLog cap_;
     struct CapTex {
@@ -1378,6 +1398,7 @@ void D3D12Backend::ReleasePicture(Picture* p) {
 }
 
 void D3D12Backend::ReleasePictures() {
+    stencil_ = nullptr;
     while (!pictures_.empty()) ReleasePicture(pictures_.back().get());
 }
 
@@ -1401,6 +1422,31 @@ Picture* D3D12Backend::ReadTarget(TargetBase& base) {
 Picture* D3D12Backend::CopyTarget(TargetBase& base) {
     Target& t = static_cast<Target&>(base);
     return Lend(Feedback(t), &t.fb_state, t);
+}
+
+// an R8 picture of the target's size, kept for the next call
+Picture* D3D12Backend::EnsureStencilPicture(const Target& t) {
+    if (stencil_ && (stencil_->w != t.w || stencil_->h != t.h)) {
+        ReleasePicture(stencil_);
+        stencil_ = nullptr;
+    }
+    if (!stencil_) stencil_ = MakePicture(t.w, t.h, DXGI_FORMAT_R8_UNORM, nullptr, 0);
+    return stencil_;
+}
+
+Picture* D3D12Backend::ReadStencil(TargetBase& base) {
+    Target& t = static_cast<Target&>(base);
+    if (!t.depth || !EnsureStencilPicture(t)) return nullptr;
+    bool ms = t.samples > 1;
+    Pic src;
+    src.fmt = kStencilRead;
+    src.res = t.res.Get();
+    src.state = &t.state;
+    src.samples = t.samples;
+    bool ok = RunPass({.hlsl = ms ? kStencilMsHlsl.c_str() : kStencilHlsl, .in = {&src}}, *stencil_);
+    // left readable it would pass for copied in Feedback
+    if (ms) Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    return ok ? stencil_ : nullptr;
 }
 
 // kept in blit_psos_; null when it can't be made
@@ -1433,16 +1479,16 @@ bool D3D12Backend::DrawPass(const PassInfo& p, D3D12_CPU_DESCRIPTOR_HANDLE rtv, 
     for (uint32_t i = 0; i < 4; i++) {
         const Pic* in = static_cast<const Pic*>(p.in[i]);
         if (in) Transition(in->res, *in->state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-        sv.Format = in ? in->fmt : kBgra;
-        sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        sv.Texture2D.MipLevels = 1;
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv = PictureViewDesc(in);
         dev_->CreateShaderResourceView(in ? in->res : nullptr, &sv, Cpu(srv_heap_.Get(), slot + i, srv_inc_));
     }
     Alloc cb = Upload(kPassBytes, 256);
     if (p.bytes) std::memcpy(cb.cpu, p.constants, std::min(p.bytes, kPassBytes));
     SetBlitTarget(rtv, w, h);
+    if (p.rect[2]) {
+        D3D12_RECT r{p.rect[0], p.rect[1], p.rect[2], p.rect[3]};
+        cl_->RSSetScissorRects(1, &r);
+    }
     DrawFullScreen(pso, cb.gpu, slot);
     return true;
 }
@@ -2530,6 +2576,15 @@ void D3D12Backend::ClearChannels(Target& t, const float col[4], uint8_t mask, co
     }
 }
 
+void D3D12Backend::Command(const State& s, uint32_t id, const float* p, uint32_t n) {
+    if (!hooks_) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u command %u rt %08X ds %08X\n", cap_.i++, id, s.rt.data, s.zs.data);
+    }
+    hooks_->Command(*this, s, id, p, n);
+}
+
 void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                          uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
@@ -2743,7 +2798,7 @@ void D3D12Backend::UploadGammaRamp() {
     cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
 }
 
-void D3D12Backend::BlitFrame(Target& t) {
+void D3D12Backend::BlitFrame(Pic& shown) {
     float aspect = app::FrameAspect();
     float w = float(bb_w_);
     float h = float(bb_h_);
@@ -2755,11 +2810,9 @@ void D3D12Backend::BlitFrame(Target& t) {
     cl_->RSSetViewports(1, &vp);
     cl_->RSSetScissorRects(1, &scissor);
     binds_ = {};
-    Readable r = ReadableResource(t);
-    if (!r.res) return;
-    Transition(r.res, *r.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(shown.res, *shown.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     float rows[12];
-    Blit(r.res, t.fmt, uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
+    Blit(shown.res, shown.fmt, uv, {.gamma = gamma_, .colour = FrameColour(rows) ? rows : nullptr});
 }
 
 void D3D12Backend::RenderUi() {
@@ -2774,18 +2827,18 @@ void D3D12Backend::RenderUi() {
     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl_.Get());
 }
 
-void D3D12Backend::DrawFrame(Target* t, uint32_t bi) {
+void D3D12Backend::DrawFrame(Pic* shown, uint32_t bi) {
     D3D12_RESOURCE_STATES bs = D3D12_RESOURCE_STATE_PRESENT;
     Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_);
     float black[4] = {0, 0, 0, 1};
     cl_->ClearRenderTargetView(rh, black, 0, nullptr);
     if (hdr_out_ && EnsureOutTargets()) {
-        DrawHdr10Frame(t, rh);
+        DrawHdr10Frame(shown, rh);
     } else {
         cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
         bound_rt_ = bound_ds_ = nullptr;
-        if (t) BlitFrame(*t);
+        if (shown) BlitFrame(*shown);
         RenderUi();
     }
     Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_PRESENT);
@@ -2814,7 +2867,7 @@ bool D3D12Backend::EnsureOutTargets() {
 }
 
 // the frame and the panel each into a target of their own, then both into the back buffer as HDR10
-void D3D12Backend::DrawHdr10Frame(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
+void D3D12Backend::DrawHdr10Frame(Pic* shown, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
     D3D12_CPU_DESCRIPTOR_HANDLE frame = Cpu(rtv_heap_.Get(), kOutRtv, rtv_inc_);
     D3D12_CPU_DESCRIPTOR_HANDLE panel = Cpu(rtv_heap_.Get(), kOutRtv + 1, rtv_inc_);
     float black[4] = {0, 0, 0, 1};
@@ -2824,7 +2877,7 @@ void D3D12Backend::DrawHdr10Frame(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
     cl_->ClearRenderTargetView(panel, clear, 0, nullptr);
     cl_->OMSetRenderTargets(1, &frame, FALSE, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
-    if (t) BlitFrame(*t);
+    if (shown) BlitFrame(*shown);
     cl_->OMSetRenderTargets(1, &panel, FALSE, nullptr);
     RenderUi();
     // RenderUi left ImGui's heap bound
@@ -2882,6 +2935,14 @@ void D3D12Backend::CountFps() {
     }
 }
 
+// the front buffer's target, or what the hooks show in its place
+Pic* D3D12Backend::ShownPicture(Target* t) {
+    if (!t) return nullptr;
+    Resolve(*t);
+    Picture* p = hooks_ ? hooks_->Frame(*this, *t) : nullptr;
+    return static_cast<Pic*>(p ? p : ReadTarget(*t));
+}
+
 void D3D12Backend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
     if (cap_.file) {
@@ -2896,12 +2957,12 @@ void D3D12Backend::Present(const Surface& front) {
     // a target made now has not seen what the CPU wrote before
     bool written = t && fresh && DirtyEpoch(t->data);
     if (t && (written || LatchCpuWrite(*t))) UploadTarget(*t, front);
-    if (t) Resolve(*t);
+    Pic* shown = ShownPicture(t);
     if (ramp_dirty_) UploadGammaRamp();
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
     uint32_t bi = swap_->GetCurrentBackBufferIndex();
-    DrawFrame(t, bi);
+    DrawFrame(shown, bi);
     Submit(false);
     present_fence_[presents_ % (kFrames + 1)].store(fence_value_);
     DeliverReports();

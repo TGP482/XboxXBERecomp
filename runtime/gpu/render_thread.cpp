@@ -45,7 +45,9 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport };
+enum class Op : uint8_t {
+    State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, ClearReport, GetReport, Command
+};
 
 struct Cmd {
     Op op;
@@ -171,6 +173,22 @@ public:
         Use(s.rt.header);
         Use(s.zs.header);
         if (flags & kClearTarget) Written(s.rt);
+        g_perf_capture_ns += Ns(t);
+    }
+
+    // passes it runs may draw into the bound targets
+    void Command(const State& s, uint32_t id, const float* p, uint32_t n) override {
+        if (g_calls) g_calls.Add("command %u rt %08X ds %08X", id, s.rt.data, s.zs.data);
+        auto t = Clock::now();
+        SendState(s);
+        Cmd c{Op::Command};
+        c.a = id;
+        c.b = n;
+        if (n) c.data = Put(p, n * sizeof(float));
+        cur_->cmds.push_back(c);
+        Use(s.rt.header);
+        Use(s.zs.header);
+        Written(s.rt);
         g_perf_capture_ns += Ns(t);
     }
 
@@ -588,6 +606,7 @@ private:
             case Op::Gamma: inner_->SetGamma(data); break;
             case Op::ClearReport: inner_->ClearReport(); break;
             case Op::GetReport: inner_->GetReport(c.a); break;
+            case Op::Command: inner_->Command(state_, c.a, reinterpret_cast<const float*>(data), c.b); break;
         }
     }
 

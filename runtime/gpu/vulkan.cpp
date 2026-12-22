@@ -365,6 +365,7 @@ struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;    // what shaders read: the colour, or a depth image's depth
     VkImageView attach = VK_NULL_HANDLE;  // a depth image's depth and stencil as an attachment
+    VkImageView stencil = VK_NULL_HANDLE;  // a depth image's stencil in green, made when ReadStencil first asks
     Allocation mem;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -410,6 +411,7 @@ struct Target : TargetBase {
 // the hooks' picture: one of MakePicture's, which owns its image, or a target's lent out, which only reads
 struct Pic : Picture {
     Image* img = nullptr;
+    VkImageView view = VK_NULL_HANDLE;  // read in place of the image's own
     Image own;
 };
 
@@ -556,6 +558,7 @@ public:
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points,
               float src_kx, float src_ky) override;
     void Present(const Surface& front) override;
+    void Command(const State& s, uint32_t id, const float* p, uint32_t n) override;
     void Sync(uint32_t data, uint32_t size) override;
     bool ReadPicture(uint32_t data, kernel::HostPicture& out) override;
     void SyncLate(uint32_t data) override;
@@ -577,6 +580,7 @@ public:
     void ReleasePicture(Picture* p) override;
     Picture* ReadTarget(TargetBase& t) override;
     Picture* CopyTarget(TargetBase& t) override;
+    Picture* ReadStencil(TargetBase& t) override;
     bool RunPass(const PassInfo& p, Picture& out) override;
     bool RunPass(const PassInfo& p, TargetBase& out) override;
     void Capture(TargetBase& t, const char* tag, float mul) override;
@@ -651,6 +655,9 @@ private:
     void ClearImage(Image& img);
     // the hooks' pictures and passes
     Picture* Lend(Image* img, const Target& t);
+    Picture* EnsureStencilPicture(const Target& t);
+    Pic* ShownPicture(Target* t);
+    VkImageView EnsureStencilView(Image& img);
     bool FillPicture(Image& img, DXGI_FORMAT fmt, const void* pixels, uint32_t pitch);
     bool DrawPass(const PassInfo& p, Image& out);
     void Resolve(Target& t) {
@@ -659,7 +666,7 @@ private:
 
     // targets
     uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
-    Target* FindTarget(const Surface& s, bool depth);
+    Target* FindTarget(const Surface& s, bool depth) override;
     Target* EnsureTarget(const Surface& s, bool depth);
     void ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it);
     bool CreateTargetResource(Target& t, const Surface& s);
@@ -744,7 +751,7 @@ private:
     void DestroySwapImages();
     void UploadGammaRamp();
     bool Acquire(VkSemaphore acquired, uint32_t& index);
-    void DrawFrame(Target* t, uint32_t index);
+    void DrawFrame(Image* shown, uint32_t index);
     bool EnsureOutTargets();
     void DrawHdr10Frame(const Image* shown, Image& bb);
     void BlitFrame(const Image& shown);
@@ -899,6 +906,7 @@ private:
     RenderHooks* hooks_ = nullptr;
     std::vector<std::unique_ptr<Pic>> pictures_;  // MakePicture's
     std::deque<Pic> lent_;                        // targets lent to the hooks since the last present
+    Picture* stencil_ = nullptr;                  // ReadStencil's, one of pictures_
     CaptureLog cap_;
     // a texture a captured draw read, by its textures_ key: saved as the frame ends
     struct CapTex {
@@ -1406,6 +1414,7 @@ bool VulkanBackend::CreateImage(const ImageDesc& d, Image& out) {
 void VulkanBackend::DestroyImage(Image& i) {
     if (i.view) vkDestroyImageView(device_, i.view, nullptr);
     if (i.attach) vkDestroyImageView(device_, i.attach, nullptr);
+    if (i.stencil) vkDestroyImageView(device_, i.stencil, nullptr);
     if (i.image) vkDestroyImage(device_, i.image, nullptr);
     memory_.Free(i.mem);
     i = {};
@@ -1727,6 +1736,40 @@ Picture* VulkanBackend::CopyTarget(TargetBase& base) {
     return Lend(Feedback(t) ? &t.fb : nullptr, t);
 }
 
+// an R8 picture of the target's size, kept for the next call
+Picture* VulkanBackend::EnsureStencilPicture(const Target& t) {
+    if (stencil_ && (stencil_->w != t.w || stencil_->h != t.h)) {
+        ReleasePicture(stencil_);
+        stencil_ = nullptr;
+    }
+    if (!stencil_) stencil_ = MakePicture(t.w, t.h, DXGI_FORMAT_R8_UNORM, nullptr, 0);
+    return stencil_;
+}
+
+// Direct3D reads a depth buffer's stencil in green, a Vulkan stencil view has it in red
+VkImageView VulkanBackend::EnsureStencilView(Image& img) {
+    if (img.stencil) return img.stencil;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = img.format;
+    vi.components.g = VK_COMPONENT_SWIZZLE_R;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &vi, nullptr, &img.stencil) != VK_SUCCESS) img.stencil = VK_NULL_HANDLE;
+    return img.stencil;
+}
+
+Picture* VulkanBackend::ReadStencil(TargetBase& base) {
+    Target& t = static_cast<Target&>(base);
+    if (!t.depth || !EnsureStencilPicture(t) || !EnsureStencilView(t.img)) return nullptr;
+    Pic src;
+    src.img = &t.img;
+    src.view = t.img.stencil;
+    bool ms = t.img.samples > 1;
+    bool ok = RunPass({.hlsl = ms ? kStencilMsHlsl.c_str() : kStencilHlsl, .in = {&src}}, *stencil_);
+    return ok ? stencil_ : nullptr;
+}
+
 bool VulkanBackend::DrawPass(const PassInfo& p, Image& out) {
     VkPipeline pipeline = EnsurePassPipeline({.hlsl = p.hlsl, .vs = p.vs, .ps = p.ps, .format = out.format,
                                               .blend = p.blend, .samples = out.samples, .source = PassSourceHash(p)});
@@ -1734,11 +1777,12 @@ bool VulkanBackend::DrawPass(const PassInfo& p, Image& out) {
     VkImageView views[kStages] = {};
     for (uint32_t i = 0; i < kStages; i++) {
         if (!p.in[i]) continue;
-        Image& in = *static_cast<const Pic*>(p.in[i])->img;
-        Transition(in, kReadOnly);
-        views[i] = in.view;
+        const Pic& in = *static_cast<const Pic*>(p.in[i]);
+        Transition(*in.img, kReadOnly);
+        views[i] = in.view ? in.view : in.img->view;
     }
     SetBlitTarget(out);
+    if (p.rect[2]) SetScissor({p.rect[0], p.rect[1], p.rect[2], p.rect[3]});
     DrawFullScreen(pipeline, p.constants, std::min<size_t>(p.bytes, kPassConstantBytes), views);
     return true;
 }
@@ -2987,6 +3031,15 @@ void VulkanBackend::ClearChannels(Target& t, const float col[4], uint8_t mask, c
     }
 }
 
+void VulkanBackend::Command(const State& s, uint32_t id, const float* p, uint32_t n) {
+    if (!hooks_) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u command %u rt %08X ds %08X\n", cap_.i++, id, s.rt.data, s.zs.data);
+    }
+    hooks_->Command(*this, s, id, p, n);
+}
+
 void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color,
                           float z, uint32_t stencil) {
     PerfScope perf_clear{g_perf.clear};
@@ -3299,9 +3352,7 @@ bool VulkanBackend::Acquire(VkSemaphore acquired, uint32_t& index) {
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
 
-void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
-    // before the swap chain image opens: a resolve would close it
-    Image* shown = t ? Flat(*t) : nullptr;
+void VulkanBackend::DrawFrame(Image* shown, uint32_t index) {
     if (shown) Transition(*shown, kReadOnly);
     Image& bb = swap_images_[index];
     // what the image held is not kept
@@ -3423,6 +3474,14 @@ void VulkanBackend::CountFps() {
     }
 }
 
+// the front buffer's target, or what the hooks show in its place
+Pic* VulkanBackend::ShownPicture(Target* t) {
+    if (!t) return nullptr;
+    Resolve(*t);
+    Picture* p = hooks_ ? hooks_->Frame(*this, *t) : nullptr;
+    return static_cast<Pic*>(p ? p : ReadTarget(*t));
+}
+
 void VulkanBackend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
     if (cap_.file) {
@@ -3437,14 +3496,14 @@ void VulkanBackend::Present(const Surface& front) {
     // a target made now has not seen what the CPU wrote before
     bool written = t && fresh && DirtyEpoch(t->data);
     if (t && (written || LatchCpuWrite(*t))) UploadTarget(*t, front);
-    if (t) Resolve(*t);
+    Pic* shown = ShownPicture(t);
     if (ramp_dirty_) UploadGammaRamp();
     Frame& f = CurrentFrame();
     uint32_t index = 0;
     auto perf_swap = PerfClock::now();
     bool show = !minimized_ && swapchain_ && Acquire(f.acquired, index);
     g_perf.swap += PerfMs(perf_swap);
-    if (show) DrawFrame(t, index);
+    if (show) DrawFrame(shown ? shown->img : nullptr, index);
     Presenting p{f.acquired, show ? rendered_[index] : VK_NULL_HANDLE};
     Submit(false, show ? &p : nullptr);
     present_value_[presents_ % (kFrames + 1)].store(value_);
@@ -3480,6 +3539,7 @@ void VulkanBackend::ApplySettings() {
     scale_ = want;
     if (msaa != msaa_set_) msaa_ = Samples(msaa);
     msaa_set_ = msaa;
+    stencil_ = nullptr;
     while (!pictures_.empty()) ReleasePicture(pictures_.back().get());
     if (hooks_) hooks_->Reset(*this);
 }
