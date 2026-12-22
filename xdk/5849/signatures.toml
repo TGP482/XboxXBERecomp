@@ -300,6 +300,7 @@ MU_Init = {sec = "XPP", len = 0x10C, hash = "0x9F0C8B48FD85FEAC", calls = [[0x68
 D3D_DeferredTextureState = {in = "D3DDevice_SetTextureStageStateNotInline", insn = 13, op = "disp"}
 D3D_Device = {in = "D3DDevice_SetRenderState_Simple", insn = 0, op = "disp", xtlid = 0x80001}
 D3D_DirtyFlags = {in = "D3DDevice_SelectVertexShader", insn = 11, op = "disp"}
+D3D_FvfShader = {in = "D3DDevice_SetVertexShader", insn = 31, op = "imm"}
 D3D_IndexData = {in = "D3DDevice_SetIndices", insn = 8, op = "disp"}
 D3D_RenderState = {in = "D3DDevice_SetPixelShader", insn = 63, op = "imm"}
 D3D_SimpleRenderStateEncode = {in = "D3DDevice_SetRenderStateNotInline", insn = 4, op = "disp"}
