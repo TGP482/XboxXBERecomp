@@ -6,6 +6,7 @@
 
 #include "app/app.h"
 #include "core/diag.h"
+#include "gpu/state.h"
 #include "kernel/kernel.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -52,6 +53,18 @@ void CallLog::Add(const char* fmt, ...) {
         }
     }
     std::fputc('\n', out_);
+}
+
+void CapSkip(std::FILE* out, uint32_t line, const State& s, uint32_t prim, uint32_t count, const char* why) {
+    std::fprintf(out, "%04u skipped draw rt %08X prim %u count %u vs %08X ps %08X: %s\n", line, s.rt.data, prim, count,
+                 s.vs_handle, s.ps ? s.ps->handle : 0, why);
+}
+
+void CapPassed(std::FILE* out, const std::vector<DrawSamples>& draws) {
+    std::fprintf(out, "host samples each draw passed\n");
+    for (const DrawSamples& d : draws) {
+        std::fprintf(out, "%04u passed %llu\n", d.line, static_cast<unsigned long long>(d.passed));
+    }
 }
 
 }  // namespace gpu

@@ -34,6 +34,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
+#include "gpu/capture.h"
 #include "gpu/ext.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
@@ -337,8 +338,9 @@ private:
     void UploadVertexBuffers(const Assembled& a);
     // visibility tests
     bool EnsureQueries();
+    bool CountsDraw(const State& s) const { return cap_.file || s.simple[kMCountEnable >> 2]; }
     uint32_t BeginCountedDraw(const State& s);
-    void EndCountedDraw(uint32_t query);
+    void EndCountedDraw(const State& s, uint32_t query);
     float SamplesPerPixel() const;
     void DeliverReports();
     // shaders by source hash: Compile returns the bytecode and sets hash
@@ -358,6 +360,7 @@ private:
     void LoadSettings();
     // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
     void FinishCapture(const Surface& front);
+    void CapCounts();
     void ResizeSwap();
     bool ResizeBackBuffers(uint32_t w, uint32_t h, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE space);
     void UploadGammaRamp();
@@ -2113,20 +2116,21 @@ bool D3D12Backend::EnsureQueries() {
     return true;
 }
 
-// a draw while the title counts visible pixels gets an occlusion query of its own, kNoQuery otherwise
+// a draw while the title counts visible pixels or F3 captures gets an occlusion query of its own, kNoQuery otherwise
 uint32_t D3D12Backend::BeginCountedDraw(const State& s) {
-    if (!s.simple[kMCountEnable >> 2] || !EnsureQueries()) return kNoQuery;
+    if (!CountsDraw(s) || !EnsureQueries()) return kNoQuery;
     uint32_t query = query_next_++ % kQueries;
     cl_->BeginQuery(query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, query);
     return query;
 }
 
-void D3D12Backend::EndCountedDraw(uint32_t query) {
+void D3D12Backend::EndCountedDraw(const State& s, uint32_t query) {
     if (query == kNoQuery) return;
     cl_->EndQuery(query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, query);
     uint64_t at = uint64_t(query) * sizeof(uint64_t);
     cl_->ResolveQueryData(query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, query, 1, query_rb_.Get(), at);
-    counted_.push_back({query, SamplesPerPixel()});
+    if (s.simple[kMCountEnable >> 2]) counted_.push_back({query, SamplesPerPixel()});
+    if (cap_.file) cap_.counted.push_back({cap_.i - 1, query});
 }
 
 // the console counts its own pixels: the bound target's scale and multisampling come out
@@ -2162,6 +2166,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         Draw(SpriteStageZero(s), prim, start, count, indices);
         return;
     }
+    auto skip = [&](const char* why) {
+        if (cap_.file) CapSkip(cap_.file, cap_.i++, s, prim, count, why);
+    };
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
     if (cap_.file) CapStep(s.rt);
@@ -2169,11 +2176,13 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     DrawEnd draw_end{ext_};
     if (ext_) ext_->BeginDraw(s);
     Assembled& a = asm_;
-    if (!AssembleDraw(s, prim, start, count, indices, a)) return;
+    if (!AssembleDraw(s, prim, start, count, indices, a)) return skip(kNoVertices);
     // past the ring every upload is a buffer of its own: seconds lost on a frame that draws a whole level once
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
-    if (!BindTargets(s)) return;
-    if (ext_ && ext_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) return;
+    if (!BindTargets(s)) return skip("no target");
+    if (ext_ && ext_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) {
+        return skip("no target");
+    }
 
     // vertex shader
     DrawShaders sh = ClassifyShaders(s, a, count);
@@ -2183,19 +2192,19 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // stage textures, then the pixel shader made for them
     DrawTextures stages;
-    if (!BindStageTexturesAndTargets(s, stages)) return;
+    if (!BindStageTexturesAndTargets(s, stages)) return skip("no target");
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return;
+    if (!sh.vs_code || !sh.ps_code) return skip("shader failed");
 
     // pipeline
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
     k.sprite = sh.sprite;
     ID3D12PipelineState* pso = EnsurePipeline(k, sh.vs_code, sh.ps_code);
-    if (!pso) return;
+    if (!pso) return skip("pipeline failed");
     if (ext_) binds_ = {};  // the extension may set anything
     if (pso != binds_.pso) cl_->SetPipelineState(pso);
     binds_.pso = pso;
@@ -2222,10 +2231,10 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     SetViewportScissor(s, size.w);
     SetBlendFactorStencilRef(s);
 
-    // geometry, counted while the title runs a visibility test
+    // geometry, counted while the title runs a visibility test or F3 captures
     uint32_t query = BeginCountedDraw(s);
     DrawGeometry(a);
-    EndCountedDraw(query);
+    EndCountedDraw(s, query);
 }
 
 // rs: the rects buffer, reused across targets
@@ -2473,10 +2482,19 @@ void D3D12Backend::FinishCapture(const Surface& front) {
         D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         CapSave({.res = t.res.Get(), .state = &st, .fmt = t.fmt, .w = t.w, .h = t.h}, name);
     }
+    CapCounts();
     fclose(cap_.file);
     cap_.file = nullptr;
     cap_tex_.clear();
     LOGI("d3d12: frame captured to %s", cap_.dir.string().c_str());
+}
+
+void D3D12Backend::CapCounts() {
+    Flush();
+    std::vector<DrawSamples> draws;
+    for (const CountedLine& c : cap_.counted) draws.push_back({c.line, query_counts_[c.query]});
+    cap_.counted.clear();
+    CapPassed(cap_.file, draws);
 }
 
 void D3D12Backend::UploadGammaRamp() {

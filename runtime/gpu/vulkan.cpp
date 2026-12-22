@@ -26,6 +26,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
+#include "gpu/capture.h"
 #include "gpu/spirv.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
@@ -651,8 +652,9 @@ private:
     void DrawGeometry(const Assembled& a);
 
     // visibility tests
+    bool CountsDraw(const State& s) const { return cap_.file || s.simple[kMCountEnable >> 2]; }
     uint32_t BeginCountedDraw(const State& s);
-    void EndCountedDraw(uint32_t query);
+    void EndCountedDraw(const State& s, uint32_t query);
     float SamplesPerPixel() const;
     void DeliverReports();
 
@@ -679,6 +681,7 @@ private:
 
     // Present, in call order, each callee right after its caller
     void FinishCapture(const Surface& front);
+    void CapCounts();
     void ResizeSwap();
     bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr);
     VkPresentModeKHR PresentMode(bool vsync);
@@ -2542,6 +2545,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         Draw(SpriteStageZero(s), prim, start, count, indices);
         return;
     }
+    auto skip = [&](const char* why) {
+        if (cap_.file) CapSkip(cap_.file, cap_.i++, s, prim, count, why);
+    };
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
     if (cap_.file) CapStep(s.rt);
@@ -2549,13 +2555,13 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     Assembled& a = asm_;
     {
         PerfScope perf_assemble{g_perf.assemble};
-        if (!Assemble(s, prim, start, count, indices, a)) return;
+        if (!Assemble(s, prim, start, count, indices, a)) return skip(kNoVertices);
     }
     g_perf.verts += a.vertex_count;
     g_perf.raw += a.vertices.empty();
     // a level's first frame may draw everything once: past the ring every upload would be a buffer of its own
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
-    if (!BindTargets(s)) return;
+    if (!BindTargets(s)) return skip("no target");
 
     // vertex shader
     DrawShaders sh = ClassifyShaders(s, a, count);
@@ -2565,19 +2571,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     // stage textures, then the pixel shader made for them
     DrawTextures stages;
-    if (!BindStageTexturesAndTargets(s, stages)) return;
+    if (!BindStageTexturesAndTargets(s, stages)) return skip("no target");
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return;
+    if (!sh.vs_code || !sh.ps_code) return skip("shader failed");
 
     // pipeline
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
     k.sprite = sh.sprite;
     VkPipeline pipeline = EnsurePipeline(k, sh.vs_code, sh.ps_code);
-    if (!pipeline) return;
+    if (!pipeline) return skip("pipeline failed");
 
     // constants, texture views and samplers, then the draw in its targets' instance
     GuestExtent size;
@@ -2585,7 +2591,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     DrawConstants c{};
     if (sh.quad) FillQuadConstants(a, c);
     Bindings b{};
-    if (!UploadConstants(s, sh, k, stages, size, c, b)) return;
+    if (!UploadConstants(s, sh, k, stages, size, c, b)) return skip("no room for its constants");
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
         CaptureTextures(s, stages);
@@ -2599,16 +2605,16 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     SetViewportScissor(s, size.w);
     SetBlendFactorStencilRef(s);
 
-    // geometry, counted while the title runs a visibility test
+    // geometry, counted while the title runs a visibility test or F3 captures
     uint32_t query = BeginCountedDraw(s);
     DrawGeometry(a);
-    EndCountedDraw(query);
+    EndCountedDraw(s, query);
 }
 
-// a draw while the title counts visible pixels gets an occlusion query of its own, kNoQuery otherwise; a query
-// the GPU has not run since its last use leaves the draw uncounted
+// a draw while the title counts visible pixels or F3 captures gets an occlusion query of its own, kNoQuery otherwise;
+// a query the GPU has not run since its last use leaves the draw uncounted
 uint32_t VulkanBackend::BeginCountedDraw(const State& s) {
-    if (!s.simple[kMCountEnable >> 2] || !query_pool_) return kNoQuery;
+    if (!CountsDraw(s) || !query_pool_) return kNoQuery;
     uint32_t query = query_next_ % kQueries;
     if (query_value_[query] > Completed()) return kNoQuery;
     query_next_++;
@@ -2619,10 +2625,11 @@ uint32_t VulkanBackend::BeginCountedDraw(const State& s) {
     return query;
 }
 
-void VulkanBackend::EndCountedDraw(uint32_t query) {
+void VulkanBackend::EndCountedDraw(const State& s, uint32_t query) {
     if (query == kNoQuery) return;
     vkCmdEndQuery(Cmd(), query_pool_, query);
-    counted_.push_back({query, SamplesPerPixel()});
+    if (s.simple[kMCountEnable >> 2]) counted_.push_back({query, SamplesPerPixel()});
+    if (cap_.file) cap_.counted.push_back({cap_.i - 1, query});
 }
 
 // the console counts its own pixels: the bound target's scale comes out
@@ -2858,10 +2865,24 @@ void VulkanBackend::FinishCapture(const Surface& front) {
         snprintf(name, sizeof(name), "tex_%08X", t.data);
         CapSave(drawn.img, t.w, t.h, 1, name);
     }
+    CapCounts();
     fclose(cap_.file);
     cap_.file = nullptr;
     cap_tex_.clear();
     LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
+}
+
+void VulkanBackend::CapCounts() {
+    Flush();
+    std::vector<DrawSamples> draws;
+    for (const CountedLine& c : cap_.counted) {
+        uint64_t passed = 0;
+        VkResult got = vkGetQueryPoolResults(device_, query_pool_, c.query, 1, sizeof(passed), &passed, sizeof(passed),
+                                             VK_QUERY_RESULT_64_BIT);
+        if (got == VK_SUCCESS) draws.push_back({c.line, passed});
+    }
+    cap_.counted.clear();
+    CapPassed(cap_.file, draws);
 }
 
 void VulkanBackend::ResizeSwap() {

@@ -21,6 +21,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
+#include "gpu/capture.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -314,8 +316,9 @@ private:
     UINT Stream(const void* p, UINT size, UINT align, ComPtr<ID3D11Buffer>& buf);
 
     // visibility tests
+    bool CountsDraw(const State& s) const { return cap_.file || s.simple[kMCountEnable >> 2]; }
     uint32_t BeginCountedDraw(const State& s);
-    void EndCountedDraw(uint32_t query);
+    void EndCountedDraw(const State& s, uint32_t query);
     float SamplesPerPixel() const;
     void DeliverReports();
     void WaitIdle();
@@ -343,6 +346,7 @@ private:
 
     // Present, in call order, each callee right after its caller
     void FinishCapture(const Surface& front);
+    void CapCounts();
     void ResizeSwap();
     void UploadGammaRamp();
     void DrawFrame(Target* t);
@@ -1494,6 +1498,9 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         Draw(SpriteStageZero(s), prim, start, count, indices);
         return;
     }
+    auto skip = [&](const char* why) {
+        if (cap_.file) CapSkip(cap_.file, cap_.i++, s, prim, count, why);
+    };
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
     if (cap_.file) CapStep(s.rt);
@@ -1501,11 +1508,11 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     Assembled& a = asm_;
     {
         PerfScope perf_assemble{g_perf.assemble};
-        if (!Assemble(s, prim, start, count, indices, a)) return;
+        if (!Assemble(s, prim, start, count, indices, a)) return skip(kNoVertices);
     }
     g_perf.verts += a.vertex_count;
     g_perf.raw += a.vertices.empty();
-    if (!BindTargets(s)) return;
+    if (!BindTargets(s)) return skip("no target");
 
     // vertex shader
     DrawShaders sh = ClassifyShaders(s, a, count);
@@ -1515,19 +1522,19 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // stage textures, then the pixel shader made for them
     DrawTextures stages;
-    if (!BindStageTexturesAndTargets(s, stages)) return;
+    if (!BindStageTexturesAndTargets(s, stages)) return skip("no target");
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return;
+    if (!sh.vs_code || !sh.ps_code) return skip("shader failed");
 
     // shaders and states
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
     k.sprite = sh.sprite;
     const Program* prog = EnsureProgram(k, sh.vs_code, sh.ps_code);
-    if (!prog->vs) return;
+    if (!prog->vs) return skip("shader failed");
     ctx_->VSSetShader(prog->vs.Get(), nullptr, 0);
     ctx_->GSSetShader(prog->gs.Get(), nullptr, 0);
     ctx_->PSSetShader(prog->ps.Get(), nullptr, 0);
@@ -1549,10 +1556,10 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     SetTextureViewsAndSamplers(s, a, stages);
     SetViewportScissor(s, size.w);
 
-    // geometry, counted while the title runs a visibility test
+    // geometry, counted while the title runs a visibility test or F3 captures
     uint32_t query = BeginCountedDraw(s);
     DrawGeometry(a);
-    EndCountedDraw(query);
+    EndCountedDraw(s, query);
 }
 
 void D3D11Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
@@ -1569,9 +1576,9 @@ void D3D11Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
     }
 }
 
-// a draw while the title counts visible pixels gets an occlusion query of its own, kNoQuery otherwise
+// a draw while the title counts visible pixels or F3 captures gets an occlusion query of its own, kNoQuery otherwise
 uint32_t D3D11Backend::BeginCountedDraw(const State& s) {
-    if (!s.simple[kMCountEnable >> 2]) return kNoQuery;
+    if (!CountsDraw(s)) return kNoQuery;
     uint32_t query = query_next_++ % kQueries;
     ComPtr<ID3D11Query>& q = queries_[query];
     D3D11_QUERY_DESC qd{D3D11_QUERY_OCCLUSION, 0};
@@ -1583,10 +1590,11 @@ uint32_t D3D11Backend::BeginCountedDraw(const State& s) {
     return query;
 }
 
-void D3D11Backend::EndCountedDraw(uint32_t query) {
+void D3D11Backend::EndCountedDraw(const State& s, uint32_t query) {
     if (query == kNoQuery) return;
     ctx_->End(queries_[query].Get());
-    counted_.push_back({query, SamplesPerPixel()});
+    if (s.simple[kMCountEnable >> 2]) counted_.push_back({query, SamplesPerPixel()});
+    if (cap_.file) cap_.counted.push_back({cap_.i - 1, query});
 }
 
 // the console counts its own pixels: the bound target's scale comes out
@@ -1825,10 +1833,25 @@ void D3D11Backend::FinishCapture(const Surface& front) {
         snprintf(name, sizeof(name), "tex_%08X", t.data);
         CapSave(t.srv.Get(), t.w, t.h, 1, name);
     }
+    CapCounts();
     fclose(cap_.file);
     cap_.file = nullptr;
     cap_tex_.clear();
     LOGI("d3d11: frame captured to %s", cap_.dir.string().c_str());
+}
+
+void D3D11Backend::CapCounts() {
+    std::vector<DrawSamples> draws;
+    for (const CountedLine& c : cap_.counted) {
+        UINT64 passed = 0;
+        HRESULT hr;
+        while ((hr = ctx_->GetData(queries_[c.query].Get(), &passed, sizeof(passed), 0)) == S_FALSE) {
+            std::this_thread::yield();
+        }
+        if (hr == S_OK) draws.push_back({c.line, passed});
+    }
+    cap_.counted.clear();
+    CapPassed(cap_.file, draws);
 }
 
 void D3D11Backend::ResizeSwap() {

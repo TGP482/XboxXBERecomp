@@ -295,6 +295,12 @@ GuestPoint ReadGuestPoint(uint32_t points, uint32_t i);
 DrawnRect ReadDrawnRect(uint32_t src_rects, uint32_t dst_points, uint32_t i);
 UINT ScaleUnsigned(int32_t v, float sc);
 
+// a captured draw: its line in frame.txt and its occlusion query
+struct CountedLine {
+    uint32_t line;
+    uint32_t query;
+};
+
 // one F3 frame capture: every draw in a text file, each target as the frame leaves it, the textures it read
 struct CaptureLog {
     FILE* file = nullptr;
@@ -304,6 +310,7 @@ struct CaptureLog {
     std::unordered_set<uint32_t> seen;     // textures saved
     std::unordered_set<uint32_t> levels;   // textures whose lower levels were saved
     std::unordered_set<uint64_t> shaders;  // shaders written
+    std::vector<CountedLine> counted;
 };
 // a draw as its capture line has it: ds the depth surface bound, 0 without
 struct DrawCall {
