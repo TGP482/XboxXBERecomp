@@ -256,8 +256,7 @@ struct Voice {
     // stream
     uint32_t max_packets = 1, callback = 0, context = 0;
     std::deque<Packet> packets;
-    // levels
-    float volume = 1, headroom = 1;
+    int32_t volume_mb = 0, headroom_mb = 0;
     // DS3DVOICEDATA from the title's own 3D pass (XACT), used instead of the voice's 3D parameters when on
     bool use_data = false;
     uint32_t voice_data[14] = {};
@@ -350,7 +349,25 @@ void ClearFilters(Voice& v) {
     std::fill(std::begin(v.ear), std::end(v.ear), 0.0f);
 }
 
-float Db(int32_t hundredths) { return hundredths <= -10000 ? 0.0f : std::pow(10.0f, hundredths / 2000.0f); }
+// levels in mB, cut to whole ones where the library cuts them
+constexpr int32_t kSilent = -10000;
+
+int32_t ClampLevel(int32_t mb) { return std::clamp(mb, kSilent, 0); }
+
+// silent for NaN and infinity
+int32_t WholeLevel(double mb) { return mb > kSilent && mb < 1e6 ? int32_t(mb) : kSilent; }
+
+int32_t LevelOf(float gain, float scale = 2000) { return gain >= 1 ? 0 : WholeLevel(scale * std::log10(double(gain))); }
+
+// the gain of a slot. Its register counts down in 1/64 dB, the chip bends to silence at the end
+float SlotGain(int32_t mb) {
+    constexpr float kBend = 48, kEnd = 63;  // dB
+    if (mb > 0) return XDK_MixBins_Mask ? 1.0f : 0.0f;  // later libraries let it wrap round to silence
+    float down = float(uint32_t(-mb) * 64 / 100) / 64;
+    if (down >= kEnd) return 0;
+    float gain = std::pow(10.0f, -std::min(down, kBend) / 20);
+    return down > kBend ? gain * (kEnd - down) / (kEnd - kBend) : gain;
+}
 
 uint32_t FramesOf(const Voice& v, uint32_t bytes) {
     if (v.tag == 0x69) return bytes / (36u * v.channels) * 64;  // WAVE_FORMAT_XBOX_ADPCM
@@ -460,37 +477,29 @@ uint32_t ChannelOfSlot(const Voice& v, uint32_t voice, uint32_t slot) {
     return voice * 2 + slot % voice_channels;
 }
 
-// each channel's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
-Gains SlotGains(const Voice& v) {
-    static const uint8_t kSpeakerBins[6] = {0, 1, 2, 3, 4, 5};  // no mix bins given: the speakers in order
-    uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
-    uint32_t voices = (channels - 1) / 2 + 1;
-    const uint8_t* bin = v.nbins ? v.bin : kSpeakerBins;
-    uint32_t n = v.nbins ? v.nbins : std::min<uint32_t>(voices * 2, 6);
-    uint32_t per = std::max<uint32_t>(n / voices, 1);
-    bool effects = HasEffects();
-    Gains g = {};
-    for (uint32_t k = 0; k < voices; k++) {
-        for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
-            uint32_t b = bin[s];
-            float level = Db(v.bin_mb[b]) * v.volume * v.headroom;
-            if (effects) level = std::ldexp(level, -g_bin_headroom[b]);
-            g.bin[ChannelOfSlot(v, k, s)][b] += level;
-        }
-    }
-    return g;
+// the voice's mix bins, speakers when the title gave none
+std::span<const uint8_t> BinsOf(const Voice& v) {
+    static constexpr uint8_t kSix[6] = {0, 1, 2, 3, 4, 5};
+    static constexpr uint8_t kFour[4] = {0, 1, 4, 5};
+    if (v.nbins) return {v.bin, v.nbins};
+    if (v.channels > 4) return kSix;
+    if (v.channels > 2) return kFour;
+    if (v.channels == 1 && XDK_MixBins_Mask) return kSix;
+    return std::span(kSix).first(2);
 }
 
 // A 3D voice as the library's 3D pass sees it. Its levels have no left/right term: a mono voice's two ears differ
 // by their HRTF filters, and on a stereo console the back crosstalk pair is silent.
 struct Place {
     bool on = false;
-    float att = 1;      // distance and cone, every bin
-    float direct = 1;   // crosstalk and centre bins
-    float front = 1;    // crosstalk front pair
-    float back = 0;     // crosstalk back pair
-    float centre = 1;   // centre bin
-    float room = 1;     // I3DL2 send
+    // mB
+    int32_t distance = 0;     // with the cone, every bin
+    int32_t direct = 0;       // crosstalk and centre bins
+    int32_t front = 0;        // crosstalk front pair and centre
+    int32_t back = kSilent;   // crosstalk back pair
+    int32_t front_share = 0;  // what the centre leaves the front pair
+    int32_t centre = 0;       // and what it takes
+    int32_t room = 0;         // I3DL2 send
     uint32_t direct_filter = 0;  // the crosstalk bins' one pole coefficient
     uint32_t room_filter = 0;    // the other bins'
     float azimuth = 0;  // degrees, plus to the right
@@ -498,6 +507,40 @@ struct Place {
     const uint8_t* ear_row[2] = {};  // HRTF rows, left and right ear
     float doppler = 1;               // pitch
 };
+
+// the 3D part of a slot's level
+int32_t BinLevel(const Place& at, uint32_t bin) {
+    if (!at.on) return 0;
+    switch (bin) {
+    case kCentre: return ClampLevel(at.distance + at.direct + at.front + at.centre);
+    case kCrosstalkFrontLeft:
+    case kCrosstalkFrontRight: return ClampLevel(at.distance + at.direct + at.front + at.front_share);
+    case kCrosstalkBackLeft:
+    case kCrosstalkBackRight: return ClampLevel(at.distance + at.direct + at.back);
+    case kI3dl2: return ClampLevel(at.distance + at.room);
+    default: return at.distance;
+    }
+}
+
+// each channel's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
+Gains SlotGains(const Voice& v, const Place& at) {
+    uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
+    uint32_t voices = (channels - 1) / 2 + 1;
+    std::span<const uint8_t> bin = BinsOf(v);
+    uint32_t n = uint32_t(bin.size());
+    uint32_t per = std::max<uint32_t>(n / voices, 1);
+    bool effects = HasEffects();
+    Gains g = {};
+    for (uint32_t k = 0; k < voices; k++) {
+        for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
+            uint32_t b = bin[s];
+            float level = SlotGain(v.bin_mb[b] + v.volume_mb - v.headroom_mb + BinLevel(at, b));
+            if (effects) level = std::ldexp(level, -g_bin_headroom[b]);
+            g.bin[ChannelOfSlot(v, k, s)][b] += level;
+        }
+    }
+    return g;
+}
 
 float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -533,12 +576,12 @@ void ShareCentre(Place& at) {
     int az = int(std::fabs(at.azimuth));
     int el = int(std::fabs(at.elevation));
     if (az >= kCentreLimit || el >= kCentreLimit) {
-        at.centre = 0;
+        at.centre = kSilent;
         return;
     }
     float both = std::cos(2 * az * kRadiansPerDegree) * std::cos(2 * el * kRadiansPerDegree);
-    at.centre *= 0.7071f * both;
-    at.front *= 1 - 0.5f * both * both;
+    at.centre = LevelOf(0.70710678f * both);
+    at.front_share = LevelOf(1 - 0.5f * both * both);
 }
 
 // Share of a 3D voice for the crosstalk pair behind, by power, as the library splits it: none to 45 degrees, half at
@@ -551,20 +594,21 @@ float BackShare(float azimuth, float elevation, float dist) {
     return back;
 }
 
-// distance attenuation, 1.0 inside the min distance: min / distance at factor 1, or the voice's rolloff curve
-float Attenuation(const Voice& v, float dist) {
-    if (dist <= v.min_dist) return 1;
-    if (v.mute_past_max && dist >= v.max_dist) return 0;
+// full inside the min distance, then min / distance at factor 1, or the voice's rolloff curve
+int32_t DistanceLevel(const Voice& v, float dist) {
+    if (std::isnan(dist)) return kSilent;
+    if (dist <= v.min_dist) return 0;
+    if (v.mute_past_max && dist >= v.max_dist) return kSilent;
     if (v.curve.empty()) {
         float past = (std::min(dist, v.max_dist) / v.min_dist - 1) * v.rolloff_factor * g_rolloff_factor;
-        return past > 0 ? 1 / (1 + past) : 1;
+        return past > 0 ? WholeLevel(-2000 * std::log10(1.0 + past)) : 0;
     }
-    if (v.max_dist <= v.min_dist) return 1;
+    if (v.max_dist <= v.min_dist) return 0;
     // points spread evenly from min to max distance, 1.0 at min
     float at = (std::min(dist, v.max_dist) - v.min_dist) / (v.max_dist - v.min_dist) * v.curve.size();
     size_t i = std::min(size_t(at), v.curve.size() - 1);
     float from = i ? v.curve[i - 1] : 1.0f;
-    return from + (v.curve[i] - from) * (at - i);
+    return LevelOf(from + (v.curve[i] - from) * (at - i));
 }
 
 // d: from the listener to the voice, dist its length. 0 degrees when the cone faces the listener, 360 when it faces away
@@ -599,7 +643,9 @@ float Doppler(const Voice& v, const float d[3], float dist) {
 // DS3DVOICEDATA dwords: mB levels, pitch, I3DL2 levels and degrees
 constexpr uint32_t kDataDistance = 1;
 constexpr uint32_t kDataCone = 2;
-constexpr uint32_t kDataFront = 5;
+constexpr uint32_t kDataFront = 3;
+constexpr uint32_t kDataBack = 4;
+constexpr uint32_t kDataFrontShare = 5;
 constexpr uint32_t kDataCentre = 6;
 constexpr uint32_t kDataDirect = 7;
 constexpr uint32_t kDataRoom = 8;
@@ -620,15 +666,17 @@ void FindEars(Place& at) {
 Place DataPlace(const Voice& v) {
     Place at;
     at.on = true;
-    at.att = Db(int32_t(v.voice_data[kDataDistance])) * Db(int32_t(v.voice_data[kDataCone]));
-    at.front = Db(int32_t(v.voice_data[kDataFront]));
-    at.centre = Db(int32_t(v.voice_data[kDataCentre]));
+    at.distance = ClampLevel(int32_t(v.voice_data[kDataDistance] + v.voice_data[kDataCone]));
+    at.front = int32_t(v.voice_data[kDataFront]);
+    at.back = int32_t(v.voice_data[kDataBack]);
+    at.front_share = int32_t(v.voice_data[kDataFrontShare]);
+    at.centre = int32_t(v.voice_data[kDataCentre]);
     at.azimuth = std::bit_cast<float>(v.voice_data[kDataAzimuth]);
     at.elevation = std::bit_cast<float>(v.voice_data[kDataElevation]);
     FindEars(at);
     at.doppler = std::exp2(int32_t(v.voice_data[kDataPitch]) / 4096.0f);
-    at.direct = Db(int32_t(v.voice_data[kDataDirect]));
-    at.room = Db(int32_t(v.voice_data[kDataRoom]));
+    at.direct = int32_t(v.voice_data[kDataDirect]);
+    at.room = int32_t(v.voice_data[kDataRoom]);
     at.direct_filter = v.voice_data[kDataDirectFilter];
     at.room_filter = v.voice_data[kDataRoomFilter];
     return at;
@@ -647,12 +695,12 @@ Place Locate(const Voice& v) {
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
     if (g_light_hrtf) d[1] = 0;
     float dist = std::sqrt(Dot(d, d));
-    at.att = Attenuation(v, dist) * Db(ConeLevel(v, d, dist));
+    at.distance = ClampLevel(DistanceLevel(v, dist) + ConeLevel(v, d, dist));
     at.doppler = Doppler(v, d, dist);
-    at.direct = Db(v.direct_mb);
+    at.direct = v.direct_mb;
     // the reverb fades with the sound, the two rolloff factors raise it again further out
     float scaled = dist * v.room_rolloff * g_room_rolloff;
-    at.room = Db(v.room_mb + (scaled > 1 ? int32_t(2000 * std::log10(scaled)) : 0));
+    at.room = v.room_mb + (scaled > 1 ? WholeLevel(2000 * std::log10(scaled)) : 0);
     at.direct_filter = dsound::OnePoleCoefficient(v.direct_hf, g_hf_reference);
     at.room_filter = dsound::OnePoleCoefficient(v.room_hf, g_hf_reference);
     float right[3] = {g_top[1] * g_front[2] - g_top[2] * g_front[1], g_top[2] * g_front[0] - g_top[0] * g_front[2],
@@ -666,25 +714,14 @@ Place Locate(const Voice& v) {
     // a surround console splits the crosstalk pairs, a stereo one plays the front alone
     if (IsSurround()) {
         float back = BackShare(at.azimuth, at.elevation, dist * v.distance_factor * g_distance_factor);
-        at.front = std::sqrt(1 - back);
-        at.back = std::sqrt(back);
+        at.front = LevelOf(1 - back, 1000);
+        at.back = LevelOf(back, 1000);
     }
-    at.centre = at.front;
     if (v.nbins >= 5 && v.bin[4] == kCentre) {
         ShareCentre(at);
         at.room_filter = at.direct_filter;  // the centre shares a filter with the reverb send
     }
     return at;
-}
-
-float BinScale(const Place& at, uint32_t b) {
-    if (!at.on) return 1;
-    if (b == kI3dl2) return std::min(at.att * at.room, 1.0f);
-    float direct = at.att * at.direct;
-    if (b == kCentre) return direct * at.centre;
-    if (b == kCrosstalkFrontLeft || b == kCrosstalkFrontRight) return direct * at.front;
-    if (b == kCrosstalkBackLeft || b == kCrosstalkBackRight) return direct * at.back;
-    return at.att;
 }
 
 // a mono 3D voice's crosstalk bins play its ears: the left bins the left ear, the right bins the right one
@@ -698,18 +735,9 @@ void SplitEars(Gains& g) {
 }
 
 Gains Levels(const Voice& v, const Place& at) {
-    Gains g = SlotGains(v);
-    for (auto& row : g.bin) {
-        for (uint32_t b = 0; b < kBins; b++) row[b] *= BinScale(at, b);
-    }
+    Gains g = SlotGains(v, at);
     if (at.on && v.channels == 1) SplitEars(g);
     if (!HasEffects()) RouteWithoutImage(v, g);
-    // a sound placed at NaN goes silent alone; its NaN gain would silence the whole mix
-    for (auto& row : g.bin) {
-        for (float& gain : row) {
-            if (!std::isfinite(gain)) gain = 0;
-        }
-    }
     return g;
 }
 
@@ -948,7 +976,7 @@ void ReadFormat(Voice& v, uint32_t wfx) {
 
 // DSMIXBINS: the voice's bins and their volumes
 void SetBins(Voice& v, uint32_t mixbins) {
-    v.nbins = 0;  // none listed: front left and right
+    v.nbins = 0;
     if (!mixbins) return;
     uint32_t n = std::min<uint32_t>(R32(mixbins), 8), pairs = R32(mixbins + 4);
     for (uint32_t i = 0; i < n; i++) {
@@ -1013,13 +1041,12 @@ void ReadVoiceData(Voice& v, uint32_t data) {
 // DSVOICEPROPS: the mix bins and their volumes (unused pairs bin -1 at -10000), pitch, then the 3D voice data
 void WriteVoiceProps(const Voice& v, uint32_t props) {
     constexpr uint32_t kPairs = 8;
-    uint32_t voices = (std::min<uint32_t>(v.channels, kMaxChannels) - 1) / 2 + 1;
-    uint32_t n = v.nbins ? v.nbins : std::min<uint32_t>(voices * 2, 6);
-    W32(props, n);
+    std::span<const uint8_t> bins = BinsOf(v);
+    W32(props, uint32_t(bins.size()));
     for (uint32_t i = 0; i < kPairs; i++) {
-        uint32_t bin = v.nbins ? v.bin[i] : i;
-        W32(props + 4 + i * 8, i < n ? bin : 0xFFFFFFFFu);
-        W32(props + 8 + i * 8, i < n ? uint32_t(v.bin_mb[bin & 31]) : uint32_t(-10000));
+        bool used = i < bins.size();
+        W32(props + 4 + i * 8, used ? bins[i] : 0xFFFFFFFFu);
+        W32(props + 8 + i * 8, uint32_t(used ? v.bin_mb[bins[i]] : kSilent));
     }
     static const uint32_t kData[5] = {kDataDistance, kDataCone, kDataPitch, kDataDirect, kDataRoom};
     W32(props + 0x44, 0);
@@ -1031,8 +1058,8 @@ uint32_t PitchToFrequency(uint32_t pitch) {
     return uint32_t(std::lround(audio::kRate * std::exp2(int32_t(pitch) / 4096.0)));
 }
 
-// 600 mB unless 3D or a mix in or effect in buffer
-float DefaultHeadroom(uint32_t flags) { return flags & 0x382010 ? 1.0f : Db(-600); }
+// mB, none for a 3D voice and a mix in or effect in buffer
+int32_t DefaultHeadroom(uint32_t flags) { return flags & 0x382010 ? 0 : 600; }
 
 Voice* Find(uint32_t obj) {
     auto it = g_voices.find(obj);
@@ -1357,7 +1384,7 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 16));
-    v.headroom = DefaultHeadroom(flags);
+    v.headroom_mb = DefaultHeadroom(flags);
     if (bytes) {
         MakeSamples(v, bytes);
         v.bytes = v.play_len = v.loop_len = bytes;
@@ -1545,9 +1572,11 @@ HLE_STDCALL(IDirectSound_SetEffectData, 6) {
     static void dev_##name([[maybe_unused]] const uint32_t* a)
 
 DEVICE(EnableHeadphones, 2) {}
-// (this, mix bin, headroom)
+// (this, mix bin, headroom), a mask of bins in XDK 3911
 DEVICE(SetMixBinHeadroom, 3) {
-    if (a[1] < kBins) g_bin_headroom[a[1]] = a[2] & 7;
+    for (uint32_t bin = 0; bin < kBins; bin++) {
+        if (XDK_MixBins_Mask ? a[1] >> bin & 1 : a[1] == bin) g_bin_headroom[bin] = a[2] & 7;
+    }
 }
 DEVICE(CommitDeferredSettings, 1) {}
 DEVICE(SetDopplerFactor, 3) { g_doppler_factor = F32(a[1]); }
@@ -1837,7 +1866,7 @@ BUFFER(Lock, 8) {
     return 0;
 }
 BUFFER(SetVolume, 2) {
-    v.volume = Db(int32_t(a[1]));
+    v.volume_mb = int32_t(a[1]);
     return 0;
 }
 BUFFER(SetFrequency, 2) {
@@ -1846,7 +1875,7 @@ BUFFER(SetFrequency, 2) {
 }
 BUFFER(SetFilter, 2) { return SetFilter(v, a[1]); }
 BUFFER(SetHeadroom, 2) {
-    v.headroom = Db(-int32_t(a[1]));
+    v.headroom_mb = int32_t(a[1]);
     return 0;
 }
 BUFFER(SetMixBinVolumes, kMixBinVolumeArgs) {
@@ -1951,7 +1980,7 @@ static uint32_t CreateStream(Voice& v, const uint32_t* a) {
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 20));
-    v.headroom = DefaultHeadroom(flags);
+    v.headroom_mb = DefaultHeadroom(flags);
     return 0;
 }
 static const Listed kListCreateStream("CreateStream", true, CreateStream);
@@ -2079,7 +2108,7 @@ STREAM(PauseEx, 4) {
     return 0;
 }
 STREAM(SetVolume, 2) {
-    v.volume = Db(int32_t(a[1]));
+    v.volume_mb = int32_t(a[1]);
     return 0;
 }
 STREAM(SetFrequency, 2) {
@@ -2107,7 +2136,7 @@ STREAM(SetPitch, 2) {
 STREAM(SetLFO, 2) { return SetLfo(a[1]); }
 STREAM_EXPORT(IDirectSoundStream_SetEG, SetEG, 2) { return SetEnvelope(v, a[1]); }
 STREAM(SetHeadroom, 2) {
-    v.headroom = Db(-int32_t(a[1]));
+    v.headroom_mb = int32_t(a[1]);
     return 0;
 }
 STREAM(SetMixBinVolumes, kMixBinVolumeArgs) {
