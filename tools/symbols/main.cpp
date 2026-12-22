@@ -60,9 +60,9 @@ std::string Lower(std::string s) {
 struct Sig {
     uint32_t len = 0;
     uint64_t hash = 0;
-    std::vector<Sig> calls;  // callees, two levels deep
+    std::vector<Sig> calls;  // callees, two levels deep, three where two do not tell lookalikes apart
     bool leaf = true;        // callees not recorded
-    bool deep = false;       // lookalikes exist, always check callees' callees
+    bool deep = false;       // lookalikes exist, always check every level
     std::string sec;         // library section, candidates elsewhere are skipped
     uint32_t count = 1;
     uint32_t nth = 0;
@@ -461,7 +461,7 @@ struct Image {
                in.mnemonic == ZYDIS_MNEMONIC_INT3 || in.mnemonic == ZYDIS_MNEMONIC_NOP;
     }
 
-    // deep also checks the callees' own callees
+    // deep checks every recorded level, else only the direct callees
     bool CallsMatch(uint32_t va, const Sig& s, bool deep) const {
         auto out = ExternalTargets(va, s.len);
         if (out.size() != s.calls.size()) return false;
@@ -469,7 +469,7 @@ struct Image {
             auto& c = s.calls[i];
             if (!c.len) continue;
             if (Hash(out[i], c.len) != c.hash) return false;
-            if (deep && !c.leaf && !CallsMatch(out[i], c, false)) return false;
+            if (deep && !c.leaf && !CallsMatch(out[i], c, true)) return false;
         }
         return true;
     }
@@ -503,7 +503,7 @@ struct Image {
         }
     }
 
-    // several hits or known lookalikes: keep the hits whose callees' callees match too
+    // several hits or known lookalikes: keep the hits that match on every level
     void KeepDeepMatches(const std::vector<const Sig*>& sigs, std::vector<std::vector<uint32_t>>& r) const {
         for (size_t i = 0; i < sigs.size(); i++) {
             if (r[i].size() <= 1 && !sigs[i]->deep) continue;
@@ -719,24 +719,40 @@ struct Title {
 
 constexpr int kCallDepth = 2;  // callee levels a signature records
 
-Sig SweepSig(const Image& img, const std::vector<uint32_t>& known, uint32_t va, int depth) {
+Sig SweepSig(const Image& img, const std::vector<uint32_t>& known, uint32_t va, int levels) {
     Sig s;
     auto c = img.CodeAt(va);
     if (!c || !img.IsInstructionStart(va)) return s;
     s.len = ExtentBefore(img, *c, va, known);
     s.hash = img.Hash(va, s.len).value_or(0);
-    s.leaf = depth == kCallDepth;
+    s.leaf = levels == 0;
     if (!s.leaf)
-        for (uint32_t t : img.ExternalTargets(va, s.len)) s.calls.push_back(SweepSig(img, known, t, depth + 1));
+        for (uint32_t t : img.ExternalTargets(va, s.len)) s.calls.push_back(SweepSig(img, known, t, levels - 1));
     return s;
 }
 
 Sig MakeSig(const Title& t, uint32_t va) {
     if (!t.img.IsInstructionStart(va))
         std::fprintf(stderr, "%s: %s is not on the linear sweep\n", t.cp.filename().string().c_str(), Hex(va).c_str());
-    Sig s = SweepSig(t.img, t.known, va, 0);
+    Sig s = SweepSig(t.img, t.known, va, kCallDepth);
     if (s.len) s.sec = t.img.CodeAt(va)->name;
     return s;
+}
+
+// keeps the hits that match on every level
+std::vector<uint32_t> DeepHits(const Image& img, const Sig& s, std::vector<uint32_t> hits) {
+    std::erase_if(hits, [&](uint32_t va) { return !img.CallsMatch(va, s, true); });
+    return hits;
+}
+
+// records one more level when that tells more of the hits apart
+void Deepen(const Title& t, uint32_t va, Sig& s, std::vector<uint32_t>& hits) {
+    Sig more = s;
+    more.calls = SweepSig(t.img, t.known, va, kCallDepth + 1).calls;
+    auto left = DeepHits(t.img, more, hits);
+    if (left.size() == hits.size()) return;
+    s = more;
+    hits = left;
 }
 
 // identical functions keep their place in link order
@@ -753,8 +769,8 @@ void RankSigs(const Title& t, std::map<std::string, Sig>& sigs, const std::map<s
     for (size_t i = 0; i < v.size(); i++) {
         auto& s = sigs[n[i]];
         s.deep = hits[i].size() > 1;
-        if (s.deep)
-            std::erase_if(hits[i], [&](uint32_t va) { return !img.CallsMatch(va, s, true); });
+        if (s.deep) hits[i] = DeepHits(img, s, hits[i]);
+        if (hits[i].size() > 1) Deepen(t, at.at(n[i]), s, hits[i]);
         auto it = std::find(hits[i].begin(), hits[i].end(), at.at(n[i]));
         if (it == hits[i].end()) {
             std::fprintf(stderr, "%s: %s does not match itself\n", t.cp.filename().string().c_str(), n[i].c_str());
@@ -942,9 +958,10 @@ std::string SigFileText(SigFile& sf) {
         "# XDK library signatures read by xbe_symbols, written by xbe_symbols in sign mode. No library bytes stored.\n"
         "# [symbols] name = {sec, len, hash, calls, deep, count, nth}: hash of len bytes from the function start in\n"
         "# section sec, image addresses and rel32 targets masked; calls = [len, hash, calls] of each rel32 call or\n"
-        "# jump target outside it, in order, two levels deep; deep = lookalikes exist, so the callees' callees must\n"
-        "# match too; count and nth pick one of identical functions by link order; xtlid = its .XTLID export id,\n"
-        "# used when the bytes match nothing. {} = no signature, stays 0.\n"
+        "# jump target outside it, in order, two levels deep, three where two do not tell lookalikes apart;\n"
+        "# deep = lookalikes exist, so every level must match; count and nth pick one of identical\n"
+        "# functions by link order; xtlid = its .XTLID export id, used when the bytes match nothing. {} = no signature,\n"
+        "# stays 0.\n"
         "# k = its constants, sorted: immediates and displacements of instructions that do not use the stack, when\n"
         "# not an image address, a branch target or below 0x40; an address inside .text counts in a library section,\n"
         "# which holds no such pointer. ret = stack bytes its rets pop, regs = registers it reads before it writes\n"
@@ -1067,7 +1084,7 @@ void ResolveHits(const std::vector<const Sig*>& v, const std::vector<std::string
     }
 }
 
-// one address claimed by several names: keep the one whose callees' callees also match
+// one address claimed by several names: keep the one that matches on every level
 void DropSharedClaims(const Image& img, const std::vector<const Sig*>& v, const std::vector<std::string>& n,
                       std::map<std::string, uint32_t>& found, std::vector<std::string>& report) {
     std::map<uint32_t, std::vector<size_t>> claims;
