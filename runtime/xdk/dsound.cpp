@@ -18,6 +18,7 @@
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
 #include "xdk/sound_capture.h"
+#include "xdk/voice_filter.h"
 
 using namespace kernel;
 
@@ -268,6 +269,8 @@ struct Voice {
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    bool filtered = false;
+    dsound::LowPass filter[kMaxChannels];
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
     // a mono 3D voice's interaural delay in samples and its recent samples
@@ -322,6 +325,10 @@ bool IsSurround() { return g_remixing ? g_remix_surround : audio::IsSurround(); 
 void ForgetBlocks(Voice& v) {
     v.block[0] = -1;
     v.block[1] = -1;
+}
+
+void ClearFilters(Voice& v) {
+    for (dsound::LowPass& f : v.filter) f.Clear();
 }
 
 float Db(int32_t hundredths) { return hundredths <= -10000 ? 0.0f : std::pow(10.0f, hundredths / 2000.0f); }
@@ -768,6 +775,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             if (!(read >> c & 1)) continue;
             float x = Sample(v, cursor->data, cursor->f, int(c));
             row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
+            if (v.filtered) row[c] = v.filter[c].Run(row[c]);
         }
         if (ears) {
             v.itd += itd_step;
@@ -1574,6 +1582,22 @@ static void SetSource(Voice& v, uint32_t source) {
     v.room_rolloff = F32(R32(source + 0x10));
 }
 
+// DSFILTERDESC: mode, the equalizer's Q, then cutoff and damping for the left and the right channel
+static uint32_t SetFilter(Voice& v, uint32_t desc) {
+    if (!desc) return 0;  // null sends the last one again
+    enum Mode { kLowPass = 1, kEqualizer = 2, kBoth = 3 };  // on a 3D voice 3 is its I3DL2 filters alone
+    uint32_t mode = R32(desc) & 3;
+    bool both = mode == kBoth && !v.is3d && v.channels == 1;
+    if (mode == kEqualizer || both) LOG_FIRST(1, "dsound: SetFilter's equalizer is not played");
+    v.filtered = mode == kLowPass || both;
+    for (uint32_t c = 0; c < kMaxChannels; c++) {
+        uint32_t channel = desc + 8 + (c & 1) * 8;
+        v.filter[c].Set(R32(channel), R32(channel + 4));
+    }
+    if (!v.filtered) ClearFilters(v);
+    return 0;
+}
+
 #define BUFFER(name, nargs)                                          \
     static uint32_t buf_##name(Voice& v, const uint32_t* a);         \
     static const Listed kList_buf_##name(#name, false, buf_##name);  \
@@ -1606,6 +1630,7 @@ BUFFER(SetBufferData, 3) {
     return 0;
 }
 BUFFER(Play, 4) {
+    if (!v.playing) ClearFilters(v);
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
     v.playing = true;
     v.looping = a[3] & 1;
@@ -1680,7 +1705,7 @@ BUFFER(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-BUFFER(SetFilter, 2) { return 0; }
+BUFFER(SetFilter, 2) { return SetFilter(v, a[1]); }
 BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
@@ -1863,7 +1888,10 @@ STREAM(Process, 3) {
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
     v.packets.push_back(pk);
-    if (!v.active) v.has_gain = false;  // after going quiet a stream starts its levels fresh
+    if (!v.active) {  // after going quiet a stream starts fresh
+        v.has_gain = false;
+        ClearFilters(v);
+    }
     v.active = true;
     v.ending = false;
     return 0;
@@ -1901,7 +1929,7 @@ STREAM(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-STREAM(SetFilter, 2) { return 0; }
+STREAM(SetFilter, 2) { return SetFilter(v, a[1]); }
 STREAM(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
 STREAM(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
