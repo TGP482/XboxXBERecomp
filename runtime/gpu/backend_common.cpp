@@ -61,10 +61,13 @@ constexpr uint32_t kZAlways = 0x207;
 constexpr float kEqualNudge = 1.0f / 1024;  // of a pixel's depth, over the two transforms' rounding
 constexpr float kEqualSlope = 1.0f / 16;  // of a console pixel, the console's position grid
 
-// An EQUAL pass that only tests, after a first pass another transform path drew: the depths never match bit for bit
-bool LooseEqual(const State& s, bool fixed_transform) {
+// An EQUAL pass that only tests, after a first pass another transform path drew: the depths never match bit for bit.
+// Programs over programs do match, and EQUAL then skips the texels the first pass's alpha test cut out
+bool LooseEqual(const State& s, const Assembled& a, const TargetBase& ds) {
     bool tests = s.rs[kRsZEnable] && SimpleState(s, kMZFunc) == kZEqual && !SimpleState(s, kMZWriteEnable);
-    return tests && !fixed_transform;
+    bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
+    bool other_path = program ? !ds.program_depth : a.pretransformed;
+    return tests && other_path;
 }
 
 bool OffsetsPolygons(const State& s, Topology topology) {
@@ -462,10 +465,9 @@ void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, P
     // LooseEqual: in front or level passes, nudged toward the camera by kEqualNudge (FillDepthConstants) and this
     // slope. A rasterizer bias is no use: it grows with the polygon's nearest corner, and a wall that starts by the
     // camera then lights the pipes in front of its far end
-    bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-    if (LooseEqual(s, !program && !a.pretransformed)) {
+    if (ds && LooseEqual(s, a, *ds)) {
         k.zfunc = kZLessEqual;
-        k.zslope = kEqualSlope * (ds ? float(ds->w) / ds->gw : 1.0f);
+        k.zslope = kEqualSlope * float(ds->w) / ds->gw;
     }
 }
 
@@ -571,7 +573,8 @@ void FillLightConstants(const State& s, const FixedKey& fk, DrawConstants& c) {
 void FillDepthConstants(const State& s, const DrawShaders& sh, const PsoKey& k, DrawConstants& c) {
     bool offset = OffsetsPolygons(s, Topology(k.topo));
     float units = offset ? Bits(SimpleState(s, kMDepthOffset)) : 0;
-    if (LooseEqual(s, sh.fixed_transform)) c.zparams[3] = kEqualNudge;
+    bool loose = k.zfunc == kZLessEqual && SimpleState(s, kMZFunc) == kZEqual;
+    if (loose) c.zparams[3] = kEqualNudge;
     if (s.rs[kRsZEnable] != kZUseW) {
         c.zparams[2] = units / s.zscale;
         return;

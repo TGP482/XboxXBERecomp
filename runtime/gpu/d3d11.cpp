@@ -1561,6 +1561,7 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     DrawConstants c{};
     if (sh.quad) FillQuadConstants(a, c);
     UploadConstants(s, sh, k, stages, size, c);
+    if (bound_ds_ && k.zwrite && !sh.prog) bound_ds_->program_depth = false;
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
         CaptureTextures(s, stages);
@@ -1692,6 +1693,7 @@ void D3D11Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, st
     } else {
         ctx_->ClearRenderTargetView(t.rtv.Get(), col);
     }
+    if (t.depth && (c.flags & kClearZ)) t.program_depth = true;
     t.drawn = true;
 }
 

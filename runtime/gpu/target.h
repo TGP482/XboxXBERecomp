@@ -14,6 +14,7 @@ struct TargetBase {
     uint32_t data = 0, bytes = 0;
     uint64_t epoch = 0, sig = 0;  // last lock seen, guest memory as last matched
     bool drawn = false;           // the GPU wrote it since the last readback
+    bool program_depth = false;   // only vertex programs wrote its depth since the clear
     std::vector<uint8_t> read;    // what Sync left in guest memory
     DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
     float range = 1;         // colour held divided by it until the extension resolves the target

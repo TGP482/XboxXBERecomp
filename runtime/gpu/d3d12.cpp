@@ -2232,6 +2232,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (ext_) binds_ = {};
     // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
     if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
+    if (bound_ds_ && k.zwrite && !sh.prog) bound_ds_->program_depth = false;
 
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
@@ -2286,6 +2287,7 @@ void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, st
             ClearChannels(t, col, mask, rs);
         }
     }
+    if (t.depth && (c.flags & kClearZ)) t.program_depth = true;
     t.drawn = true;
 }
 

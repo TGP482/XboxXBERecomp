@@ -1112,10 +1112,12 @@ namespace {
 
 // A w buffer's reversed depth comes from the clip w alone, zparams.x * (zparams.y / w - 1), exact where z / w had
 // already rounded away; a z buffer's is 1 - z, given as w - z. zparams.z is the polygon offset in the units of each,
-// zparams.w the share of its own depth a pixel moves toward the camera
+// zparams.w the share of its own depth a pixel moves toward the camera. Precise, as EQUAL passes come from other
+// programs than their base
 const char* kReversedClipHlsl = R"(float ReversedClip(float wz, float w) {
-    float z = zparams.x != 0 ? zparams.x * (zparams.y - (w + zparams.z)) : wz - zparams.z * w;
-    return z * (1 + zparams.w);
+    precise float z = zparams.x != 0 ? zparams.x * (zparams.y - (w + zparams.z)) : wz - zparams.z * w;
+    precise float nudged = z * (1 + zparams.w);
+    return nudged;
 }
 )";
 
