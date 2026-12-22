@@ -211,6 +211,7 @@ enum MixBin : uint32_t {
 };
 constexpr uint32_t kI3dl2 = kFirstSend;  // the I3DL2 reverb's send
 constexpr uint32_t kBins = dsp::kBins;
+static_assert(kBins == dsound::kMixBins);
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
 constexpr uint32_t kMaxChannels = 8;
 // rows of a voice's mix: its channels, then a mono 3D voice's two ears
@@ -286,6 +287,8 @@ thread_local std::vector<Done> t_flushed;  // run by the STREAM call that flushe
 std::atomic<int64_t> g_pumped{0};          // the last DirectSoundDoWork, steady ms
 bool g_started = false;
 uint32_t g_ds = 0;
+dsound::MixHook g_mix_hook = nullptr;
+bool g_own_effects = false;  // SetMixHook's effects
 // IDirectSound_SetMixBinHeadroom: the voice processor halves a bin per step, 1 for every bin but the last by default
 uint8_t g_bin_headroom[kBins] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
                                  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
@@ -378,6 +381,9 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
     }
 }
 
+// something plays the crosstalk bins and effect sends
+bool HasEffects() { return g_own_effects || dsp::Loaded(); }
+
 // A voice with no speaker bin and no effects image plays its loudest bin on the front pair; with speaker bins the
 // crosstalk bins join their speakers and effect sends are dropped. Without the title's image nothing reads them.
 void RouteWithoutImage(const Voice& v, Gains& g) {
@@ -415,13 +421,13 @@ Gains SlotGains(const Voice& v) {
     const uint8_t* bin = v.nbins ? v.bin : kSpeakerBins;
     uint32_t n = v.nbins ? v.nbins : std::min<uint32_t>(voices * 2, 6);
     uint32_t per = std::max<uint32_t>(n / voices, 1);
-    bool image = dsp::Loaded();
+    bool effects = HasEffects();
     Gains g = {};
     for (uint32_t k = 0; k < voices; k++) {
         for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
             uint32_t b = bin[s];
             float level = Db(v.bin_mb[b]) * v.volume * v.headroom;
-            if (image) level = std::ldexp(level, -g_bin_headroom[b]);
+            if (effects) level = std::ldexp(level, -g_bin_headroom[b]);
             g.bin[ChannelOfSlot(v, k, s)][b] += level;
         }
     }
@@ -601,7 +607,7 @@ Gains Levels(const Voice& v, const Place& at) {
         for (uint32_t b = 0; b < kBins; b++) row[b] *= BinScale(at, b);
     }
     if (at.on && v.channels == 1) SplitEars(g);
-    if (!dsp::Loaded()) RouteWithoutImage(v, g);
+    if (!HasEffects()) RouteWithoutImage(v, g);
     // a sound placed at NaN goes silent alone; its NaN gain would silence the whole mix
     for (auto& row : g.bin) {
         for (float& gain : row) {
@@ -767,7 +773,8 @@ void Render(float* out, uint32_t frames) {
         if (v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
         MixVoice(v, bins.data(), frames);
     }
-    if (dsp::Loaded()) dsp::Run(bins.data(), frames);
+    if (dsp::Loaded() && !g_own_effects) dsp::Run(bins.data(), frames);
+    if (g_mix_hook) g_mix_hook(bins.data(), frames);
     // the speaker bins in their order, the output folds them for the device
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
     for (uint32_t i = 0; i < frames; i++) {
@@ -1011,12 +1018,10 @@ HLE_STDCALL(IDirectSound_Release, 1) { return 0; }
 HLE_STDCALL(DirectSoundUseFullHRTF, 0) { return 0; }
 // DirectSoundUseLightHRTF runs its own code: it fills the 3D function table XACT's own 3D pass calls
 
-// the APU's 48 kHz sample counter, a 32 bit register that wraps
+// the APU's 48 kHz sample counter, a 32 bit register that wraps; it stands still with the guest's other clocks
 static uint32_t SampleTime() {
-    using namespace std::chrono;
-    using Samples = duration<int64_t, std::ratio<1, audio::kRate>>;
-    static const steady_clock::time_point start = steady_clock::now();
-    return uint32_t(duration_cast<Samples>(steady_clock::now() - start).count());
+    int64_t us = kernel::GuestNs() / 1000;
+    return uint32_t(us * (audio::kRate / 1000) / 1000);
 }
 
 HLE_STDCALL(DirectSoundGetSampleTime, 0) { return SampleTime(); }
@@ -1601,6 +1606,12 @@ bool dsound::StreamPlaying(uint32_t stream) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Voice* v = Find(stream);
     return v && v->active && !v->paused && !v->stopped;
+}
+
+void dsound::SetMixHook(MixHook hook, bool effects) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_mix_hook = hook;
+    g_own_effects = effects;
 }
 
 void dsound::StopStream(uint32_t stream) {

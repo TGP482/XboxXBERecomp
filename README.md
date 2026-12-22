@@ -111,6 +111,7 @@ Signatures only store the length and hash of each function, never any library co
 - **Kernel** - Implements the threads, files, memory, crypto and EEPROM settings that games use.
 - **Direct3D 8** - Implements Direct3D 8 along with the Xbox's own additions, such as palettes, gamma ramps and push buffers. Vertex programs and pixel combiners are translated to HLSL, and drawing runs on its own thread.
 - **Custom Rendering** - Your port can add its own passes, render targets and shader changes on every renderer through `gpu::RenderHooks`.
+- **Custom Audio** - Your port can change the game's sound mix and replace its effects through `dsound::SetMixHook`.
 - **DirectSound** - Implements DirectSound with Xbox ADPCM, streams, mix bins and the game's own reverb and effects.
 - **Switching Between XBEs** - Starts the matching exe when the game loads another `.xbe`, and keeps the picture on screen while it does.
 
