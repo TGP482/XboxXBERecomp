@@ -255,7 +255,8 @@ public:
         if (g_calls) g_calls.Add("lock of %08X without a wait", data);
         if (!inner_->DeliverLate(data)) {
             if (diag::Perf()) LOG_FIRST(16, "render thread: no finished copy of %08X for a NOOVERWRITE lock, reading it back now", data);
-            written_.insert(data);
+            // guest memory is current for a surface the GPU never drew
+            if (read_.count(data)) written_.insert(data);
             ReadBack(data, true);
         }
         Cmd c{Op::RecordLate};
@@ -371,6 +372,7 @@ private:
     void Restarted() {
         if (!ramp_.empty()) inner_->SetGamma(ramp_.data());
         written_.clear();
+        read_.clear();
     }
 
     Batch* NewBatch() {
@@ -398,6 +400,7 @@ private:
     void ReadBack(uint32_t data, bool late) {
         // only surfaces the GPU wrote since the last read-back hold anything newer than guest memory
         if (!written_.erase(data)) return;
+        read_.insert(data);
         if (g_calls) g_calls.Add("wait for what was drawn to %08X", data);
         (late ? g_perf_sync_late : g_perf_sync_block)++;
         if (diag::Perf() && logged_.insert(uint64_t(data) << 1 | (late ? 1 : 0)).second)
@@ -638,6 +641,7 @@ private:
     State sent_;  // the state as the render thread will have it
     std::unordered_map<uint32_t, uint64_t> last_use_;
     std::unordered_set<uint32_t> written_;  // surfaces drawn since their last read-back, by data address
+    std::unordered_set<uint32_t> read_;     // surfaces read back at least once
     std::unordered_set<uint64_t> logged_;   // perf diagnostic: read-backs named once, by address and kind
     uint64_t next_id_ = 0, last_present_ = 0;
     uint64_t presents_ = 0;
