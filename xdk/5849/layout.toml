@@ -35,6 +35,8 @@ CDevice_VBlankCount       = 0x1DE8 # the vertical blank handler 0x4A2FD1 increme
 CDevice_Field             = 0x1DF8 # the vertical blank handler 0x4A3034 stores the field at miniport + 0x1D0; Black D3DDevice_GetDisplayFieldStatus 0x26B62F reads it
 CDevice_GammaRamps        = 0x1E04 # D3DDevice_SetGammaRamp 0x49A413 copies to miniport + 0x1DC + index * 0x300; Black 0x176476
 CDevice_GammaPending      = 0x2404 # D3DDevice_SetGammaRamp 0x49A441 sets [miniport + 0x7DC + index * 4]; Black 0x17648F
+CDevice_OverlaySurface    = 0x1C1C # D3DDevice_UpdateOverlay (DOOM 3 0x46F0FD) stores the surface
+CDevice_OverlayFlip       = 0x2410 # D3DDevice_UpdateOverlay (DOOM 3 0x46F0F1) stores VBlankCount, the player 0x11C74 compares them
 # D3D8 globals
 DirtyFlags_Texture    = 0x4800  # D3DDevice_SetTexture 0x49B147 ors it into D3D__DirtyFlags
 TextureState_Stage    = 32      # D3DDevice_SetTextureStageStateNotInline 0x49FA4B: [stage * 32 + type] dwords

@@ -139,6 +139,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_IsBusy FFFFFE13
 #define HAS_D3DDevice_IsBusy 0
 #endif
+#ifndef SYM_D3DDevice_UpdateOverlay
+#define SYM_D3DDevice_UpdateOverlay FFFFFE15
+#define HAS_D3DDevice_UpdateOverlay 0
+#endif
 
 namespace d3d {
 
@@ -162,7 +166,8 @@ constexpr uint32_t kDevPush = XDK_CDevice_Push, kDevThreshold = XDK_CDevice_Push
                    kDevBackBuffer = XDK_CDevice_BackBuffer, kDevFrontBuffer = XDK_CDevice_FrontBuffer,
                    kDevZScale = XDK_CDevice_ZScale, kDevSuperX = XDK_CDevice_SuperSampleX,
                    kDevSuperY = XDK_CDevice_SuperSampleY, kDevTransforms = XDK_CDevice_Transforms,
-                   kDevPalettes = XDK_CDevice_Palettes, kDevReportPages = XDK_CDevice_ReportPages;
+                   kDevPalettes = XDK_CDevice_Palettes, kDevReportPages = XDK_CDevice_ReportPages,
+                   kDevOverlaySurface = XDK_CDevice_OverlaySurface, kDevOverlayFlip = XDK_CDevice_OverlayFlip;
 constexpr uint32_t kStageStates = XDK_TextureState_Stage, kStreamSize = XDK_Stream_Size;
 
 gpu::State g_state;
@@ -669,7 +674,87 @@ HLE_STDCALL(D3DDevice_SetBackBufferScale, 2) {
     g_bb_y = ArgF(a, 1);
     return 0;
 }
-HLE_STDCALL(D3DDevice_EnableOverlay, 1) { return 0; }
+
+namespace {
+
+// The overlay shows a YUY2 or UYVY surface over the frame buffer, as movie players use it. The host converts it into a
+// surface of its own and presents that until the overlay is turned off
+constexpr uint32_t kFmtLinA8R8G8B8 = 0x12;
+constexpr uint32_t kFmtYuy2 = 0x24;
+constexpr uint32_t kFmtUyvy = 0x25;
+constexpr uint32_t kMaxOverlaySide = 4096;
+uint32_t g_overlay = 0;
+uint32_t g_overlay_size = 0;
+bool g_overlay_on = false;
+
+uint32_t Clamp8(int v) { return uint32_t(std::clamp(v, 0, 255)); }
+
+// BT.601, video range
+uint32_t Argb(int y, int u, int v) {
+    int c = 298 * (y - 16) + 128;
+    int d = u - 128;
+    int e = v - 128;
+    uint32_t r = Clamp8((c + 409 * e) >> 8);
+    uint32_t g = Clamp8((c - 100 * d - 208 * e) >> 8);
+    uint32_t b = Clamp8((c + 516 * d) >> 8);
+    return 0xFF000000u | r << 16 | g << 8 | b;
+}
+
+// the source rectangle of a surface into g_overlay, made at its size
+bool ConvertOverlay(uint32_t surface, uint32_t rect) {
+    uint32_t fmt = R32(surface + 12) >> 8 & 0xFF;
+    uint32_t size = R32(surface + 16);
+    if (fmt != kFmtYuy2 && fmt != kFmtUyvy) return false;
+    uint32_t x0 = R32(rect) & ~1u;
+    uint32_t y0 = R32(rect + 4);
+    uint32_t w = (R32(rect + 8) - x0) & ~1u;
+    uint32_t h = R32(rect + 12) - y0;
+    if (!w || !h || w > kMaxOverlaySide || h > kMaxOverlaySide) return false;
+    if (g_overlay_size != (w | h << 16)) {
+        g_overlay = NewSurface(w, h, kFmtLinA8R8G8B8, 4);
+        g_overlay_size = w | h << 16;
+    }
+    uint32_t src_pitch = ((size >> 24 & 0xFF) + 1) * 64;
+    uint32_t dst_pitch = (w * 4 + 63) & ~63u;
+    const uint8_t* src = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(surface + 4))));
+    uint8_t* dst = static_cast<uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(g_overlay + 4))));
+    // YUY2: Y0 U Y1 V, UYVY: U Y0 V Y1
+    int luma = fmt == kFmtUyvy ? 1 : 0;
+    int chroma = 1 - luma;
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t* in = src + (y0 + y) * src_pitch + x0 * 2;
+        uint32_t* out = reinterpret_cast<uint32_t*>(dst + y * dst_pitch);
+        for (uint32_t x = 0; x < w; x += 2, in += 4) {
+            out[x] = Argb(in[luma], in[chroma], in[chroma + 2]);
+            out[x + 1] = Argb(in[luma + 2], in[chroma], in[chroma + 2]);
+        }
+    }
+    gpu::MarkDirty(g_overlay);
+    return true;
+}
+
+}  // namespace
+
+// (surface, source rectangle, destination rectangle, color key on, color key): shown over the whole frame. Presented
+// here too, as a movie player's frames can come with no swap
+HLE_STDCALL(D3DDevice_UpdateOverlay, 5) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    // titles wait for a vertical blank after the one kept here before the next update
+    if (kDevOverlayFlip != xdk::kUnknown && XDK_CDevice_VBlankCount != xdk::kUnknown) {
+        SetDev(kDevOverlayFlip, Dev(XDK_CDevice_VBlankCount));
+    }
+    if (kDevOverlaySurface != xdk::kUnknown) SetDev(kDevOverlaySurface, a[0]);
+    if (!a[0] || !a[1] || !ConvertOverlay(a[0], a[1])) return 0;
+    g_overlay_on = true;
+    if (g_backend) g_backend->Present(SurfaceOf(g_overlay));
+    return 0;
+}
+// the library's never reads its argument: it only turns the overlay off, an update turns it on
+HLE_STDCALL(D3DDevice_EnableOverlay, 1) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_overlay_on = false;
+    return 0;
+}
 // the front buffer, read back at the guest size and at the host's, is kept for the next instance after a quick reboot,
 // which may fade from it at its first frames
 HLE_STDCALL(D3DDevice_PersistDisplay, 0) {
@@ -800,7 +885,8 @@ static uint32_t SwapFrame() {
         }
     }
     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
-    if (g_backend) g_backend->Present(SurfaceOf(g_buffers[1]));
+    // the overlay covers the frame buffer while it is on
+    if (g_backend) g_backend->Present(SurfaceOf(g_overlay_on ? g_overlay : g_buffers[1]));
     app::Pace();
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
