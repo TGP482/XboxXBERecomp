@@ -112,6 +112,7 @@ struct DataRef {
 constexpr uint16_t kMasked = 0x100;  // above every byte value
 constexpr size_t kMaxInsnLen = 15;   // longest x86 instruction
 constexpr uint32_t kAlign = 16;      // function alignment the linker pads to
+constexpr uint32_t kJumpLen = 5;     // one rel32 jump
 
 // XBE with a masked linear sweep of its code sections
 struct Image {
@@ -461,13 +462,20 @@ struct Image {
                in.mnemonic == ZYDIS_MNEMONIC_INT3 || in.mnemonic == ZYDIS_MNEMONIC_NOP;
     }
 
+    // a library function's .text callee is title code; a lone jump has nothing else to compare
+    bool CallsTitle(uint32_t va, uint32_t len, uint32_t callee) const {
+        auto from = CodeAt(va);
+        auto to = CodeAt(callee);
+        return len > kJumpLen && from && to && from->name != ".text" && to->name == ".text";
+    }
+
     // deep checks every recorded level, else only the direct callees
     bool CallsMatch(uint32_t va, const Sig& s, bool deep) const {
         auto out = ExternalTargets(va, s.len);
         if (out.size() != s.calls.size()) return false;
         for (size_t i = 0; i < out.size(); i++) {
             auto& c = s.calls[i];
-            if (!c.len) continue;
+            if (!c.len || CallsTitle(va, s.len, out[i])) continue;
             if (Hash(out[i], c.len) != c.hash) return false;
             if (deep && !c.leaf && !CallsMatch(out[i], c, true)) return false;
         }
