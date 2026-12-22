@@ -1,6 +1,6 @@
 # XDK 5788 library data layouts the runtime reads or writes. Each value is proven by the Offline.xbe
-# (Tom Clancy's Splinter Cell Pandora Tomorrow) code at the address given. Every key matches 5849; no stream class
-# is linked there, so the CDirectSoundStream_Vtable keys stay out.
+# (Tom Clancy's Splinter Cell Pandora Tomorrow) code at the address given. Every key matches 5849; the stream class
+# is proven by its default.xbe (same 5788 libraries).
 [layout]
 # D3D8 CDevice at D3D_Device 0x348EE0; its miniport is at +0x1C28 (CDevice_Init 0x33F9A0)
 CDevice_Push              = 0x0    # D3DDevice_SetTexture 0x339C42 reads it, compares with +4, calls MakeSpace
@@ -44,6 +44,8 @@ Stream_Stride             = 0x0    # D3DDevice_SetStreamSource 0x33D222 stores S
 Stream_Buffer             = 0x8    # D3DDevice_SetStreamSource 0x33D228 stores the vertex buffer
 PixelShader_Definition    = 0x8    # D3DDevice_CreatePixelShader 0x33C534 stores the definition pointer
 # DSOUND
+CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x36EADB (default) stores the first vtable 0x3E2958
+CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x36EAD4 (default) stores the second vtable 0x3E2948
 EffectsImage_Skip0        = 0x804  # 0x38E2A2 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x38E29C loads this dword count
 EffectsImage_Desc         = 0x818  # 0x38E2AB: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
