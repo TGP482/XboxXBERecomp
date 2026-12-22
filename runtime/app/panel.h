@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include <imgui.h>
 
@@ -49,6 +51,16 @@ struct Rows {
     void (*restore)();  // on Defaults, may be null
 };
 void AddRows(const Rows& rows);
+
+// The settings page for a game's own options menu, on any thread
+
+struct MenuRow {
+    std::string section;
+    std::string label;
+    std::string value;
+};
+std::vector<MenuRow> SettingsRows();
+void StepSettingsRow(const std::string& label, int step);  // -1 or 1. The display rows apply at once
 
 // What a tab draws with
 

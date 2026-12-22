@@ -34,6 +34,15 @@ std::vector<Tab> g_tabs;
 std::vector<Rows> g_game_rows;
 const char* g_hint = "";
 
+// the settings page being read, and one of its rows stepped, in place of being drawn
+struct Reading {
+    std::vector<MenuRow> rows;
+    std::string section;
+    std::string stepped;
+    int step = 0;
+};
+thread_local Reading* t_reading = nullptr;
+
 constexpr uint32_t kMsaaValues[] = {0, 2, 4, 8};
 const char* const kMsaaNames[] = {"OFF", "2x", "4x", "8x"};
 constexpr uint32_t kAnisoValues[] = {0, 2, 4, 8, 16};
@@ -411,9 +420,10 @@ void DrawRow(const Row& r) {
     bool held = g_display_held && DisplayRow(r.id);
     std::string value = DisplayRow(r.id) ? DisplayText(r.id, held ? g_held : CurrentDisplay()) : Text(r.id, Get());
     bool greyed = Greyed(r.id);
-    ImGui::BeginDisabled(greyed);
+    bool dimmed = greyed && !t_reading;
+    if (dimmed) ImGui::BeginDisabled();
     int step = OptionRow(r.label, value.c_str());
-    ImGui::EndDisabled();
+    if (dimmed) ImGui::EndDisabled();
     if (step && !greyed) ChangeRow(r.id, step);
 }
 
@@ -424,6 +434,22 @@ void DrawRows() {
             if (std::string_view(rows.after) == r.label) rows.draw();
         }
     }
+}
+
+std::vector<MenuRow> ReadRows(const std::string& stepped, int step) {
+    Reading reading{.rows = {}, .section = {}, .stepped = stepped, .step = step};
+    t_reading = &reading;
+    DrawRows();
+    t_reading = nullptr;
+    return reading.rows;
+}
+
+// the list of resolutions went around its end
+bool WentAround(int step) {
+    Mode from = ShownMode(CurrentDisplay());
+    Mode to = ShownMode(g_held);
+    bool up = to.width != from.width ? to.width > from.width : to.height > from.height;
+    return up != (step > 0);
 }
 
 // Pages, the settings first and then the game's tabs
@@ -550,6 +576,17 @@ void AddTab(const Tab& tab) { g_tabs.push_back(tab); }
 
 void AddRows(const Rows& rows) { g_game_rows.push_back(rows); }
 
+std::vector<MenuRow> SettingsRows() { return ReadRows("", 0); }
+
+void StepSettingsRow(const std::string& label, int step) {
+    g_display_held = false;
+    ReadRows(label, step);
+    if (!g_display_held) return;
+    // applied at once, the largest resolution would jump to the smallest
+    if (label == "RESOLUTION" && WentAround(step)) g_display_held = false;
+    else ApplyHeld();
+}
+
 void SetHint(const char* text) { g_hint = text; }
 
 int Wrap(int index, int step, int count) {
@@ -586,6 +623,10 @@ void EndRow(const RowBox& box) {
 }
 
 void Section(const char* title) {
+    if (t_reading) {
+        t_reading->section = title;
+        return;
+    }
     float em = ImGui::GetFontSize();
     ImGui::Dummy(ImVec2(0, em * 0.5f));
     ImGui::PushStyleColor(ImGuiCol_Text, g_colors.heading);
@@ -596,6 +637,10 @@ void Section(const char* title) {
 }
 
 int OptionRow(const char* label, const char* value) {
+    if (t_reading) {
+        t_reading->rows.push_back({t_reading->section, label, value});
+        return t_reading->stepped == label ? t_reading->step : 0;
+    }
     RowBox box = MeasureRow();
     ImGui::PushID(label);
     int step = 0;
@@ -609,6 +654,7 @@ int OptionRow(const char* label, const char* value) {
 }
 
 bool ButtonRow(const char* label) {
+    if (t_reading) return false;
     RowBox box = MeasureRow();
     ImGui::PushID(label);
     bool picked = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(box.row_w, box.row_h));
