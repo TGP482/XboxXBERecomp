@@ -35,6 +35,7 @@ namespace {
 HWND g_hwnd = nullptr;
 constexpr UINT kApplyDisplay = WM_APP + 1, kOpenWindow = WM_APP + 2;
 bool g_mode_changed = false;
+std::string g_monitor;  // the monitor setting the window was last placed by
 bool g_apply_posted = false;  // a display apply is waiting in the queue or running
 
 // crash dump in CrashDumps beside the exe
@@ -79,17 +80,42 @@ void DumpThreads() {
     }
 }
 
+MONITORINFOEXW WindowMonitorInfo() {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+    return mi;
+}
+
+RECT MonitorRect(const std::string& device) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(static_cast<HMONITOR>(FindMonitor(device)), &mi);
+    return mi.rcMonitor;
+}
+
+// only when the setting changed, so a window dragged to another monitor stays there
+void FollowMonitorSetting() {
+    std::string monitor;
+    {
+        std::lock_guard lock(UiLock());
+        monitor = Get().monitor;
+    }
+    if (monitor == g_monitor) return;
+    g_monitor = monitor;
+    RECT r = MonitorRect(monitor);
+    SetWindowPos(g_hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 // window thread only
 void ApplyNow() {
     const Settings& s = Get();
-    HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFOEXW mi{};
-    mi.cbSize = sizeof(mi);
-    GetMonitorInfoW(mon, &mi);
     if (g_mode_changed) {
-        ChangeDisplaySettingsExW(mi.szDevice, nullptr, nullptr, 0, nullptr);
+        ChangeDisplaySettingsExW(WindowMonitorInfo().szDevice, nullptr, nullptr, 0, nullptr);
         g_mode_changed = false;
     }
+    FollowMonitorSetting();
+    MONITORINFOEXW mi = WindowMonitorInfo();
     Mode out = Output();
     LONG_PTR visible = IsWindowVisible(g_hwnd) ? WS_VISIBLE : 0;  // a window held back for a splash or handover stays so
     DEVMODEW desktop{};
@@ -104,7 +130,7 @@ void ApplyNow() {
         dm.dmPelsHeight = s.height;
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
         g_mode_changed = ChangeDisplaySettingsExW(mi.szDevice, &dm, nullptr, CDS_FULLSCREEN, nullptr) == DISP_CHANGE_SUCCESSFUL;
-        GetMonitorInfoW(mon, &mi);
+        mi = WindowMonitorInfo();
     }
     if (s.display_mode == DisplayMode::Windowed) {
         RECT r{0, 0, LONG(out.width), LONG(out.height)};
@@ -136,10 +162,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // a changed display mode steps aside for the desktop, minimized, and comes back on return; not while
                 // handing over to the next instance, which runs in the same mode
                 if (g_mode_changed && !kernel::g_relaunching) {
-                    MONITORINFOEXW mi{};
-                    mi.cbSize = sizeof(mi);
-                    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
-                    ChangeDisplaySettingsExW(mi.szDevice, nullptr, nullptr, 0, nullptr);
+                    ChangeDisplaySettingsExW(WindowMonitorInfo().szDevice, nullptr, nullptr, 0, nullptr);
                     g_mode_changed = false;
                     ShowWindow(hwnd, SW_MINIMIZE);
                 }
@@ -243,9 +266,9 @@ void Pace() {
 
 namespace {
 
-// relaunched: the previous instance's window (kernel::Relaunch), so this one opens on the same monitor
+// on the setting's monitor; relaunched, where the previous instance's window was (kernel::Relaunch)
 RECT StartRect() {
-    RECT r{0, 0, 1280, 720};
+    RECT r = app::MonitorRect(app::Get().monitor);
     RECT from{};
     const wchar_t* p = std::wcsstr(GetCommandLineW(), L" --window ");
     if (p && swscanf(p + 10, L"%ld,%ld,%ld,%ld", &from.left, &from.top, &from.right, &from.bottom) == 4) r = from;
@@ -283,6 +306,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     wc.lpszClassName = app::kGame.name;
     RegisterClassExW(&wc);
+    app::g_monitor = app::Get().monitor;
     RECT start = StartRect();
     app::g_hwnd = CreateWindowExW(0, wc.lpszClassName, app::kGame.title, WS_POPUP, start.left, start.top,
                                   start.right - start.left, start.bottom - start.top, nullptr, nullptr, inst, nullptr);

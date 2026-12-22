@@ -83,8 +83,12 @@ bool OpenSplash() {
     std::wstring cls = std::wstring(kGame.name) + L"Splash";
     wc.lpszClassName = cls.c_str();
     RegisterClassExW(&wc);
-    // centred on the primary screen at one image pixel per screen pixel
-    POINT at{(GetSystemMetrics(SM_CXSCREEN) - int(w)) / 2, (GetSystemMetrics(SM_CYSCREEN) - int(h)) / 2};
+    // centred on the setting's monitor at one image pixel per screen pixel
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(static_cast<HMONITOR>(FindMonitor(Get().monitor)), &mi);
+    const RECT& m = mi.rcMonitor;
+    POINT at{(m.left + m.right - LONG(w)) / 2, (m.top + m.bottom - LONG(h)) / 2};
     g_splash = CreateWindowExW(WS_EX_LAYERED, wc.lpszClassName, kGame.title, WS_POPUP,
                                at.x, at.y, int(w), int(h), nullptr, nullptr, inst, nullptr);
     if (!g_splash) return false;

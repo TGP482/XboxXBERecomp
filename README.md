@@ -75,6 +75,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 - **Controller** - Supports Xbox, PlayStation and Switch controllers through SDL3, with hot plugging and rumble.
 
 ### General
+- **Monitor** - Shows the game on any connected monitor, picked with the `monitor` setting.
 - **Disc Images** - Runs the game from an ISO in the `assets` folder, either a whole disc dump or the game partition, or from the extracted data files.
 - **System Link** - System Link can be played over LAN, or by directly connecting to a friend's IP address.
 - **Bink Movies** - Fixes Bink movies playing too fast above 30 FPS and crashing on fast reads, for games that use Bink.

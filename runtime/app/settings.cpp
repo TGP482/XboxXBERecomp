@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -60,6 +61,7 @@ void Load() {
     } catch (...) {
         return;
     }
+    s.monitor = t["monitor"].value_or(s.monitor);
     std::string mode = t["display_mode"].value_or(std::string(kModes[uint32_t(s.display_mode)]));
     for (uint32_t i = 0; i < 3; i++)
         if (mode == kModes[i]) s.display_mode = DisplayMode(i);
@@ -88,7 +90,8 @@ namespace {
 
 toml::table Table() {
     const Settings& s = Get();
-    toml::table t{{"display_mode", kModes[uint32_t(s.display_mode)]},
+    toml::table t{{"monitor", s.monitor},
+                  {"display_mode", kModes[uint32_t(s.display_mode)]},
                   {"width", int64_t(s.width)},
                   {"height", int64_t(s.height)},
                   {"render_percent", int64_t(s.render_percent)},
@@ -102,12 +105,14 @@ toml::table Table() {
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"join_ip", s.join_ip},
                   {"audio_output", int64_t(s.audio_output)}};
-    // a game option under a runtime key is the one kept
+    // a game setting under a runtime key is the one kept
     for (const Option& o : kGame.options) {
         if (o.flag) t.insert_or_assign(o.key, *o.flag);
         else t.insert_or_assign(o.key, int64_t(*o.value));
     }
-    if (kGame.save) kGame.save(&t);
+    toml::table game;
+    if (kGame.save) kGame.save(&game);
+    for (const auto& [key, value] : game) t.insert_or_assign(key, value);
     return t;
 }
 
@@ -141,6 +146,54 @@ Mode Desktop() {
     if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm))
         return {dm.dmPelsWidth, dm.dmPelsHeight};
     return {uint32_t(GetSystemMetrics(SM_CXSCREEN)), uint32_t(GetSystemMetrics(SM_CYSCREEN))};
+}
+
+namespace {
+
+BOOL CALLBACK AddMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM list) {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (!GetMonitorInfoW(monitor, &mi)) return TRUE;
+    bool saved = EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm) && dm.dmPelsWidth;
+    // a monitor that was only just plugged in has no saved mode
+    if (!saved && !EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return TRUE;
+    Monitor m{{}, 0, {dm.dmPelsWidth, dm.dmPelsHeight}, (mi.dwFlags & MONITORINFOF_PRIMARY) != 0};
+    for (const wchar_t* c = mi.szDevice; *c; c++) m.device += char(*c);
+    m.number = std::atoi(m.device.c_str() + m.device.find_last_not_of("0123456789") + 1);
+    reinterpret_cast<std::vector<Monitor>*>(list)->push_back(m);
+    return TRUE;
+}
+
+struct MonitorSearch {
+    std::wstring device;
+    HMONITOR found;
+};
+
+BOOL CALLBACK MatchMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM param) {
+    MonitorSearch& search = *reinterpret_cast<MonitorSearch*>(param);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(monitor, &mi) || search.device != mi.szDevice) return TRUE;
+    search.found = monitor;
+    return FALSE;
+}
+
+}  // namespace
+
+std::vector<Monitor> Monitors() {
+    std::vector<Monitor> list;
+    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, LPARAM(&list));
+    if (list.empty()) list.push_back({"", 1, Desktop(), true});
+    std::sort(list.begin(), list.end(), [](const Monitor& a, const Monitor& b) { return a.number < b.number; });
+    return list;
+}
+
+void* FindMonitor(const std::string& device) {
+    MonitorSearch search{std::wstring(device.begin(), device.end()), nullptr};
+    if (!device.empty()) EnumDisplayMonitors(nullptr, nullptr, MatchMonitor, LPARAM(&search));
+    return search.found ? search.found : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
 }
 
 Mode Output() {
