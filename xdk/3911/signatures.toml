@@ -140,7 +140,7 @@ D3DDevice_SetShaderConstantMode = {sec = "D3D", len = 0xF3, hash = "0x143C66270B
 D3DDevice_SetSoftDisplayFilter = {sec = "D3D", len = 0x1F, hash = "0x10BAFDB772304FE5", k = [0x2308], ret = 4, regs = []}
 D3DDevice_SetStreamSource = {sec = "D3D", len = 0x85, hash = "0x5BF183EB85BC3D1E", calls = [[0x35, "0xDCDA5B4449A179BD", []], [0x9C, "0x3E127CEF6093DFB6", [[0x81, "0x268650E3E7817894"], [0x46, "0x60BEFA9047E0FC04"], [0x1E, "0x25794508EBC6E332"], [0x1E, "0x25794508EBC6E332"], [0x1E, "0x25794508EBC6E332"]]]], k = [0x200, 0x280, 0xFFF80000], ret = 12, regs = []}
 D3DDevice_SetTexture = {sec = "D3D", len = 0x158, hash = "0xBEC3824433FE9C3", calls = [[0x9C, "0x3E127CEF6093DFB6", [[0x81, "0x268650E3E7817894"], [0x46, "0x60BEFA9047E0FC04"], [0x1E, "0x25794508EBC6E332"], [0x1E, "0x25794508EBC6E332"], [0x1E, "0x25794508EBC6E332"]]], [0x13, "0x3D20B19AAEAF3B5", [[0x1EE, "0x976678BA7FC29235"]]], [0x35, "0xDCDA5B4449A179BD", []], [0x13, "0x3D20B19AAEAF3B5", [[0x1EE, "0x976678BA7FC29235"]]], [0x60, "0xF7EE1D69574674B4", []]], k = [0xF4, 0x400, 0x408, 0x4CC, 0x4DC, 0x4DC, 0x4DC, 0xBA0, 0xBA0, 0xFFF, 0xFFF, 0x206C, 0x41B0C, 0x41B0C, 0x41B10, 0x41B1C, 0xFFF80000], ret = 8, regs = []}
-D3DDevice_SetTextureStageStateNotInline = {}
+D3DDevice_SetTextureStageStateNotInline = {sec = "D3D", len = 0x85, hash = "0x8B0FC770733967D7", calls = [[0xD6, "0x46F36DCB7D0FD0A0", [[0x13, "0x3D20B19AAEAF3B5"]]], [0x37, "0x18E2DFDE925BA740", [[0x13, "0x3D20B19AAEAF3B5"]]], [0x33, "0xAF52ABC3C1182BBA", [[0x13, "0x3D20B19AAEAF3B5"]]], [0x5D, "0x3A66FB54AA89B31C", [[0x13, "0x3D20B19AAEAF3B5"]]]], ret = 12, regs = []}
 D3DDevice_SetTextureState_BorderColor = {sec = "D3D", len = 0x37, hash = "0x18E2DFDE925BA740", calls = [[0x13, "0x3D20B19AAEAF3B5", [[0x1EE, "0x976678BA7FC29235"]]]], k = [0x41B24], ret = 8, regs = []}
 D3DDevice_SetTextureState_BumpEnv = {sec = "D3D", len = 0x5D, hash = "0x3A66FB54AA89B31C", calls = [[0x13, "0x3D20B19AAEAF3B5", [[0x1EE, "0x976678BA7FC29235"]]]], k = [0x414, 0x41AD0], ret = 12, regs = []}
 D3DDevice_SetTextureState_ColorKeyColor = {sec = "D3D", len = 0x33, hash = "0xAF52ABC3C1182BBA", calls = [[0x13, "0x3D20B19AAEAF3B5", [[0x1EE, "0x976678BA7FC29235"]]]], k = [0x40AE0], ret = 8, regs = []}
@@ -257,13 +257,13 @@ XNetCreateKey = {sec = "XNET", len = 0x40, hash = "0xC4CB52AB12926DD2", calls = 
 XNetDnsLookup = {}
 XNetDnsRelease = {}
 XNetGetEthernetLinkStatus = {}
-XNetGetTitleXnAddr = {sec = "XNET", len = 0x15, hash = "0xD47DEEF4E95C14C0", calls = [[0x3C, "0x23ECF543BD3A62B3", []]], ret = 4, regs = []}
+XNetGetTitleXnAddr = {}
 XNetInAddrToXnAddr = {}
 XNetRandom = {sec = "XNET", len = 0x23, hash = "0x2BB2B6668833B0D6", calls = [[0x2A, "0x8D04755693CCF89C", [[0x6, "0x23A795BF0B32CC0E"]]]], k = [0x276D], ret = 8, regs = []}
 XNetRegisterKey = {sec = "XNET", len = 0x17, hash = "0x3EA4001A6BB53E29", calls = [[0xDE, "0x3D5020768CB0A1BD", [[0x6, "0x23A795BF0B32CC0E"], [0x2A, "0x8D04755693CCF89C"], [0x6, "0x23A795BF0B32CC0E"], [0x33, "0x15EF28604323503F"]]]], k = [0x276D], ret = 8, regs = []}
 XNetStartup = {sec = "XNET", len = 0xE, hash = "0x972EB562F739465D", calls = [[0xC0, "0xA643063BC5B147A4", [[0xE, "0x972EB562F739465D"], [0x48, "0x18D883E16CE6FBE7"], [0x3D, "0xC6B7D23739054355"], [0x16, "0x11AAEEBF65B236EE"]]]], ret = 4, regs = []}
 XNetUnregisterKey = {sec = "XNET", len = 0x17, hash = "0xCC4A6F4EB3EE2545", calls = [[0xA7, "0x4F13C74F69BDC802", [[0x33, "0x15EF28604323503F"], [0x1B, "0x689C8D31E93A8C30"]]]], k = [0x276D], ret = 4, regs = []}
-XNetXnAddrToInAddr = {sec = "XNET", len = 0x17, hash = "0xB0FD90E6237C570D", calls = [[0x8C, "0x353C0ED380F28F18", [[0x4A, "0xDFD015B9E1B6318F"], [0x33, "0x15EF28604323503F"], [0xA8, "0xDEC902D4A33CE542"]]]], k = [0x276D], ret = 12, regs = []}
+XNetXnAddrToInAddr = {}
 XOnlineCleanup = {}
 XOnlineStartup = {}
 _CIacos = {sec = ".text", len = 0x14, hash = "0x242CEA3CB8F35082", calls = [[0x16, "0xC97C95373548D0C1", []], [0xAE, "0xECA88B2666FCEC33", [[0x17, "0xF81CE75911DCA1F"], [0xD, "0x2C9670118DBFA776"], [0x2A, "0xFF8C47D71A6F8F0B"], [0x19, "0xE0ABAB34218B76AB"], [0xD, "0x2C9670118DBFA776"], [0x3C, "0x274B0770BF01B42F"]]]], ret = 0, regs = []}
@@ -301,7 +301,7 @@ DSound_FullHrtfFilterPair = {sec = "DSOUND", len = 0x13C, hash = "0xA344489EA4AD
 MU_Init = {sec = "XPP", len = 0x117, hash = "0xB01979721CD373AF", calls = [[0xC, "0xB4FEBA12352D5015", []], [0x37, "0xEFCA603492CF88F8", []], [0x28, "0xA1C751BD53BDF375", []], [0x202, "0x45F61C95865B4BB", []]]}
 
 [data]
-D3D_DeferredTextureState = {in = "D3DDevice_SetTextureState_BumpEnv", insn = 28, op = "disp"}
+D3D_DeferredTextureState = {in = "D3DDevice_SetTextureStageStateNotInline", insn = 10, op = "disp"}
 D3D_Device = {in = "D3DDevice_SetRenderState_Simple", insn = 0, op = "disp"}
 D3D_DirtyFlags = {in = "D3DDevice_SetRenderStateNotInline", insn = 16, op = "disp"}
 D3D_FvfShader = {in = "D3DDevice_SetVertexShader", insn = 13, op = "imm"}
