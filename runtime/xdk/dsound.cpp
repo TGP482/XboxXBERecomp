@@ -188,6 +188,10 @@ X86Func* Find(uint32_t guest);
 #define SYM_CDirectSoundStream_SetConeOutsideVolume FFFFFF26
 #define HAS_CDirectSoundStream_SetConeOutsideVolume 0
 #endif
+#ifndef SYM_XGetAudioFlags
+#define SYM_XGetAudioFlags FFFFFF27
+#define HAS_XGetAudioFlags 0
+#endif
 
 namespace {
 
@@ -224,6 +228,7 @@ constexpr uint32_t kLeftEar = kMaxChannels;
 constexpr uint32_t kRightEar = kMaxChannels + 1;
 constexpr uint32_t kRows = kMaxChannels + 2;
 constexpr uint32_t kEarLength = dsound::EarFilter::kReach;
+constexpr uint32_t kGlide = 32;  // samples, the console's frame: a change is spread over one
 
 // gain of each row on each mix bin
 struct Gains {
@@ -282,8 +287,8 @@ struct Voice {
     bool filtered = false;
     dsound::LowPass filter[kMaxChannels];
     dsound::Envelope envelope;
-    Gains gain = {};  // the last block's gains, the next block ramps from them
-    bool has_gain = false;
+    Gains gain = {};  // the last block's, the next block glides from them
+    double speed = 0;  // as well, in frames a sample
     // a mono 3D voice's HRTF rows, left and right ear, and its recent samples, kept twice to be read in one piece
     const uint8_t* ear_row[2] = {};
     float ear[kEarLength * 2] = {};
@@ -741,7 +746,7 @@ Gains Levels(const Voice& v, const Place& at) {
     return g;
 }
 
-// a row's level on one bin, ramped across the block: levels follow the game once a frame, stepped a fast turn clicks
+// a row's level on one bin
 struct Lane {
     uint32_t row;
     uint32_t bin;
@@ -749,14 +754,14 @@ struct Lane {
     float step;
 };
 
-// the levels the block can hear; one zero at both ends of its ramp adds nothing to the mix
-std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t frames) {
+// the levels the block can hear; one zero at both ends of its glide adds nothing to the mix
+std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to) {
     std::vector<Lane> lanes;
     for (uint32_t r = 0; r < kRows; r++) {
         for (uint32_t b = 0; b < kBins; b++) {
             float a = from.bin[r][b];
             float z = to.bin[r][b];
-            if (a != 0 || z != 0) lanes.push_back({r, b, a, (z - a) / float(frames)});
+            if (a != 0 || z != 0) lanes.push_back({r, b, a, (z - a) / kGlide});
         }
     }
     return lanes;
@@ -774,6 +779,15 @@ const float* PushEar(Voice& v, float x) {
 void Deactivate(Voice& v) {
     v.sync = false;
     if (v.active) v.active = v.paused = v.ending = false;
+}
+
+// a new sound: nothing of the last one is left, its levels rise from silence
+void StartSound(Voice& v) {
+    ClearFilters(v);
+    v.envelope.Start();
+    v.gain = {};
+    v.speed = 0;
+    v.ear_row[0] = v.ear_row[1] = nullptr;
 }
 
 // where a frame and the one after it are read from, for interpolation
@@ -841,16 +855,12 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     return at;
 }
 
-// adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block
+// adds the voice to the bins, frames of kBins interleaved
 void MixVoice(Voice& v, float* bins, uint32_t frames) {
     Place at = Locate(v);
     Gains target = Levels(v, at);
-    if (!v.has_gain) {
-        v.gain = target;
-        std::copy_n(at.ear_row, 2, v.ear_row);
-    }
-    v.has_gain = true;
-    std::vector<Lane> lanes = AudibleLanes(v.gain, target, frames);
+    std::vector<Lane> lanes = AudibleLanes(v.gain, target);
+    if (!v.ear_row[0]) std::copy_n(at.ear_row, 2, v.ear_row);
     bool ears = at.on && v.channels == 1;
     const dsound::EarFilter from[2] = {dsound::EarFilter(v.ear_row[0]), dsound::EarFilter(v.ear_row[1])};
     const dsound::EarFilter to[2] = {dsound::EarFilter(at.ear_row[0]), dsound::EarFilter(at.ear_row[1])};
@@ -860,7 +870,9 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
     constexpr double kMostRate = 4;  // the pitch register ends two octaves up
-    double rate = std::min(double(v.freq ? v.freq : v.rate) / audio::kRate * at.doppler, kMostRate);
+    double speed = std::min(double(v.freq ? v.freq : v.rate) / audio::kRate * at.doppler, kMostRate);
+    if (v.speed == 0) v.speed = speed;
+    double bend = speed == v.speed ? 1 : std::pow(speed / v.speed, 1.0 / kGlide);  // evenly in octaves
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
         float level = v.envelope.Next();
@@ -883,19 +895,20 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             for (uint32_t e = 0; e < 2; e++) {
                 float& out = row[kLeftEar + e];
                 out = to[e].Run(newest);
-                // fades to the new position across the block
-                if (v.ear_row[e] != at.ear_row[e]) out += (from[e].Run(newest) - out) * (1 - float(i) / float(frames));
+                if (i < kGlide && v.ear_row[e] != at.ear_row[e]) out += (from[e].Run(newest) - out) * (1 - float(i) / kGlide);
             }
             row[0] = v.room_filter.Run(row[0], at.room_filter);
         }
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
-            lane.gain += lane.step;
             frame[lane.bin] += row[lane.row] * lane.gain * level;
+            if (i < kGlide) lane.gain += lane.step;
         }
-        v.pos += rate;
+        v.pos += v.speed;
+        if (i < kGlide) v.speed *= bend;
     }
     v.gain = target;
+    v.speed = speed;
     std::copy_n(at.ear_row, 2, v.ear_row);
 }
 
@@ -1519,15 +1532,24 @@ bool ReadSampleTime(X86Context& ctx, uint8_t*) {
     ctx.eax = SampleTime();
     return true;
 }
-HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
+// DSSPEAKER and XC_AUDIO_FLAGS share these values
+static uint32_t SpeakerSetting() {
     constexpr uint32_t kStereo = 0;
-    constexpr uint32_t kMono = 1;                     // DSSPEAKER_MONO
-    constexpr uint32_t kSurroundAc3 = 0x2 | 0x10000;  // DSSPEAKER_SURROUND | DSSPEAKER_ENABLE_AC3
-    uint32_t config = kStereo;
-    if (audio::IsMono()) config = kMono;
-    if (audio::IsSurround()) config = kSurroundAc3;
-    W32(a[1], config);
+    constexpr uint32_t kMono = 1;
+    constexpr uint32_t kSurroundAc3 = 0x2 | 0x10000;  // surround with Dolby Digital
+    if (audio::IsSurround()) return kSurroundAc3;
+    if (audio::IsMono()) return kMono;
+    return kStereo;
+}
+HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
+    W32(a[1], SpeakerSetting());
     return 0;
+}
+// a title may ask before it makes its DirectSound object, so the output opens here
+HLE_STDCALL(XGetAudioFlags, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Start();
+    return SpeakerSetting();
 }
 // hardware voices the library's pools start with (XDK 5659 0x1EF5D1, 0x1EF5DA)
 constexpr int32_t kFree2DVoices = 192;
@@ -1788,11 +1810,7 @@ BUFFER(SetBufferData, 3) {
     return 0;
 }
 BUFFER(Play, 4) {
-    if (!v.playing) {
-        ClearFilters(v);
-        v.envelope.Start();
-    }
-    v.has_gain = false;  // a new sound does not ramp from the last one's levels
+    if (!v.playing) StartSound(v);
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
@@ -2073,11 +2091,7 @@ STREAM(Process, 3) {
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
     v.packets.push_back(pk);
-    if (!v.active) {  // after going quiet a stream starts fresh
-        v.has_gain = false;
-        ClearFilters(v);
-        v.envelope.Start();
-    }
+    if (!v.active) StartSound(v);  // after going quiet a stream starts fresh
     v.active = true;
     v.ending = false;
     return 0;

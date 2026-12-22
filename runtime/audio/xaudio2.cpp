@@ -48,8 +48,9 @@ struct DeviceWatch : IXAudio2EngineCallback {
 };
 DeviceWatch g_device;
 
-constexpr uint32_t kFrames = kRate / 100;  // 10 ms
-constexpr uint32_t kRetryBlocks = 100;     // a second between tries to open a device
+constexpr uint32_t kFrames = 96;  // a block, three of the console's own frames
+constexpr std::chrono::milliseconds kBlockTime{kFrames * 1000 / kRate};
+constexpr uint32_t kRetryBlocks = kRate / kFrames;  // a second between tries to open a device
 
 struct Output {
     IXAudio2* xa = nullptr;
@@ -138,8 +139,11 @@ uint32_t MasterOutputs(IXAudio2MasteringVoice* master) {
 DWORD MasterMask(IXAudio2MasteringVoice* master, uint32_t outputs) {
     DWORD mask = 0;
     master->GetChannelMask(&mask);
-    // a stereo device that names no speakers is the front pair
-    if (!mask && outputs == 2) mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    if (mask) return mask;
+    // a device that names no speakers has the usual layout for its channel count
+    if (outputs == 2) return SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    if (outputs == 6) return kFront | kBack;
+    if (outputs == 8) return kFront | kBack | kSide;
     return mask;
 }
 
@@ -158,7 +162,7 @@ void ApplyMatrix(Output& out) {
     bool own_speakers = g_surround && HasSurround(mask);
     std::vector<float> m = own_speakers ? SurroundMatrix(mask, outputs) : FoldToStereo(outputs, g_mono);
     out.voice->SetOutputMatrix(out.master, kChannels, outputs, m.data());
-    LOGR("audio: %s output, %u device channels", OutputName(), outputs);
+    LOGR("audio: %s output, %u device channels, speakers %lX", OutputName(), outputs, mask);
 }
 
 void Close(Output& out) {
@@ -190,21 +194,37 @@ void RenderUnheard(const std::function<void(float*, uint32_t)>& render) {
     auto start = std::chrono::steady_clock::now();
     for (uint32_t done = 0; done < kRetryBlocks;) {
         auto due = std::chrono::steady_clock::now() - start;
-        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) render(buf.data(), kFrames);
+        for (; done < kRetryBlocks && done * kBlockTime < due; done++) render(buf.data(), kFrames);
         Sleep(2);
     }
 }
 
 void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
-    out.voice->Start();
-    constexpr uint32_t kMinQueued = 3;
-    constexpr uint32_t kMaxQueued = 10;
+    using Clock = std::chrono::steady_clock;
+    constexpr uint32_t kPass = kRate / 100 / kFrames;  // blocks XAudio2 takes at once, every 10 ms
+    constexpr uint32_t kMostAhead = 10 * kPass;
     // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
-    constexpr uint32_t kSlots = kMaxQueued + 1;
+    constexpr uint32_t kSlots = kMostAhead + kPass + 1;
+    static_assert(kSlots <= XAUDIO2_MAX_QUEUED_BUFFERS);
     std::vector<float> bufs(kSlots * kFrames * kChannels);
-    uint32_t depth = kMinQueued;
+    uint32_t n = 0;
+    uint32_t queued = 0;
+    auto mix = [&] {
+        float* b = &bufs[(n % kSlots) * kFrames * kChannels];
+        render(b, kFrames);
+        XAUDIO2_BUFFER xb{};
+        xb.AudioBytes = kFrames * kChannels * sizeof(float);
+        xb.pAudioData = reinterpret_cast<const BYTE*>(b);
+        out.voice->SubmitSourceBuffer(&xb);
+        n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
+        queued++;
+    };
+    uint32_t ahead = kPass;  // blocks left in the queue after a pass
+    while (queued < ahead + kPass) mix();
+    out.voice->Start();
+    Clock::time_point last_pass = Clock::now();
     bool stopped = false;
-    for (uint32_t n = 0;;) {
+    for (;;) {
         if (g_device.lost) return;
         if (g_mode_changed.exchange(false)) ApplyMatrix(out);
         if (g_paused != stopped) {
@@ -218,22 +238,17 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         }
         XAUDIO2_VOICE_STATE st;
         out.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-        // a starved voice crackles: queue one buffer more each time, up to kMaxQueued
-        if (n && !st.BuffersQueued && depth < kMaxQueued) {
-            depth++;
-            LOGI("audio: output starved, queueing %u ms", depth * 10);
+        if (st.BuffersQueued < queued) last_pass = Clock::now();
+        queued = st.BuffersQueued;
+        // a starved voice crackles: queue 10 ms more each time
+        if (!queued && ahead < kMostAhead) {
+            ahead += kPass;
+            LOGI("audio: output starved, queueing %u ms", ahead * uint32_t(kBlockTime.count()));
         }
-        if (st.BuffersQueued >= depth) {
-            Sleep(2);
-            continue;
-        }
-        float* b = &bufs[(n % kSlots) * kFrames * kChannels];
-        render(b, kFrames);
-        XAUDIO2_BUFFER xb{};
-        xb.AudioBytes = kFrames * kChannels * sizeof(float);
-        xb.pAudioData = reinterpret_cast<const BYTE*>(b);
-        out.voice->SubmitSourceBuffer(&xb);
-        n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
+        // the queue refills at the rate it plays, so the title's changes are heard in even steps
+        uint32_t since = uint32_t(std::min<int64_t>((Clock::now() - last_pass) / kBlockTime, kMostAhead));
+        if (queued < std::min(ahead + since, kSlots - 1)) mix();
+        else Sleep(1);
     }
 }
 
@@ -254,6 +269,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
     std::future<void> known = opened.get_future();
     std::thread([render, opened = std::move(opened)]() mutable {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         std::optional<Output> out = Open();
         opened.set_value();
         if (!out) LOGE("audio: XAudio2 unavailable, no sound");
