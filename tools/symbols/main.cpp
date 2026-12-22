@@ -1149,6 +1149,57 @@ std::map<std::string, uint32_t> FindByBytes(const Image& img, SigFile& sf, std::
     return found;
 }
 
+bool LinkTimeCode(const xbe::Image& x) {
+    return std::any_of(x.libraries.begin(), x.libraries.end(), [](auto& l) { return l.name.ends_with("LTCG"); });
+}
+
+// every signature file but own; the ones with argument locations were signed from link time code titles
+std::vector<SigFile> LinkTimeSets(const fs::path& xdk, const fs::path& own) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (auto& e : fs::recursive_directory_iterator(xdk, ec))
+        if (e.path().extension() == ".toml" && e.path().filename() != "layout.toml" && e.path() != own)
+            files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    std::vector<SigFile> sets;
+    for (auto& p : files) {
+        SigFile s;
+        auto moved = [](auto& e) { return !e.second.abi.empty(); };
+        if (LoadSigs(p, s) && std::any_of(s.symbols.begin(), s.symbols.end(), moved)) sets.push_back(s);
+    }
+    return sets;
+}
+
+// Direct3D functions sf misses that another link time code set finds, their signatures and data recipes taken over
+void FindByLinkTimeSet(const Image& img, SigFile other, SigFile& sf, std::map<std::string, uint32_t>& found,
+                       std::vector<std::string>& report) {
+    auto foreign = [](auto& e) { return e.second.sec != "D3D"; };
+    std::erase_if(other.symbols, foreign);
+    std::erase_if(other.anchors, foreign);
+    std::set<uint32_t> taken;
+    for (auto& [k, va] : found) taken.insert(va);
+    std::vector<std::string> unused;
+    std::set<std::string> fresh;
+    for (auto& [k, va] : FindByBytes(img, other, unused)) {
+        bool anchor = other.anchors.count(k);
+        if (found.count(k) || taken.count(va) || (!anchor && !sf.names.count(k))) continue;
+        if (anchor) sf.anchors[k] = other.anchors[k];
+        else sf.symbols[k] = other.symbols[k];
+        found[k] = va;
+        fresh.insert(k);
+        if (!anchor) report.push_back("  " + k + " found by another link time code set at " + Hex(va));
+    }
+    for (auto& [k, d] : sf.data) {
+        // the old recipe counts instructions of the signature just replaced
+        if (fresh.count(d.in)) d.in.clear();
+        auto it = other.data.find(k);
+        if (found.count(d.in) || it == other.data.end() || !fresh.count(it->second.in)) continue;
+        uint32_t id = d.xtlid;
+        d = it->second;
+        d.xtlid = id;
+    }
+}
+
 // every [symbols] name: its address found by bytes, else by .XTLID, else 0
 std::map<std::string, uint32_t> NameSymbols(const Image& img, SigFile& sf,
                                             const std::map<std::string, uint32_t>& found,
@@ -1388,7 +1439,7 @@ void PrintScan(const xbe::Image& x, const std::map<std::string, uint32_t>& symbo
     if (!miss.empty())
         std::fprintf(stderr, "  missing (0, the host traps if the game calls one):%s\n", miss.c_str());
     for (auto& l : x.libraries)
-        if (l.name.size() > 4 && l.name.compare(l.name.size() - 4, 4, "LTCG") == 0)
+        if (l.name.ends_with("LTCG"))
             std::fprintf(stderr, "  %s is link time code generated: check the functions found by constants and the missing ones by hand\n", l.name.c_str());
 }
 
@@ -1449,6 +1500,8 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     img.Sweep(sections);
     std::vector<std::string> report;
     std::map<std::string, uint32_t> found = FindByBytes(img, sf, report);
+    if (LinkTimeCode(x))
+        for (auto& s : LinkTimeSets(xdk, dir / "signatures.toml")) FindByLinkTimeSet(img, s, sf, found, report);
     std::map<std::string, uint32_t> symbols = NameSymbols(img, sf, found, report);
 
     // functions the bytes did not find: the unclaimed start whose constants are closest
