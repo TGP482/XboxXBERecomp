@@ -1215,6 +1215,65 @@ std::map<std::string, uint32_t> NameSymbols(const Image& img, SigFile& sf,
     return symbols;
 }
 
+// Direct3D's table of render state setters, in state order; the empty one has no host version
+const char* const kSetters[] = {
+    "PSTextureModes", "VertexBlend", "FogColor", "FillMode", "BackFillMode", "TwoSidedLighting", "NormalizeNormals",
+    "ZEnable", "StencilEnable", "StencilFail", "FrontFace", "CullMode", "TextureFactor", "", "LogicOp", "EdgeAntiAlias",
+    "MultiSampleAntiAlias", "MultiSampleMask", "MultiSampleMode", "MultiSampleRenderTargetMode", "ShadowFunc",
+    "LineWidth", "SampleAlpha", "Dxt1NoiseEnable", "YuvEnable", "OcclusionCullEnable", "StencilCullEnable",
+    "RopZCmpAlwaysRead", "RopZRead", "DoNotCullUncompressed"};
+
+// the setters a table of n entries holds, in order; early builds lack one state or two
+std::vector<std::string> SettersOf(size_t n) {
+    std::vector<std::string> r(std::begin(kSetters), std::end(kSetters));
+    if (n < r.size()) std::erase(r, "SampleAlpha");
+    if (n < r.size()) std::erase(r, "MultiSampleRenderTargetMode");
+    return r;
+}
+
+// runs of dwords in a Direct3D section that all point at aligned code in it, long enough for the setters
+std::vector<std::vector<uint32_t>> SetterTables(const Image& img) {
+    constexpr size_t kMinEntries = 20;  // no switch table has this many aligned targets
+    std::vector<std::vector<uint32_t>> tables;
+    for (auto& c : img.code) {
+        if (c.name != "D3D") continue;
+        std::vector<uint32_t> run;
+        for (uint32_t va = (c.va + 3) & ~3u; va - c.va < c.b.size(); va += 4) {
+            uint32_t v = 0;
+            if (img.x.Read32(va, v) && v - c.va < c.b.size() && v % kAlign == 0) {
+                run.push_back(v);
+                continue;
+            }
+            if (run.size() >= kMinEntries) tables.push_back(run);
+            run.clear();
+        }
+        if (run.size() >= kMinEntries) tables.push_back(run);
+    }
+    return tables;
+}
+
+// render state setters by their place in the table, unless a function found before says otherwise
+void FindSetters(const Image& img, std::map<std::string, uint32_t>& symbols, std::vector<std::string>& report) {
+    auto tables = SetterTables(img);
+    if (tables.size() != 1) return;
+    auto& table = tables[0];
+    auto names = SettersOf(table.size());
+    if (names.size() != table.size()) return;
+    std::map<std::string, uint32_t> found;
+    for (size_t i = 0; i < names.size(); i++) {
+        std::string k = "D3DDevice_SetRenderState_" + names[i];
+        auto it = symbols.find(k);
+        if (it == symbols.end()) continue;
+        if (it->second && it->second != table[i]) return;
+        if (!it->second) found[k] = table[i];
+    }
+    for (auto& [k, va] : symbols)
+        for (auto& [n, a] : found)
+            if (va == a) return;
+    for (auto& [k, va] : found) symbols[k] = va;
+    if (!found.empty()) report.push_back("  " + std::to_string(found.size()) + " render state setters found by their table");
+}
+
 // every known start, sorted, as a bound for function extents
 std::vector<uint32_t> Bounds(const Image& img, const std::map<std::string, uint32_t>& symbols) {
     std::vector<uint32_t> bounds(img.calls);
@@ -1503,6 +1562,7 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     if (LinkTimeCode(x))
         for (auto& s : LinkTimeSets(xdk, dir / "signatures.toml")) FindByLinkTimeSet(img, s, sf, found, report);
     std::map<std::string, uint32_t> symbols = NameSymbols(img, sf, found, report);
+    FindSetters(img, symbols, report);
 
     // functions the bytes did not find: the unclaimed start whose constants are closest
     std::map<uint32_t, uint32_t> claimed = Claimed(sf, found, symbols);
