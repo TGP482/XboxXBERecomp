@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <random>
 
 #include "app/app.h"
@@ -71,6 +72,10 @@ std::mutex g_lock;
 std::unordered_map<uint32_t, Socket> g_sockets;
 uint32_t g_next_socket = 0x100;
 std::vector<PendingRecv> g_pending;
+
+// the title is in a session while it keeps sending to another machine
+constexpr uint64_t kSessionHoldMs = 10000;
+std::atomic<uint64_t> g_peer_sent{0};  // GetTickCount64 of the last packet
 
 std::once_flag g_init;
 int g_instance = 0;
@@ -268,6 +273,9 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
 
 int Send(uint32_t sock, SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
     int n = SendOnce(s, data, len, to);
+    bool broadcast = to && to->sin_addr.s_addr == INADDR_BROADCAST;
+    bool own = to && to->sin_addr.s_addr == g_local;
+    if (n >= 0 && !broadcast && !own) g_peer_sent = GetTickCount64();
     if (n < 0) LOG_FIRST(20, "xnet: send %X failed (%d)", sock, WSAGetLastError());
     return n;
 }
@@ -352,6 +360,11 @@ void Random(uint32_t va, uint32_t n) {
 }  // namespace
 
 namespace xnet {
+
+bool InSession() {
+    uint64_t sent = g_peer_sent;
+    return sent && GetTickCount64() - sent < kSessionHoldMs;
+}
 
 void CloseSockets() {
     std::lock_guard<std::mutex> lock(g_lock);
@@ -672,7 +685,10 @@ HLE_STDCALL(send, 4) {
         Socket k = Find(a[0]);
         if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
         int n = ::send(k.s, static_cast<const char*>(HostPtr(a[1])), int(a[2]), int(a[3]));
-        if (n >= 0) return uint32_t(n);
+        if (n >= 0) {
+            g_peer_sent = GetTickCount64();
+            return uint32_t(n);
+        }
         int e = WSAGetLastError();
         if (e != WSAEWOULDBLOCK || k.nonblocking) return Fail(e);
         Wait(k.s, true, 50);

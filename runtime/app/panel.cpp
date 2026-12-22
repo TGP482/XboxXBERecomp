@@ -60,6 +60,7 @@ enum class RowId {
     MaxFps,
     Renderer,
     Aniso,
+    PauseOnFocusLoss,
     AudioOutput,
     TextureReplacement,
     TextureDumping,
@@ -84,6 +85,7 @@ constexpr Row kRows[] = {
     {RowId::Renderer, "RENDERER"},
     {RowId::Aniso, "ANISOTROPIC FILTERING"},
     {RowId::Heading, "GENERAL"},
+    {RowId::PauseOnFocusLoss, "PAUSE ON FOCUS LOSS"},
     {RowId::AudioOutput, "AUDIO MODE"},
     {RowId::Heading, "TEXTURES"},
     {RowId::TextureReplacement, "TEXTURE REPLACEMENT"},
@@ -216,6 +218,7 @@ bool* ToggleFlag(Settings& s, RowId id) {
     switch (id) {
         case RowId::Vsync: return &s.vsync;
         case RowId::HdrOutput: return &s.hdr_output;
+        case RowId::PauseOnFocusLoss: return &s.pause_on_focus_loss;
         case RowId::TextureReplacement: return &s.custom_textures;
         case RowId::TextureDumping: return &s.dump_textures;
         default: return nullptr;

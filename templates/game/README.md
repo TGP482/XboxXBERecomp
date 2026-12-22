@@ -37,6 +37,7 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 
 ### General
+- **Pause On Focus Loss** - Pauses the game and its sound while the window is in the background or minimized.
 - **Audio Mode** - Plays in 5.1 surround, stereo or mono, picked automatically by default.
 
 ### Miscellaneous

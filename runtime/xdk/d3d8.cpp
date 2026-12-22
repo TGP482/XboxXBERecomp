@@ -780,6 +780,7 @@ static uint32_t SwapFrame() {
         }
         app::FinishHandover();
     }
+    app::WaitForFocus();
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_presents++;
     // the kept display is shown until the title presents its own
