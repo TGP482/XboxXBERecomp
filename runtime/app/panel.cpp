@@ -357,7 +357,6 @@ void RestoreDefaults() {
 bool Greyed(RowId id) {
     if (id == RowId::Renderer) return !RendererChoice();
     if (id == RowId::HdrOutput) return !gpu::HdrOn();
-    if (id == RowId::Msaa) return gpu::Renderer(Get().renderer) == Renderer::Vulkan;
     return id == RowId::DumpFormat && !Get().dump_textures;
 }
 
