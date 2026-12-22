@@ -16,8 +16,8 @@ namespace dsound {
 
 // set by the SDK's dsound.cpp, null in a game with its own DirectSound
 inline void (*g_toggle_capture)() = nullptr;  // any thread: starts a capture or ends the running one
-// the new WAV beside the capture, empty when it cannot be mixed
-inline std::filesystem::path (*g_remix)(const std::filesystem::path& capture) = nullptr;
+// the new WAV beside the capture, empty when it cannot be mixed. xbe: the title's image, for the tables in it
+inline std::filesystem::path (*g_remix)(const std::filesystem::path& capture, std::span<const uint8_t> xbe) = nullptr;
 inline constexpr wchar_t kCaptureExtension[] = L".capture";
 
 struct GuestBytes {

@@ -15,6 +15,7 @@
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
 #include "xdk/hle.h"
+#include "xdk/hrtf.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
 #include "xdk/sound_capture.h"
@@ -221,7 +222,7 @@ constexpr uint32_t kMaxChannels = 8;
 constexpr uint32_t kLeftEar = kMaxChannels;
 constexpr uint32_t kRightEar = kMaxChannels + 1;
 constexpr uint32_t kRows = kMaxChannels + 2;
-constexpr uint32_t kEarLength = 64;  // past the longest interaural delay, 31 samples
+constexpr uint32_t kEarLength = dsound::EarFilter::kReach;
 
 // gain of each row on each mix bin
 struct Gains {
@@ -282,9 +283,9 @@ struct Voice {
     dsound::LowPass filter[kMaxChannels];
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
-    // a mono 3D voice's interaural delay in samples and its recent samples
-    float itd = 0;
-    float ear[kEarLength] = {};
+    // a mono 3D voice's HRTF rows, left and right ear, and its recent samples, kept twice to be read in one piece
+    const uint8_t* ear_row[2] = {};
+    float ear[kEarLength * 2] = {};
     uint32_t ear_pos = 0;
     // ADPCM block cache: the block read last and the one read before it, a frame between two blocks reads both
     int64_t block[2] = {-1, -1};
@@ -303,6 +304,8 @@ float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
 float g_velocity[3] = {};
 float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
+dsound::HrtfTables g_hrtf;
+bool g_light_hrtf = HAS_DirectSoundUseLightHRTF;  // until the title asks for the full one
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 std::deque<Done> g_done;
@@ -342,6 +345,7 @@ void ForgetBlocks(Voice& v) {
 void ClearFilters(Voice& v) {
     for (dsound::LowPass& f : v.filter) f.Clear();
     v.direct_filter = v.room_filter = {};
+    std::fill(std::begin(v.ear), std::end(v.ear), 0.0f);
 }
 
 float Db(int32_t hundredths) { return hundredths <= -10000 ? 0.0f : std::pow(10.0f, hundredths / 2000.0f); }
@@ -476,7 +480,7 @@ Gains SlotGains(const Voice& v) {
 }
 
 // A 3D voice as the library's 3D pass sees it. Its levels have no left/right term: a mono voice's two ears differ
-// by the interaural delay, and on a stereo console the back crosstalk pair is silent.
+// by their HRTF filters, and on a stereo console the back crosstalk pair is silent.
 struct Place {
     bool on = false;
     float att = 1;      // distance and cone, every bin
@@ -489,7 +493,8 @@ struct Place {
     uint32_t room_filter = 0;    // the other bins'
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
-    float doppler = 1;  // pitch
+    const uint8_t* ear_row[2] = {};  // HRTF rows, left and right ear
+    float doppler = 1;               // pitch
 };
 
 float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -516,19 +521,6 @@ float Elevation(const float d[3], const float front[3], const float right[3], co
     float up = Dot(d, top);
     float deg = OctantAngle(flat, up);
     return up < 0 ? -deg : deg;
-}
-
-// interaural delay in samples by azimuth in steps of 3 degrees at elevation 0, the far ear's HRTF delay
-float Itd(float azimuth) {
-    static const uint8_t kDelay[61] = {0,  2,  3,  4,  4,  5,  6,  9,  10, 11, 12, 12, 13, 14, 17, 18,
-                                       19, 20, 21, 21, 22, 23, 24, 25, 26, 28, 29, 29, 31, 30, 30, 31,
-                                       30, 28, 27, 28, 27, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15,
-                                       14, 13, 13, 12, 11, 8,  7,  6,  6,  3,  2,  2,  0};
-    constexpr int kStep = 3;
-    if (!(std::fabs(azimuth) <= 180)) return 0;
-    int deg = int(std::fabs(azimuth) + kStep / 2.0f) / kStep * kStep;
-    float delay = kDelay[deg / kStep];
-    return azimuth < 0 ? -delay : delay;
 }
 
 // A voice whose fifth bin is the centre shares the front with it below 45 degrees: 0.7071 cos^2(2a) and
@@ -615,6 +607,13 @@ constexpr uint32_t kDataElevation = 11;
 constexpr uint32_t kDataDirectFilter = 12;
 constexpr uint32_t kDataRoomFilter = 13;
 
+void FindEars(Place& at) {
+    const uint8_t* pair = g_hrtf.Pair(std::fabs(at.azimuth), at.elevation, g_light_hrtf, IsSurround());
+    bool on_the_left = at.azimuth < 0;
+    at.ear_row[on_the_left] = pair;
+    at.ear_row[!on_the_left] = pair ? pair + dsound::HrtfTables::kRowBytes : nullptr;
+}
+
 // the title's 3D pass already did distance, cone and the centre share
 Place DataPlace(const Voice& v) {
     Place at;
@@ -624,6 +623,7 @@ Place DataPlace(const Voice& v) {
     at.centre = Db(int32_t(v.voice_data[kDataCentre]));
     at.azimuth = std::bit_cast<float>(v.voice_data[kDataAzimuth]);
     at.elevation = std::bit_cast<float>(v.voice_data[kDataElevation]);
+    FindEars(at);
     at.doppler = std::exp2(int32_t(v.voice_data[kDataPitch]) / 4096.0f);
     at.direct = Db(int32_t(v.voice_data[kDataDirect]));
     at.room = Db(int32_t(v.voice_data[kDataRoom]));
@@ -643,6 +643,7 @@ Place Locate(const Voice& v) {
     bool relative = v.mode == 1;  // the position is already in listener space
     float d[3] = {v.p[0], v.p[1], v.p[2]};
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
+    if (g_light_hrtf) d[1] = 0;
     float dist = std::sqrt(Dot(d, d));
     at.att = Attenuation(v, dist) * Db(ConeLevel(v, d, dist));
     at.doppler = Doppler(v, d, dist);
@@ -659,6 +660,7 @@ Place Locate(const Voice& v) {
     const float* top = relative ? kUp : g_top;
     at.azimuth = Azimuth(d, front, side);
     at.elevation = Elevation(d, front, side, top);
+    FindEars(at);
     // a surround console splits the crosstalk pairs, a stereo one plays the front alone
     if (IsSurround()) {
         float back = BackShare(at.azimuth, at.elevation, dist * v.distance_factor * g_distance_factor);
@@ -730,18 +732,12 @@ std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t fram
     return lanes;
 }
 
-// the voice's recent samples, the ear further from the sound reads them later
-void PushEar(Voice& v, float x) {
-    v.ear[v.ear_pos % kEarLength] = x;
-    v.ear_pos++;
-}
-float EarAt(const Voice& v, float delay) {
-    float back = std::max(delay, 0.0f);
-    uint32_t whole = uint32_t(back);
-    float part = back - float(whole);
-    float now = v.ear[(v.ear_pos - 1 - whole) % kEarLength];
-    float before = v.ear[(v.ear_pos - 2 - whole) % kEarLength];
-    return now + (before - now) * part;
+// keeps the sample and returns it as the newest of the last kEarLength
+const float* PushEar(Voice& v, float x) {
+    float* newest = &v.ear[kEarLength + v.ear_pos];
+    *newest = v.ear[v.ear_pos] = x;
+    v.ear_pos = (v.ear_pos + 1) % kEarLength;
+    return newest;
 }
 
 // a stream goes quiet: the synch hold ends, a started one loses its pause as well
@@ -814,15 +810,15 @@ std::optional<Cursor> BufferFrame(Voice& v) {
 void MixVoice(Voice& v, float* bins, uint32_t frames) {
     Place at = Locate(v);
     Gains target = Levels(v, at);
-    float itd = Itd(at.azimuth);
     if (!v.has_gain) {
         v.gain = target;
-        v.itd = itd;
+        std::copy_n(at.ear_row, 2, v.ear_row);
     }
     v.has_gain = true;
     std::vector<Lane> lanes = AudibleLanes(v.gain, target, frames);
     bool ears = at.on && v.channels == 1;
-    float itd_step = (itd - v.itd) / float(frames);
+    const dsound::EarFilter from[2] = {dsound::EarFilter(v.ear_row[0]), dsound::EarFilter(v.ear_row[1])};
+    const dsound::EarFilter to[2] = {dsound::EarFilter(at.ear_row[0]), dsound::EarFilter(at.ear_row[1])};
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     uint32_t read = ears ? 1u : 0u;  // the channels a lane plays, a bit each
     for (const Lane& lane : lanes) {
@@ -843,10 +839,13 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             if (v.filtered) row[c] = v.filter[c].Run(row[c]);
         }
         if (ears) {
-            v.itd += itd_step;
-            PushEar(v, v.direct_filter.Run(row[0], at.direct_filter));
-            row[kLeftEar] = EarAt(v, v.itd);
-            row[kRightEar] = EarAt(v, -v.itd);
+            const float* newest = PushEar(v, v.direct_filter.Run(row[0], at.direct_filter));
+            for (uint32_t e = 0; e < 2; e++) {
+                float& out = row[kLeftEar + e];
+                out = to[e].Run(newest);
+                // fades to the new position across the block
+                if (v.ear_row[e] != at.ear_row[e]) out += (from[e].Run(newest) - out) * (1 - float(i) / float(frames));
+            }
             row[0] = v.room_filter.Run(row[0], at.room_filter);
         }
         float* frame = bins + size_t(i) * kBins;
@@ -857,7 +856,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         v.pos += rate;
     }
     v.gain = target;
-    v.itd = itd;
+    std::copy_n(at.ear_row, 2, v.ear_row);
 }
 
 bool IsHeard(const Voice& v) {
@@ -905,6 +904,7 @@ void Run(X86Context& ctx, const std::vector<Done>& done) {
 void Start() {
     if (g_started) return;
     g_started = true;
+    g_hrtf.Find(g_image->file);
     audio::StartOutput(Render);
     // for a title that never calls DirectSoundDoWork: its callbacks come from here instead
     StartHostThread("dsound", [](X86Context& ctx) {
@@ -1273,7 +1273,7 @@ void PlaceMemory(uint32_t at, const std::vector<uint8_t>& bytes) {
 }
 
 // mixes a capture with this build, call by call and block by block as it was first mixed
-std::filesystem::path Remix(const std::filesystem::path& capture) {
+std::filesystem::path Remix(const std::filesystem::path& capture, std::span<const uint8_t> xbe) {
     dsound::CaptureReader in;
     if (!in.Open(capture) || !mem::Init()) {
         LOGE("sound capture: %s cannot be mixed", capture.string().c_str());
@@ -1282,6 +1282,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture) {
     kernel::g_base = mem::Base();
     g_remixing = true;
     g_remix_surround = in.Surround();
+    g_hrtf.Find(xbe);
     std::filesystem::path file;
     for (int n = 2; file.empty() || std::filesystem::exists(file); n++) {
         file = capture.parent_path() / ("mix " + std::to_string(n) + ".wav");
@@ -1454,7 +1455,14 @@ HLE_STDCALL(DirectSoundCreate, 3) {
     return 0;
 }
 HLE_STDCALL(IDirectSound_Release, 1) { return 0; }
-HLE_STDCALL(DirectSoundUseFullHRTF, 0) { return 0; }
+static void UseFullHrtf(const uint32_t*) { g_light_hrtf = false; }
+static const Listed kListUseFullHrtf("UseFullHRTF", UseFullHrtf);
+HLE_STDCALL(DirectSoundUseFullHRTF, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    RecordCall(g_settings, "UseFullHRTF", 0, nullptr, 0);
+    UseFullHrtf(nullptr);
+    return 0;
+}
 // DirectSoundUseLightHRTF runs its own code: it fills the 3D function table XACT's own 3D pass calls
 
 // the APU's 48 kHz sample counter, a 32 bit register that wraps; it stands still with the guest's other clocks
@@ -1688,8 +1696,8 @@ static uint32_t SetFilter(Voice& v, uint32_t desc) {
     for (uint32_t c = 0; c < kMaxChannels; c++) {
         uint32_t channel = desc + 8 + (c & 1) * 8;
         v.filter[c].Set(R32(channel), R32(channel + 4));
+        if (!v.filtered) v.filter[c].Clear();
     }
-    if (!v.filtered) ClearFilters(v);
     return 0;
 }
 

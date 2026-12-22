@@ -286,9 +286,9 @@ std::filesystem::path DroppedCapture() {
     return file.extension() == dsound::kCaptureExtension ? file : std::filesystem::path();
 }
 
-int MixDropped(const std::filesystem::path& capture) {
+int MixDropped(const std::filesystem::path& capture, const app::GameFiles& game) {
     std::filesystem::path mix;
-    if (dsound::g_remix) mix = dsound::g_remix(capture);
+    if (dsound::g_remix) mix = dsound::g_remix(capture, game.xbe);
     std::wstring text = L"The sound capture could not be mixed.";
     if (!mix.empty()) text = L"Saved " + mix.wstring();
     MessageBoxW(nullptr, text.c_str(), app::kGame.short_title, MB_OK);
@@ -310,12 +310,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     logx::Init((app::ExeDir() / "logs").string(), log, relaunched || !capture.empty());
     app::Load();
     if (app::kGame.init) app::kGame.init();
-    if (!capture.empty()) return MixDropped(capture);
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
-    else app::LogSystem();
+    else if (capture.empty()) app::LogSystem();
 
     app::GameFiles game;
     if (!app::FindGame(game)) return 1;
+    if (!capture.empty()) return MixDropped(capture, game);
     if (!app::PrepareGameCode(game)) return 1;
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
