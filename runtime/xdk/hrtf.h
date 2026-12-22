@@ -66,7 +66,7 @@ private:
     const uint8_t* light_ = nullptr;
 };
 
-// one ear's filter: 31 taps, sign and magnitude, then the delay in samples
+// one ear's filter: 31 taps, then the delay in samples
 class EarFilter {
 public:
     static constexpr uint32_t kReach = 64;  // samples it reads back, the longest delay is 32
@@ -77,13 +77,7 @@ public:
             taps_[kTaps - 1] = 1;
             return;
         }
-        // the chip's own scale is not known. This one puts a 3D sound close to a 2D one at the library's default
-        // headrooms, 0 and 6 dB
-        constexpr float kScale = 1 / 512.0f;
-        for (uint32_t k = 0; k < kTaps - 1; k++) {
-            float tap = float(row[k] & 0x7F) * kScale;
-            taps_[kTaps - 1 - k] = row[k] & 0x80 ? -tap : tap;
-        }
+        for (uint32_t k = 0; k < kTaps - 1; k++) taps_[kTaps - 1 - k] = Tap(row[k]);
         delay_ = std::min<uint32_t>(row[kTaps - 1], kReach - kTaps);
     }
 
@@ -100,6 +94,14 @@ public:
     }
 
 private:
+    // a small float: sign, 3 bit exponent, 4 bit mantissa
+    static float Tap(uint8_t bits) {
+        int exponent = bits >> 4 & 7;
+        int mantissa = bits & 15;
+        int size = exponent ? (16 + mantissa) << (exponent - 1) : mantissa;
+        return float(bits & 0x80 ? -size : size) / 2048;
+    }
+
     static constexpr uint32_t kTaps = 32;
     float taps_[kTaps] = {};  // oldest sample's first
     uint32_t delay_ = 0;

@@ -19,6 +19,7 @@
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
 #include "xdk/sound_capture.h"
+#include "xdk/voice_envelope.h"
 #include "xdk/voice_filter.h"
 
 using namespace kernel;
@@ -281,6 +282,7 @@ struct Voice {
     int32_t cone_mb = 0;                          // past the outer angle
     bool filtered = false;
     dsound::LowPass filter[kMaxChannels];
+    dsound::Envelope envelope;
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
     // a mono 3D voice's HRTF rows, left and right ear, and its recent samples, kept twice to be read in one piece
@@ -781,6 +783,12 @@ std::optional<Cursor> StreamFrame(Voice& v) {
     return at;
 }
 
+// a buffer that ran out or faded out, the next Play starts over
+void EndBuffer(Voice& v) {
+    v.playing = false;
+    v.pos = 0;
+}
+
 // the buffer's frame at its position, looping or stopping at the end of its region; none once stopped
 std::optional<Cursor> BufferFrame(Voice& v) {
     uint32_t f = uint32_t(v.pos);
@@ -788,8 +796,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
     if (f >= end) {
         if (!v.looping || end <= start) {
-            v.playing = false;
-            v.pos = 0;
+            EndBuffer(v);
             return std::nullopt;
         }
         v.pos = start + std::fmod(v.pos - start, double(end - start));
@@ -828,6 +835,11 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     double rate = std::min(double(v.freq ? v.freq : v.rate) / audio::kRate * at.doppler, kMostRate);
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
+        float level = v.envelope.Next();
+        if (v.envelope.Ended()) {
+            EndBuffer(v);
+            break;
+        }
         std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
         if (!cursor) break;
         float t = float(v.pos - cursor->f);
@@ -851,7 +863,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
             lane.gain += lane.step;
-            frame[lane.bin] += row[lane.row] * lane.gain;
+            frame[lane.bin] += row[lane.row] * lane.gain * level;
         }
         v.pos += rate;
     }
@@ -1084,7 +1096,7 @@ void CopyPointed(dsound::Call& call) {
 // the part of a setting a call changes, one on another part leaves it
 uint32_t PartOf(const dsound::Call& call) {
     if (call.name == "SetMixBinHeadroom") return call.args[1];
-    if (call.name == "Set3DVoiceData") return R32(call.args[1]);
+    if (call.name == "Set3DVoiceData" || call.name == "SetEG") return R32(call.args[1]);
     if (call.name != "SetMixBinVolumes" || !call.args[1]) return 0;
     if (XDK_MixBins_Mask) return call.args[1];
     uint32_t bins = 0;
@@ -1193,6 +1205,7 @@ void RestoreRunning(Voice& v, const std::vector<uint8_t>& bytes) {
     v.active = at.active;
     v.ending = at.ending;
     v.stopped = at.stopped;
+    v.envelope.Settle();
     v.packets.clear();
     for (size_t k = sizeof(at); k + 8 <= bytes.size(); k += 8) {
         Packet pk = {};
@@ -1701,6 +1714,19 @@ static uint32_t SetFilter(Voice& v, uint32_t desc) {
     return 0;
 }
 
+// DSENVELOPEDESC: 1 the volume envelope, 0 the one for pitch and filter cutoff
+uint32_t SetEnvelope(Voice& v, uint32_t desc) {
+    if (R32(desc) == 1) v.envelope.Set(static_cast<const uint32_t*>(HostPtr(desc)));
+    else if (R32(desc + 32) || R32(desc + 36)) LOG_FIRST(1, "dsound: SetEG's pitch and filter envelope is not played");
+    return 0;
+}
+
+// DSLFODESC: its pitch, cutoff and volume depths
+uint32_t SetLfo(uint32_t desc) {
+    if (R32(desc + 12) || R32(desc + 16) || R32(desc + 20)) LOG_FIRST(1, "dsound: SetLFO is not played");
+    return 0;
+}
+
 #define BUFFER(name, nargs)                                          \
     static uint32_t buf_##name(Voice& v, const uint32_t* a);         \
     static const Listed kList_buf_##name(#name, false, buf_##name);  \
@@ -1733,7 +1759,10 @@ BUFFER(SetBufferData, 3) {
     return 0;
 }
 BUFFER(Play, 4) {
-    if (!v.playing) ClearFilters(v);
+    if (!v.playing) {
+        ClearFilters(v);
+        v.envelope.Start();
+    }
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
     v.playing = true;
     v.looping = a[3] & 1;
@@ -1745,9 +1774,17 @@ BUFFER(Stop, 1) {
     v.playing = false;
     return 0;
 }
-// (this, time low, time high, flags): stops now, the release envelope is not reproduced
+// (this, time low, time high, flags): takes effect now, the timestamp is not honored
 BUFFER(StopEx, 4) {
-    v.playing = false;
+    enum Flag { kFadeOut = 1, kLeaveLoop = 2 };
+    if (!v.playing) return 0;
+    if (!(a[3] & kFadeOut)) {
+        v.playing = false;
+        return 0;
+    }
+    if (a[3] & kLeaveLoop) v.looping = false;
+    v.envelope.Release();
+    if (v.envelope.Ended()) EndBuffer(v);
     return 0;
 }
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
@@ -1756,8 +1793,7 @@ BUFFER(Pause, 2) {
     v.sync = a[1] == 2;
     return 0;
 }
-// envelopes are not played
-BUFFER(SetEG, 2) { return 0; }
+BUFFER(SetEG, 2) { return SetEnvelope(v, a[1]); }
 // (this, start, length) in bytes, 0 length plays to the end. The loop becomes the whole region.
 BUFFER(SetPlayRegion, 3) {
     if (a[1] > v.bytes || a[2] > v.bytes - a[1]) return 0x88780032u;  // DSERR_INVALIDCALL
@@ -1893,7 +1929,7 @@ BUFFER(SetPitch, 2) {
     v.freq = PitchToFrequency(a[1]);
     return 0;
 }
-BUFFER(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
+BUFFER(SetLFO, 2) { return SetLfo(a[1]); }
 BUFFER(SetFormat, 2) {
     ReadFormat(v, a[1]);
     v.freq = 0;
@@ -2011,6 +2047,7 @@ STREAM(Process, 3) {
     if (!v.active) {  // after going quiet a stream starts fresh
         v.has_gain = false;
         ClearFilters(v);
+        v.envelope.Start();
     }
     v.active = true;
     v.ending = false;
@@ -2067,9 +2104,8 @@ STREAM(SetPitch, 2) {
     v.freq = PitchToFrequency(a[1]);
     return 0;
 }
-STREAM(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
-// the library's own writes voice registers a host stream does not have; envelopes are not played
-STREAM_EXPORT(IDirectSoundStream_SetEG, SetEG, 2) { return 0; }
+STREAM(SetLFO, 2) { return SetLfo(a[1]); }
+STREAM_EXPORT(IDirectSoundStream_SetEG, SetEG, 2) { return SetEnvelope(v, a[1]); }
 STREAM(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
