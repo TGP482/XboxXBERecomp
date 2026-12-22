@@ -1,9 +1,10 @@
 # XDK library signatures read by xbe_symbols, written by xbe_symbols in sign mode. No library bytes stored.
 # [symbols] name = {sec, len, hash, calls, deep, count, nth}: hash of len bytes from the function start in
 # section sec, image addresses and rel32 targets masked; calls = [len, hash, calls] of each rel32 call or
-# jump target outside it, in order, two levels deep; deep = lookalikes exist, so the callees' callees must
-# match too; count and nth pick one of identical functions by link order; xtlid = its .XTLID export id,
-# used when the bytes match nothing. {} = no signature, stays 0.
+# jump target outside it, in order, two levels deep, three where two do not tell lookalikes apart;
+# deep = lookalikes exist, so every level must match; count and nth pick one of identical
+# functions by link order; xtlid = its .XTLID export id, used when the bytes match nothing. {} = no signature,
+# stays 0.
 # k = its constants, sorted: immediates and displacements of instructions that do not use the stack, when
 # not an image address, a branch target or below 0x40; an address inside .text counts in a library section,
 # which holds no such pointer. ret = stack bytes its rets pop, regs = registers it reads before it writes
@@ -199,7 +200,7 @@ IDirectSoundBuffer_SetLoopRegion = {sec = "DSOUND", len = 0x20, hash = "0x58625E
 IDirectSoundBuffer_SetMaxDistance = {}
 IDirectSoundBuffer_SetMinDistance = {}
 IDirectSoundBuffer_SetMixBinVolumes = {}
-IDirectSoundBuffer_SetMixBins = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x58, "0xD2E5F59B15268855", [[0x1E, "0x77CF69460E7107DD"], [0x2B, "0xA0A7B2E661AA0C97"], [0xD7, "0xAD5AB6ABEF6F1A89"], [0x74, "0x48B7553FF5272FFA"]]]], ret = 8, regs = []}
+IDirectSoundBuffer_SetMixBins = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x58, "0xD2E5F59B15268855", [[0x1E, "0x77CF69460E7107DD", []], [0x2B, "0xA0A7B2E661AA0C97", []], [0xD7, "0xAD5AB6ABEF6F1A89", [[0x32, "0x7BF3B2783779C7CC"], [0xCB, "0x30900A68BB1B8FC6"], [0x15, "0x1B477FF2E9903F7C"]]], [0x74, "0x48B7553FF5272FFA", [[0x1E, "0x77CF69460E7107DD"], [0xE1, "0xF984BEF2AFFEB08C"]]]]]], ret = 8, regs = []}
 IDirectSoundBuffer_SetMode = {}
 IDirectSoundBuffer_SetOutputBuffer = {}
 IDirectSoundBuffer_SetPitch = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x37, "0xA1FE37F768581983", [[0x1E, "0x77CF69460E7107DD"], [0xB8, "0x1ACBF154531199FF"]]]], ret = 8, regs = []}
