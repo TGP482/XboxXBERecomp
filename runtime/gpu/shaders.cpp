@@ -479,9 +479,23 @@ std::string TexFetch(const PixelKey& k, int i) {
     }
 }
 
+// the stage samples its texture
+bool Fetches(const PixelKey& k, int i) {
+    uint32_t m = (k.tex_modes >> (i * 5)) & 0x1F;
+    return m && m != 4 && m != 5 && m != 0xA && m != 0x11;
+}
+
+// signed channels were filtered with their top bit flipped, readers expect the bytes as stored
+std::string UnflipSigns(const TexInfo& t, int i) {
+    uint32_t sign = t.flags / kTexSign;
+    if (!sign) return {};
+    return F("t%d = unflip(t%d, float4(%u, %u, %u, %u));\n", i, i, sign >> 1 & 1, sign >> 2 & 1, sign >> 3 & 1, sign & 1);
+}
+
 const char* kPsSbyte = R"(
 // unorm to byte b, less lo under 128 or hi from 128, over d
 float3 sbyte(float3 u, float lo, float hi, float d) { float3 b = u * 255; return (b - (b >= 128 ? hi : lo)) / d; }
+float4 unflip(float4 u, float4 sign) { float4 b = u * 255; return (b + sign * (b >= 128 ? -128 : 128)) / 255; }
 // the texel's high word (alpha, red) and low word (green, blue) over 0..1, then 1
 float3 hilo(float4 t) { float4 b = round(t * 255); return float3(b.a * 256 + b.r, b.g * 256 + b.b, 65535) / 65535; }
 )";
@@ -985,11 +999,10 @@ std::string PixelHlsl(const PixelKey& k) {
         for (int i = 0; i < 4; i++) {
             body += TexFetch(k, i);
             body += Hooks().Fetched(k.tex[i], i);
+            if (Fetches(k, i)) body += UnflipSigns(k.tex[i], i);
         }
         for (int i = 0; i < 4; i++) {
-            uint32_t m = (k.tex_modes >> (i * 5)) & 0x1F;
-            bool fetch = m && m != 4 && m != 5 && m != 0xA && m != 0x11;
-            if (fetch && ((k.alphakill >> i) & 1)) body += F("if (t%d.a == 0) discard;\n", i);
+            if (Fetches(k, i) && ((k.alphakill >> i) & 1)) body += F("if (t%d.a == 0) discard;\n", i);
         }
         uint32_t mode0 = k.tex_modes & 0x1F;
         body += F("float4 r0 = float4(0, 0, 0, %s), r1 = 0;\n", mode0 ? "t0.a" : "1");
@@ -1039,6 +1052,7 @@ std::string PixelHlsl(const PixelKey& k) {
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
             body += Hooks().Fetched(t, i);
+            body += UnflipSigns(t, i);
             if ((k.alphakill >> i) & 1) body += F("if (t%d.a == 0) discard;\n", i);
             const char* dst = f[8] == 5 ? "tmp" : "cur";
             std::string rgb = FfOp(f[0], FfArg(f[1], i, false), FfArg(f[2], i, false), FfArg(f[3], i, false), i, false);

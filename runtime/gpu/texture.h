@@ -28,9 +28,13 @@ struct TextureDesc {
     uint32_t pitch = 0;  // linear formats only
     bool cube = false;
     bool linear = false;
+    // D3DTSS_COLORSIGN: 1 A, 2 R, 4 G, 8 B. DecodeLevel flips a signed channel's top bit, so a filter can cross zero
+    uint32_t sign = 0;
 };
 
 bool Describe(uint32_t header, TextureDesc& out);
+// the texture bound to a stage, with the channels the stage reads as signed
+bool DescribeStage(const State& s, int stage, TextureDesc& out);
 bool DescribeSurface(const Surface& s, TextureDesc& out);
 uint32_t LevelSize(const TextureDesc& d, uint32_t level);
 uint32_t LevelOffset(const TextureDesc& d, uint32_t level);

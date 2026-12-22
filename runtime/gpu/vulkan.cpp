@@ -2026,7 +2026,7 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     stages.wide[stage] = 0;
     stages.levels[stage] = 1;
     TextureDesc d;
-    if (!s.textures[size_t(stage)] || !Describe(s.textures[size_t(stage)], d)) return VK_NULL_HANDLE;
+    if (!DescribeStage(s, stage, d)) return VK_NULL_HANDLE;
     const FormatInfo& fi = Format(d.format);
     info.kind = TextureKind(d);
     info.rect = d.linear;
@@ -2076,7 +2076,7 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
     TexInfo& info = stages.info[stage];
     StagePalette palette;
     ReadStagePalette(s, stage, d, palette);
-    const uint64_t key = uint64_t(palette.va) << 32 | d.data;
+    const uint64_t key = uint64_t(palette.va | d.sign) << 32 | d.data;
     const uint32_t* colours = palette.va ? palette.colours : nullptr;
     Tex& tx = textures_[key];
     uint32_t total = TotalSize(d);
@@ -2104,6 +2104,7 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
     const Tex& drawn = tx.swap ? *tx.swap : tx;
     stages.levels[stage] = drawn.levels;
     if (fi.depth) info.shadow = ShadowDepthKind(d.format);
+    info.flags |= uint8_t(d.sign * kTexSign);
     return drawn.img.view;
 }
 
@@ -2501,7 +2502,7 @@ void VulkanBackend::SetBlendFactorStencilRef(const State& s) {
 void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) {
     for (int i = 0; i < int(kStages); i++) {
         TextureDesc d;
-        if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d)) continue;
+        if (!DescribeStage(s, i, d)) continue;
         bool tg = targets_.count(SizedTargetKey(d.data, Format(d.format).depth, d.width, d.height));
         VkImageView view = stages.view[i];
         fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
@@ -2509,7 +2510,7 @@ void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) 
         if (!view || tg || stages.info[i].kind != kTex2D || !cap_.seen.insert(d.data).second) continue;
         StagePalette palette;
         ReadStagePalette(s, i, d, palette);
-        cap_tex_.push_back({uint64_t(palette.va) << 32 | d.data, d.data, d.width, d.height});
+        cap_tex_.push_back({uint64_t(palette.va | d.sign) << 32 | d.data, d.data, d.width, d.height});
     }
 }
 
