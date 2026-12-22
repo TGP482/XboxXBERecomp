@@ -273,7 +273,8 @@ struct Voice {
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     bool mute_past_max = false;
-    float distance_factor = 1, rolloff_factor = 1;
+    float velocity[3] = {};
+    float distance_factor = 1, rolloff_factor = 1, doppler_factor = 1;
     float cone[3] = {0, 0, 1};
     uint32_t cone_inner = 360, cone_outer = 360;  // degrees
     int32_t cone_mb = 0;                          // past the outer angle
@@ -299,7 +300,8 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
-float g_distance_factor = 1, g_rolloff_factor = 1;
+float g_velocity[3] = {};
+float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
@@ -487,6 +489,7 @@ struct Place {
     uint32_t room_filter = 0;    // the other bins'
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
+    float doppler = 1;  // pitch
 };
 
 float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -586,6 +589,19 @@ int32_t ConeLevel(const Voice& v, const float d[3], float dist) {
     return int32_t((double(angle) - v.cone_inner) * v.cone_mb / width);
 }
 
+// the pitch of a voice that moves against the listener; d and dist as in ConeLevel
+float Doppler(const Voice& v, const float d[3], float dist) {
+    constexpr float kSound = 342;                      // units a second at factor 1
+    constexpr float kMost = XDK_MixBins_Mask ? 4 : 2;  // 3911 lets it reach two octaves up
+    float away = 0;
+    for (int i = 0; i < 3 && dist > 0; i++) {
+        float listener = v.mode == 1 ? 0 : g_velocity[i];  // a head relative voice moves with it
+        away += (v.velocity[i] - listener) * d[i] / dist;
+    }
+    away *= v.distance_factor * g_distance_factor * v.doppler_factor * g_doppler_factor;
+    return std::isfinite(away) ? std::clamp(1 - away / kSound, 1 / 256.0f, kMost) : 1;
+}
+
 // DS3DVOICEDATA dwords: mB levels, pitch, I3DL2 levels and degrees
 constexpr uint32_t kDataDistance = 1;
 constexpr uint32_t kDataCone = 2;
@@ -608,6 +624,7 @@ Place DataPlace(const Voice& v) {
     at.centre = Db(int32_t(v.voice_data[kDataCentre]));
     at.azimuth = std::bit_cast<float>(v.voice_data[kDataAzimuth]);
     at.elevation = std::bit_cast<float>(v.voice_data[kDataElevation]);
+    at.doppler = std::exp2(int32_t(v.voice_data[kDataPitch]) / 4096.0f);
     at.direct = Db(int32_t(v.voice_data[kDataDirect]));
     at.room = Db(int32_t(v.voice_data[kDataRoom]));
     at.direct_filter = v.voice_data[kDataDirectFilter];
@@ -628,6 +645,7 @@ Place Locate(const Voice& v) {
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
     float dist = std::sqrt(Dot(d, d));
     at.att = Attenuation(v, dist) * Db(ConeLevel(v, d, dist));
+    at.doppler = Doppler(v, d, dist);
     at.direct = Db(v.direct_mb);
     // the reverb fades with the sound, the two rolloff factors raise it again further out
     float scaled = dist * v.room_rolloff * g_room_rolloff;
@@ -810,7 +828,8 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     for (const Lane& lane : lanes) {
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
-    double rate = double(v.freq ? v.freq : v.rate) / audio::kRate;
+    constexpr double kMostRate = 4;  // the pitch register ends two octaves up
+    double rate = std::min(double(v.freq ? v.freq : v.rate) / audio::kRate * at.doppler, kMostRate);
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
         std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
@@ -1510,10 +1529,12 @@ DEVICE(SetMixBinHeadroom, 3) {
     if (a[1] < kBins) g_bin_headroom[a[1]] = a[2] & 7;
 }
 DEVICE(CommitDeferredSettings, 1) {}
-DEVICE(SetDopplerFactor, 3) {}
+DEVICE(SetDopplerFactor, 3) { g_doppler_factor = F32(a[1]); }
 DEVICE(SetRolloffFactor, 3) { g_rolloff_factor = F32(a[1]); }
 DEVICE(SetDistanceFactor, 3) { g_distance_factor = F32(a[1]); }
-DEVICE(SetVelocity, 5) {}
+DEVICE(SetVelocity, 5) {
+    for (int i = 0; i < 3; i++) g_velocity[i] = F32(a[1 + i]);
+}
 // (this, DSI3DL2LISTENER, apply): room, room HF, reflections and reverb are integers
 DEVICE(SetI3DL2Listener, 3) {
     float p[12];
@@ -1529,15 +1550,17 @@ DEVICE(SetI3DL2Listener, 3) {
 DEVICE(SetPosition, 5) {
     for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
 }
-// (this, DS3DLISTENER, apply): position at +4, front at +0x1C, top at +0x28, distance and rolloff factor at +0x34
+// (this, DS3DLISTENER, apply): position at +4, velocity, front at +0x1C, top, then distance, rolloff, doppler factor
 DEVICE(SetAllParameters, 3) {
     for (int i = 0; i < 3; i++) {
         g_listener[i] = F32(R32(a[1] + 4 + i * 4));
+        g_velocity[i] = F32(R32(a[1] + 0x10 + i * 4));
         g_front[i] = F32(R32(a[1] + 0x1C + i * 4));
         g_top[i] = F32(R32(a[1] + 0x28 + i * 4));
     }
     g_distance_factor = F32(R32(a[1] + 0x34));
     g_rolloff_factor = F32(R32(a[1] + 0x38));
+    g_doppler_factor = F32(R32(a[1] + 0x3C));
 }
 DEVICE(SetOrientation, 8) {
     for (int i = 0; i < 3; i++) {
@@ -1803,7 +1826,10 @@ BUFFER(SetPosition, 5) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
     return 0;
 }
-BUFFER(SetVelocity, 5) { return 0; }
+BUFFER(SetVelocity, 5) {
+    for (int i = 0; i < 3; i++) v.velocity[i] = F32(a[1 + i]);
+    return 0;
+}
 BUFFER(SetI3DL2Source, 3) {
     SetSource(v, a[1]);
     return 0;
@@ -1813,11 +1839,15 @@ BUFFER(SetMode, 3) {
     v.mode = a[1];
     return 0;
 }
-BUFFER(SetDopplerFactor, 3) { return 0; }
-// (this, DS3DBUFFER, apply): position at +4, the cone at +0x1C, distances, mode and factors at +0x34
+BUFFER(SetDopplerFactor, 3) {
+    v.doppler_factor = F32(a[1]);
+    return 0;
+}
+// (this, DS3DBUFFER, apply): position at +4, velocity, the cone at +0x1C, distances, mode and factors at +0x34
 BUFFER(SetAllParameters, 3) {
     for (int i = 0; i < 3; i++) {
         v.p[i] = F32(R32(a[1] + 4 + i * 4));
+        v.velocity[i] = F32(R32(a[1] + 0x10 + i * 4));
         v.cone[i] = F32(R32(a[1] + 0x24 + i * 4));
     }
     v.cone_inner = R32(a[1] + 0x1C);
@@ -1828,6 +1858,7 @@ BUFFER(SetAllParameters, 3) {
     v.mode = R32(a[1] + 0x3C);
     v.distance_factor = F32(R32(a[1] + 0x40));
     v.rolloff_factor = F32(R32(a[1] + 0x44));
+    v.doppler_factor = F32(R32(a[1] + 0x48));
     return 0;
 }
 // (this, points, count, apply)
@@ -2056,7 +2087,10 @@ STREAM(SetPosition, 5) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
     return 0;
 }
-STREAM(SetVelocity, 5) { return 0; }
+STREAM(SetVelocity, 5) {
+    for (int i = 0; i < 3; i++) v.velocity[i] = F32(a[1 + i]);
+    return 0;
+}
 STREAM(SetRolloffFactor, 3) {
     v.rolloff_factor = F32(a[1]);
     return 0;
