@@ -264,14 +264,14 @@ XNetRandom = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true,
 XNetRegisterKey = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x11, "0x97CDFDE42251D1FB", [[0xEB, "0xDDBDB7F0FC6C5BC9"]]]], regs = []}
 XNetStartup = {sec = "XNET", len = 0x17, hash = "0x231E9A018258380B", calls = [[0x198, "0xD352BDDC5A1F8E94", [[0xE, "0x972EB562F739465D"], [0x12, "0x27AA526358D1135D"], [0x4E, "0xC9B35B6A30FC87A3"], [0x40, "0x131816CDB9BACF65"], [0x47, "0xD5CBBEBA458D4309"], [0x43, "0x79B1CB6D8D86B1A8"], [0x17, "0xF0D158EB49907293"], [0x2E, "0x82B61C24782674E0"], [0x17, "0xF0D158EB49907293"], [0x3D, "0xC6B7D23739054355"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], ret = 4, regs = []}
 XNetUnregisterKey = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x11, "0x25746D186A8AB917", [[0xE7, "0x1191EC40F099ACB9"]]]], regs = []}
-XNetXnAddrToInAddr = {sec = "XNET", len = 0x17, hash = "0xB0FD90E6237C570D", deep = true, calls = [[0x9A, "0x8215CECE0168FFB0", [[0x56, "0x572E39769CA2A172"], [0x33, "0x5F2FE51CAB67560F"], [0x53, "0xF574CD6920764F0F"]]]], k = [0x276D], ret = 12, regs = []}
+XNetXnAddrToInAddr = {sec = "XNET", len = 0x17, hash = "0xB0FD90E6237C570D", calls = [[0x9A, "0x8215CECE0168FFB0", [[0x56, "0x572E39769CA2A172"], [0x33, "0x5F2FE51CAB67560F"], [0x53, "0xF574CD6920764F0F"]]]], k = [0x276D], ret = 12, regs = []}
 XOnlineCleanup = {}
 XOnlineStartup = {}
 _CIacos = {sec = ".text", len = 0x14, hash = "0x242CEA3CB8F35082", deep = true, calls = [[0x16, "0xC97C95373548D0C1", []], [0xAE, "0xECA88B2666FCEC33", [[0x17, "0xF81CE75911DCA1F"], [0xD, "0x2C9670118DBFA776"], [0x2A, "0xFF8C47D71A6F8F0B"], [0x19, "0xE0ABAB34218B76AB"], [0xD, "0x2C9670118DBFA776"], [0x3C, "0x274B0770BF01B42F"]]]], ret = 0, regs = []}
 _CIasin = {sec = ".text", len = 0x14, hash = "0x242CEA3CB8F35082", deep = true, calls = [[0x16, "0xC97C95373548D0C1", []], [0xAE, "0x67B152AC9353F8E6", [[0x17, "0xF81CE75911DCA1F"], [0xD, "0x2C9670118DBFA776"], [0x2A, "0xFF8C47D71A6F8F0B"], [0x19, "0xE0ABAB34218B76AB"], [0xD, "0x2C9670118DBFA776"], [0x3C, "0x274B0770BF01B42F"]]]], ret = 0, regs = []}
 accept = {}
-bind = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x84, "0xE1ACE813A3E0EF75", [[0x58, "0xFA16DEBCE723F4"], [0x115, "0x7B8B7606F1E806E"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
-closesocket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x91, "0xE834CE74221A2A3B", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x58, "0xFA16DEBCE723F4"], [0x2D, "0x65EEF300402C2C51"], [0x38, "0xA511AB318415C475"], [0x7E, "0x69EF425133F4822"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
+bind = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0x84, "0xE1ACE813A3E0EF75", [[0x58, "0xFA16DEBCE723F4"], [0x115, "0x7B8B7606F1E806E"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
+closesocket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0x91, "0xE834CE74221A2A3B", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x58, "0xFA16DEBCE723F4"], [0x2D, "0x65EEF300402C2C51"], [0x38, "0xA511AB318415C475"], [0x7E, "0x69EF425133F4822"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
 connect = {}
 crt_acos = {sec = ".text", len = 0xAE, hash = "0xECA88B2666FCEC33", calls = [[0x17, "0xF81CE75911DCA1F", []], [0xD, "0x2C9670118DBFA776", []], [0x2A, "0xFF8C47D71A6F8F0B", [[0x3C, "0x274B0770BF01B42F"]]], [0x19, "0xE0ABAB34218B76AB", []], [0xD, "0x2C9670118DBFA776", []], [0x3C, "0x274B0770BF01B42F", [[0xDD, "0xDC0DDB108AE82296"]]]], k = [0x3FF00000, 0x80000000], ret = 0, regs = ["eax"]}
 crt_asin = {sec = ".text", len = 0xAE, hash = "0x67B152AC9353F8E6", calls = [[0x17, "0xF81CE75911DCA1F", []], [0xD, "0x2C9670118DBFA776", []], [0x2A, "0xFF8C47D71A6F8F0B", [[0x3C, "0x274B0770BF01B42F"]]], [0x19, "0xE0ABAB34218B76AB", []], [0xD, "0x2C9670118DBFA776", []], [0x3C, "0x274B0770BF01B42F", [[0xDD, "0xDC0DDB108AE82296"]]]], k = [0x3FF00000, 0x80000000], ret = 0, regs = ["eax"]}
@@ -285,16 +285,16 @@ crt_sqrt = {sec = ".text", len = 0x9D, hash = "0x1C63370E6C4EDE26", calls = [[0x
 crt_tan = {}
 getsockname = {}
 getsockopt = {}
-ioctlsocket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0xC9, "0x20DBCF83794B11EC", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x58, "0xFA16DEBCE723F4"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
+ioctlsocket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0xC9, "0x20DBCF83794B11EC", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x58, "0xFA16DEBCE723F4"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
 listen = {}
-recv = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x91, "0xD259D4DD8346E300", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x58, "0xFA16DEBCE723F4"], [0x1BC, "0xBE40DD8926B7D331"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
-recvfrom = {sec = "XNET", len = 0xF, hash = "0x29CEAAB4C967111", deep = true, calls = [[0x41, "0x87614D090518E62C", [[0xBE, "0x800A3A8D548E7F29"]]]], regs = []}
+recv = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0x91, "0xD259D4DD8346E300", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x58, "0xFA16DEBCE723F4"], [0x1BC, "0xBE40DD8926B7D331"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
+recvfrom = {sec = "XNET", len = 0xF, hash = "0x29CEAAB4C967111", calls = [[0x41, "0x87614D090518E62C", [[0xBE, "0x800A3A8D548E7F29"]]]], regs = []}
 select = {}
 send = {}
-sendto = {sec = "XNET", len = 0xF, hash = "0x29CEAAB4C967111", deep = true, calls = [[0x40, "0x82475A0B1A4CD95", [[0x10B, "0x9F8C15921FF41339"]]]], regs = []}
-setsockopt = {sec = "XNET", len = 0xF, hash = "0x29CEAAB4C967111", deep = true, calls = [[0x1F6, "0xA4361F7FF0AA0281", [[0x58, "0xFA16DEBCE723F4"], [0x2E, "0xA4B3020F0A3ABBE1"], [0x38, "0xA511AB318415C475"], [0x5C, "0xC3C8E78DBF578840"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
+sendto = {sec = "XNET", len = 0xF, hash = "0x29CEAAB4C967111", calls = [[0x40, "0x82475A0B1A4CD95", [[0x10B, "0x9F8C15921FF41339"]]]], regs = []}
+setsockopt = {sec = "XNET", len = 0xF, hash = "0x29CEAAB4C967111", calls = [[0x1F6, "0xA4361F7FF0AA0281", [[0x58, "0xFA16DEBCE723F4"], [0x2E, "0xA4B3020F0A3ABBE1"], [0x38, "0xA511AB318415C475"], [0x5C, "0xC3C8E78DBF578840"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
 shutdown = {}
-socket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x130, "0xBFB5C69565E7CF45", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x1D1, "0x582620B2767F871D"], [0x38, "0xA511AB318415C475"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
+socket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", calls = [[0x130, "0xBFB5C69565E7CF45", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x1D1, "0x582620B2767F871D"], [0x38, "0xA511AB318415C475"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
 
 [anchors]
 DSound_StreamVtable_ref = {sec = "DSOUND", len = 0x41, hash = "0xAE8A5E045B571806", calls = [[0x4D, "0xD9D42FA7031A2CB1", [[0x1F, "0xD1EBB22741D550CD"]]]]}
