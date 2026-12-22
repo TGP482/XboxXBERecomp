@@ -130,6 +130,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_GetProjectionViewportMatrix FFFFFE12
 #define HAS_D3DDevice_GetProjectionViewportMatrix 0
 #endif
+#ifndef SYM_D3DVertexBuffer_Lock2
+#define SYM_D3DVertexBuffer_Lock2 FFFFFE14
+#define HAS_D3DVertexBuffer_Lock2 0
+#endif
 #ifndef SYM_D3DDevice_IsBusy
 #define SYM_D3DDevice_IsBusy FFFFFE13
 #define HAS_D3DDevice_IsBusy 0
@@ -547,6 +551,15 @@ HLE_STDCALL(D3D_BlockOnNonSurfaceResource, 1) {
     }
     gpu::MarkDirty(a[0]);
     return 0;
+}
+// (vertex buffer, flags): its memory. Link time code builds wait inside it on GPU time stamps the host does not keep
+HLE_STDCALL(D3DVertexBuffer_Lock2, 2) {
+    constexpr uint32_t kNoWait = 0xA0;  // D3DLOCK_READONLY, D3DLOCK_NOOVERWRITE
+    if (!(a[1] & kNoWait) && g_backend) {
+        std::lock_guard<std::recursive_mutex> lock(g_lock);
+        g_backend->WaitResource(a[0]);
+    }
+    return mem::VirtualFromPhysical(R32(a[0] + 4));
 }
 HLE_STDCALL(D3DResource_IsBusy, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
