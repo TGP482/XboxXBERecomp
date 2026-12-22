@@ -18,6 +18,7 @@
 #include "xdk/hrtf.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
+#include "xdk/resampler.h"
 #include "xdk/sound_capture.h"
 #include "xdk/voice_envelope.h"
 #include "xdk/voice_filter.h"
@@ -289,6 +290,9 @@ struct Voice {
     dsound::Envelope envelope;
     Gains gain = {};  // the last block's, the next block glides from them
     double speed = 0;  // as well, in frames a sample
+    // each channel's last samples up to the one at pos, once it is read
+    float recent[kMaxChannels][dsound::Resampler::kPoints] = {};
+    bool has_read = false;
     // a mono 3D voice's HRTF rows, left and right ear, and its recent samples, kept twice to be read in one piece
     const uint8_t* ear_row[2] = {};
     float ear[kEarLength * 2] = {};
@@ -787,15 +791,14 @@ void StartSound(Voice& v) {
     v.envelope.Start();
     v.gain = {};
     v.speed = 0;
+    std::memset(v.recent, 0, sizeof(v.recent));
+    v.has_read = false;
     v.ear_row[0] = v.ear_row[1] = nullptr;
 }
 
-// where a frame and the one after it are read from, for interpolation
 struct Cursor {
     uint32_t data;
-    uint32_t f;
-    uint32_t next_data;
-    uint32_t next_f;
+    uint32_t frame;
 };
 
 // the stream's frame at its position, none once its packets ran out
@@ -814,15 +817,7 @@ std::optional<Cursor> StreamFrame(Voice& v) {
         if (v.ending) Deactivate(v);
         return std::nullopt;
     }
-    Packet& pk = v.packets.front();
-    Cursor at = {pk.data, f, pk.data, f};
-    if (f + 1 < FramesOf(v, pk.size)) {
-        at.next_f = f + 1;
-    } else if (v.packets.size() > 1) {
-        at.next_data = v.packets[1].data;
-        at.next_f = 0;
-    }
-    return at;
+    return Cursor{v.packets.front().data, f};
 }
 
 // a buffer that ran out or faded out, the next Play starts over
@@ -845,14 +840,34 @@ std::optional<Cursor> BufferFrame(Voice& v) {
         f = uint32_t(v.pos);
     }
     if (!v.data) return std::nullopt;
-    uint32_t base = v.data + v.play_start;
-    Cursor at = {base, f, base, f};
-    if (f + 1 < end) {
-        at.next_f = f + 1;
-    } else if (v.looping) {
-        at.next_f = start;
+    return Cursor{v.data + v.play_start, f};
+}
+
+// reads the frame at the voice's position, false once the sound is over. channels: the ones to read, a bit each
+bool ReadFrame(Voice& v, uint32_t channels) {
+    std::optional<Cursor> at = v.stream ? StreamFrame(v) : BufferFrame(v);
+    v.has_read = at.has_value();
+    if (!at) return false;
+    for (uint32_t c = 0; c < kMaxChannels; c++) {
+        if (!(channels >> c & 1)) continue;
+        float* recent = v.recent[c];
+        std::copy(recent + 1, recent + dsound::Resampler::kPoints, recent);
+        recent[dsound::Resampler::kPoints - 1] = Sample(v, at->data, at->frame, int(c));
     }
-    return at;
+    return true;
+}
+
+// one sample on, false once the sound is over
+bool Advance(Voice& v, uint32_t channels) {
+    double frame = std::floor(v.pos);
+    double to = v.pos + v.speed;
+    double past = to - std::floor(to);
+    for (int left = int(std::floor(to) - frame); left > 0; left--) {
+        v.pos = std::floor(v.pos) + 1;
+        if (!ReadFrame(v, channels)) return false;
+    }
+    v.pos = std::floor(v.pos) + past;
+    return true;
 }
 
 // adds the voice to the bins, frames of kBins interleaved
@@ -880,14 +895,12 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             EndBuffer(v);
             break;
         }
-        std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
-        if (!cursor) break;
-        float t = float(v.pos - cursor->f);
+        if (!v.has_read && !ReadFrame(v, read)) break;
+        dsound::Resampler between(float(v.pos - std::floor(v.pos)));
         float row[kRows] = {};
         for (uint32_t c = 0; c < channels; c++) {
             if (!(read >> c & 1)) continue;
-            float x = Sample(v, cursor->data, cursor->f, int(c));
-            row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
+            row[c] = between.Run(v.recent[c]);
             if (v.filtered) row[c] = v.filter[c].Run(row[c]);
         }
         if (ears) {
@@ -904,7 +917,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             frame[lane.bin] += row[lane.row] * lane.gain * level;
             if (i < kGlide) lane.gain += lane.step;
         }
-        v.pos += v.speed;
+        if (!Advance(v, read)) break;
         if (i < kGlide) v.speed *= bend;
     }
     v.gain = target;
