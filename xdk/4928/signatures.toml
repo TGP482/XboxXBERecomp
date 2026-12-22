@@ -19,34 +19,34 @@ BinkGetSummary = {sec = "BINK", len = 0x1C9, hash = "0xB8EEEC1C4A6904BC", calls 
 BinkNextFrame = {sec = "BINK", len = 0x19A, hash = "0xD9A8A37B4D501A80", calls = [[0x53, "0x4DD24B42BFB79D86", [[0x1A, "0x74A8CA4354A0F780"], [0x12, "0x756CE65CF0761A6"], [0x12, "0x756CE65CF0761A6"]]], [0x126, "0xD5935FA278834197", [[0x23, "0x332283F3956B193D"], [0x18, "0xE317F6F459136CB3"], [0x8C, "0x62ECAE4E287AD4B8"]]], [0x126, "0xD5935FA278834197", [[0x23, "0x332283F3956B193D"], [0x18, "0xE317F6F459136CB3"], [0x8C, "0x62ECAE4E287AD4B8"]]], [0x18, "0xE317F6F459136CB3", [[0x20, "0xE633A42F392EDB42"]]], [0x18, "0xE317F6F459136CB3", [[0x20, "0xE633A42F392EDB42"]]], [0x27D, "0x9BBA18D473A79FF2", [[0x27, "0x6EBA71452E73ED49"], [0x18, "0xE317F6F459136CB3"]]], [0x117, "0x4A190B8FBA89FAD", [[0x14, "0x83E1D8D0BFEED376"], [0x11, "0x4DF639A42684104D"], [0x8, "0x5B65CAB3EEEA6F51"], [0x8, "0x5B65CAB3EEEA6F51"], [0x11, "0x4DF639A42684104D"], [0x8, "0x5B65CAB3EEEA6F51"], [0x34, "0xD5693061AEFA35A4"], [0x68, "0xB72F9864096CBF15"]]], [0xCA, "0xA72AD0F97CBEE73F", [[0x27D, "0x9BBA18D473A79FF2"], [0x126, "0xD5935FA278834197"], [0x126, "0xD5935FA278834197"], [0x27D, "0x9BBA18D473A79FF2"]]], [0xCA, "0xA72AD0F97CBEE73F", [[0x27D, "0x9BBA18D473A79FF2"], [0x126, "0xD5935FA278834197"], [0x126, "0xD5935FA278834197"], [0x27D, "0x9BBA18D473A79FF2"]]]], k = [0x48, 0x5A, 0x5A, 0x5C, 0x5C, 0x64, 0x64, 0x110, 0x138, 0x138, 0x138, 0x138, 0x138, 0x154, 0x154, 0x158, 0x158, 0x178, 0x20C, 0x27C, 0x27C, 0x280, 0x2B4, 0x2F0, 0x2F0, 0x2F0, 0x2F4, 0x2F4, 0x2F8, 0x2F8, 0x330, 0x344], ret = 4, regs = []}
 BinkWait = {sec = "BINK", len = 0x204, hash = "0x46134BBECB5C3835", calls = [[0x23, "0x699B61691FAD3136", [[0x117, "0x4A190B8FBA89FAD"]]], [0x27D, "0x9BBA18D473A79FF2", [[0x27, "0x6EBA71452E73ED49"], [0x18, "0xE317F6F459136CB3"]]], [0x117, "0x4A190B8FBA89FAD", [[0x14, "0x83E1D8D0BFEED376"], [0x11, "0x4DF639A42684104D"], [0x8, "0x5B65CAB3EEEA6F51"], [0x8, "0x5B65CAB3EEEA6F51"], [0x11, "0x4DF639A42684104D"], [0x8, "0x5B65CAB3EEEA6F51"], [0x34, "0xD5693061AEFA35A4"], [0x68, "0xB72F9864096CBF15"]]], [0x5A, "0x7709CA4238BE472C", []], [0x27, "0x6EBA71452E73ED49", [[0x12, "0x756CE65CF0761A6"]]], [0x18, "0xE317F6F459136CB3", [[0x20, "0xE633A42F392EDB42"]]]], k = [0x68, 0xFC, 0xFC, 0x108, 0x110, 0x20C, 0x270, 0x270, 0x270, 0x27C, 0x27C, 0x280, 0x280, 0x280, 0x284, 0x284, 0x288, 0x2A0, 0x2B4, 0x2F0, 0x2F0, 0x2F0, 0x2F8, 0x330, 0x330, 0x330, 0x330, 0x330, 0x334, 0x334, 0x3E8, 0x3E8], ret = 4, regs = []}
 CDevice_KickOff = {sec = "D3D", len = 0xE3, hash = "0xEBBAF49BF9A48A6B", calls = [[0x34, "0x97C6CFAEFCD6771C", []]], k = [0x40, 0x40, 0x40, 0x40, 0x44, 0x35C, 0x2000, 0x23BC, 0x23BC, 0x23BC, 0x23BC, 0x23C0, 0x257C, 0x2BD8, 0x2C10, 0x100410, 0x100410, 0x100410, 0xFFFFFFF, 0xFFFFFFF], ret = 0, regs = ["ecx"]}
-CDirectSoundStream_AddRef = {}
-CDirectSoundStream_Discontinuity = {}
-CDirectSoundStream_Flush = {}
-CDirectSoundStream_FlushEx = {}
-CDirectSoundStream_GetInfo = {}
-CDirectSoundStream_GetStatus = {}
+CDirectSoundStream_AddRef = {sec = "DSOUND", len = 0x47, hash = "0x38BA55285D0DEB0F", calls = [[0x1E, "0x77CF69460E7107DD", []]], k = [0x80004005], ret = 4, regs = []}
+CDirectSoundStream_Discontinuity = {sec = "DSOUND", len = 0x4D, hash = "0x9DAC564EADCFB54", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x2F, "0x10FD26F6273461B5", [[0x18, "0x6A800CF975C06791"], [0x4, "0x7C528B01F97475C1"], [0x39, "0x7FC597D868C6CAE"]]]], k = [0x80004005], ret = 4, regs = []}
+CDirectSoundStream_Flush = {sec = "DSOUND", len = 0x4D, hash = "0x9DAC564EADCFB54", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0xD3, "0xD99F72317DA1456E", [[0x33, "0x7CF2BAB09D97F050"], [0xC5, "0x7C6C587E3DEB9120"], [0x130, "0x7DE564349A0FC786"], [0x17, "0x7E2C3744D63891F6"], [0x1C, "0xB47831EEA01CBE7B"], [0x76, "0x67DAB6D607D44012"], [0x40, "0x5F3E2C04D1A7FC52"], [0x28, "0xFC13F8068ED4B854"]]]], k = [0x80004005], ret = 4, regs = []}
+CDirectSoundStream_FlushEx = {sec = "DSOUND", len = 0x66, hash = "0xD66353DC82CF5B90", calls = [[0x1E, "0x77CF69460E7107DD", []], [0x39, "0x7FC597D868C6CAE", [[0x62, "0xAD65E77FADBFC1C1"]]], [0xD3, "0xD99F72317DA1456E", [[0x33, "0x7CF2BAB09D97F050"], [0xC5, "0x7C6C587E3DEB9120"], [0x130, "0x7DE564349A0FC786"], [0x17, "0x7E2C3744D63891F6"], [0x1C, "0xB47831EEA01CBE7B"], [0x76, "0x67DAB6D607D44012"], [0x40, "0x5F3E2C04D1A7FC52"], [0x28, "0xFC13F8068ED4B854"]]]], k = [0x80004005], ret = 16, regs = []}
+CDirectSoundStream_GetInfo = {sec = "DSOUND", len = 0x67, hash = "0x1E4E16EF303ED7B2", calls = [[0x1E, "0x77CF69460E7107DD", []], [0x23, "0x96E46A1F4800077F", []]], k = [0x80004005], ret = 8, regs = []}
+CDirectSoundStream_GetStatus = {sec = "DSOUND", len = 0x51, hash = "0xD83AF4801D8A8A83", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x51, "0x156D6A71E9EE7BFE", []]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_GetVoiceProperties = {}
-CDirectSoundStream_Pause = {}
+CDirectSoundStream_Pause = {sec = "DSOUND", len = 0x51, hash = "0xD83AF4801D8A8A83", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x8E, "0x3074357C4DB37916", [[0xAE, "0xBC832F3D445807C2"], [0xE6, "0xF5CBED015F93B233"], [0xE6, "0xF5CBED015F93B233"]]]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_PauseEx = {}
-CDirectSoundStream_Process = {}
-CDirectSoundStream_Release = {}
+CDirectSoundStream_Process = {sec = "DSOUND", len = 0x77, hash = "0xAD7969B067281366", calls = [[0x1E, "0x77CF69460E7107DD", []], [0x51, "0x156D6A71E9EE7BFE", []], [0xC7, "0x16E76B6E873DEA2F", [[0x1E, "0x42AB97AE89C70500"], [0x4, "0x7CA41B01F9B9C199"], [0x17C, "0xF7A865C1547618CE"], [0x33, "0x7CF2BAB09D97F050"], [0x1F, "0xD1EBB22741D550CD"], [0x17, "0x7E2C3744D63891F6"], [0x33, "0x7CF2BAB09D97F050"], [0x17, "0x7E2C3744D63891F6"], [0xAE, "0xBC832F3D445807C2"]]]], k = [0x80004005, 0x88780032], ret = 12, regs = []}
+CDirectSoundStream_Release = {sec = "DSOUND", len = 0x4E, hash = "0xB7724C9F86CABB4A", calls = [[0x1E, "0x77CF69460E7107DD", []], [0x23, "0xC107B1971FF8951E", []]], k = [0x80004005], ret = 4, regs = []}
 CDirectSoundStream_Set3DVoiceData = {}
-CDirectSoundStream_SetFilter = {}
-CDirectSoundStream_SetFormat = {}
+CDirectSoundStream_SetFilter = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x13, "0xA418278C66399EC4", [[0x15E, "0x5BE1D1A5D66D19E3"]]]], k = [0x80004005], ret = 8, regs = []}
+CDirectSoundStream_SetFormat = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x44, "0x70CBDA199288962C", [[0x83, "0xB1F31E49F4D7F9BC"], [0xB5, "0x2E49AC1F74C5D083"], [0xC1, "0x7121B82983FAA57A"], [0x92, "0x86481E6B66EDAC0C"]]]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_SetFrequency = {}
-CDirectSoundStream_SetHeadroom = {}
+CDirectSoundStream_SetHeadroom = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x23, "0x7AD49519FCD1508B", [[0x98, "0xFC9BB13430B7D587"]]]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_SetI3DL2Source = {}
-CDirectSoundStream_SetLFO = {}
+CDirectSoundStream_SetLFO = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x13, "0xA418278C66399EC4", [[0x12F, "0x979CA9C9EAB0AEF7"]]]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_SetMaxDistance = {}
 CDirectSoundStream_SetMinDistance = {}
 CDirectSoundStream_SetMixBinVolumes = {}
 CDirectSoundStream_SetMixBins = {}
-CDirectSoundStream_SetOutputBuffer = {}
-CDirectSoundStream_SetPitch = {}
+CDirectSoundStream_SetOutputBuffer = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x54, "0x6101339D2DCC643E", [[0xF6, "0x41C9774C45AA7C48"], [0x47, "0xC6E0B46E155FA470"], [0x10D, "0x5A81B3B694E08A7C"]]]], k = [0x80004005], ret = 8, regs = []}
+CDirectSoundStream_SetPitch = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x19, "0xCEC36E92D765A281", [[0x92, "0x86481E6B66EDAC0C"]]]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_SetPosition = {}
 CDirectSoundStream_SetRolloffFactor = {}
 CDirectSoundStream_SetVelocity = {}
-CDirectSoundStream_SetVolume = {}
+CDirectSoundStream_SetVolume = {sec = "DSOUND", len = 0x52, hash = "0xD67AF17BD694BB31", deep = true, calls = [[0x1E, "0x77CF69460E7107DD", []], [0x1C, "0xFC6E09B4AD4AB568", [[0x98, "0xFC9BB13430B7D587"]]]], k = [0x80004005], ret = 8, regs = []}
 CDirectSoundStream_Use3DVoiceData = {}
 D3DDevice_Begin = {sec = "D3D", len = 0x35, hash = "0xC578D9AD869E942C", calls = [[0x7A, "0xB300E4ACD2FBCEA4", [[0x165, "0x5BDD8B638614CE08"], [0xBE, "0x33DAC30F8709DAC6"], [0x158, "0xD793C2C2AA2CF382"], [0x1E2, "0xAF2910E41E98AFBA"], [0x1DA, "0xDD972AC5AE5F84DA"], [0x383, "0x3933BF3D915841EE"], [0x33A, "0xBEAD4FC1B91502BA"], [0x1F3, "0x5B81579760ACEB80"]]], [0xF, "0x992EC001666B3982", [[0x173, "0xD1EB123489248CDA"]]]], k = [0x800, 0x417FC], ret = 4, regs = []}
 D3DDevice_BeginPush = {}
@@ -70,11 +70,13 @@ D3DDevice_GetBackBuffer = {}
 D3DDevice_GetBackBuffer2 = {sec = "D3D", len = 0x43, hash = "0x98CB0C3795F52E34", calls = [[0x37, "0x4DD4FEAA2A7C506E", []], [0x37, "0x4DD4FEAA2A7C506E", []]], k = [0x21C0, 0x21C0], ret = 4, regs = []}
 D3DDevice_GetDepthStencilSurface = {}
 D3DDevice_GetDepthStencilSurface2 = {sec = "D3D", len = 0x1E, hash = "0xE9197213B86373B", calls = [[0x37, "0x4DD4FEAA2A7C506E", []]], k = [0x21B8], ret = 0, regs = []}
+D3DDevice_GetProjectionViewportMatrix = {sec = "D3D", len = 0x1E, hash = "0xCF1987778258D5CE", k = [0x530], ret = 4, regs = []}
 D3DDevice_GetRasterStatus = {}
 D3DDevice_GetRenderTarget2 = {sec = "D3D", len = 0x1A, hash = "0x260301336BB8F0C0", calls = [[0x37, "0x4DD4FEAA2A7C506E", []]], k = [0x21B4], ret = 0, regs = []}
 D3DDevice_GetTile = {}
 D3DDevice_GetVertexShaderFunction = {}
 D3DDevice_InsertFence = {}
+D3DDevice_IsBusy = {sec = "D3D", len = 0x34, hash = "0x97C6CFAEFCD6771C", k = [0x44, 0x4FC, 0x23BC, 0xFFFFFFF], ret = 0, regs = []}
 D3DDevice_IsFencePending = {}
 D3DDevice_LightEnable = {sec = "D3D", len = 0xE4, hash = "0x60165C619702D68", calls = [[0x1DE, "0x95B4DE1F199B9E8", [[0x1D, "0x345B18AE6CE600A0"], [0x1E, "0x25794508EBC6E332"], [0x42, "0xEB5E0CBAE8F0DBA4"], [0xD6, "0x3711298C2AF127AE"], [0x9, "0x9977EB4A884FFE82"], [0x9, "0x9977EB4A884FFE82"], [0x31, "0xBB242DE1AB777DA2"]]]], k = [0x68, 0x68, 0x68, 0x8C, 0x8C, 0x8C, 0x8C, 0x30C, 0x390, 0x390, 0x394, 0x398, 0x398, 0x398, 0x1000], ret = 8, regs = []}
 D3DDevice_LoadVertexShader = {sec = "D3D", len = 0x55, hash = "0xD0A9914C5B4C42E3", calls = [[0xAA, "0xFE0CBE120FBF0F13", []], [0x3E, "0x2209BC66D6C09264", [[0x173, "0xD1EB123489248CDA"]]]], k = [0x114, 0x41E9C], ret = 8, regs = []}
@@ -150,7 +152,7 @@ D3DDevice_SetVertexShaderConstantNotInlineFast = {}
 D3DDevice_SetViewport = {sec = "D3D", len = 0x160, hash = "0xE92CD588CDB2EF12", calls = [[0x140, "0xC081BB8DEB5DCB72", [[0xFA, "0xFB0FEB1CD8F3F37D"]]], [0x197, "0x3FE0B249528CD165", [[0xF, "0x992EC001666B3982"], [0x9, "0x5AE13FDFB3B6A4DF"], [0x9, "0x5AE13FDFB3B6A4DF"], [0x9, "0x5AE13FDFB3B6A4DF"], [0x9, "0x5AE13FDFB3B6A4DF"]]], [0xF, "0x992EC001666B3982", [[0x173, "0xD1EB123489248CDA"]]], [0x1E5, "0x3A2E5DF5855DE0AB", [[0x125, "0xC4B1A5A400F19D91"]]]], k = [0x100, 0xA90, 0xA94, 0xA98, 0xA9C, 0xAA0, 0xAA4, 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0x21B4, 0x21C0, 0x21C4], ret = 4, regs = []}
 D3DDevice_Swap = {sec = "D3D", len = 0xDB, hash = "0x640E0958B5533BFD", calls = [[0x8C, "0xED14D0E3799897A7", []], [0xAD, "0x65BC38CE726F47AC", [[0x173, "0xD1EB123489248CDA"], [0xE3, "0xEBBAF49BF9A48A6B"]]], [0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]], [0x1D7, "0x8FEA2B2EE81B73E", [[0x58, "0x943A7674248EFFC"], [0x54A, "0xD6CA4BE9BD7089C3"], [0x1A4, "0x90388D915345CE63"], [0x13F, "0x457686174D486666"], [0x119, "0xBDA843F4B620C6E2"], [0xF, "0x992EC001666B3982"], [0x18B, "0x5A44DA728F9307BD"], [0x17D, "0x1542B761DBEFD949"], [0x59, "0xA794D4A6137F8380"], [0xF, "0x992EC001666B3982"]]], [0xAD, "0x65BC38CE726F47AC", [[0x173, "0xD1EB123489248CDA"], [0xE3, "0xEBBAF49BF9A48A6B"]]], [0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]], [0x104, "0xF1B9769CA6832BCE", [[0xF, "0x992EC001666B3982"]]], [0x40, "0x6C445001DCAB4621", [[0xAD, "0x65BC38CE726F47AC"], [0x116, "0xC4CB2A1C820DA167"]]], [0x510, "0x2556F6D3EC126A59", [[0x14, "0x83E1D8D0BFEED376"], [0x34, "0xD5693061AEFA35A4"], [0xAA, "0x26810E04323EEB4A"], [0x43, "0x98CB0C3795F52E34"], [0x4D, "0x793EFFDBA3CC3CA7"], [0x5C, "0x23CABB00661424AB"], [0x5C, "0x23CABB00661424AB"], [0x4E, "0x1F36E2BD67978483"], [0x43, "0x23930C92013A3C5F"], [0xF4, "0xC803051E6BD52F1B"], [0x28, "0x1E9DB1E0296AC893"], [0x33, "0x957C5B5C51604B83"], [0xC8, "0xCD9420209525A177"], [0x84, "0xE57A19FF2A1427E"], [0xC8, "0xCD9420209525A177"], [0x6, "0x23A795BF0B32CC0E"], [0x12, "0x756CE65CF0761A6"], [0x33, "0x957C5B5C51604B83"], [0x33, "0x957C5B5C51604B83"], [0xE, "0x972EB562F739465D"], [0x37B, "0x8C598DF5355E5C4A"]]]], k = [0x40, 0x49C, 0x49C, 0x4A0, 0x4A0, 0x2124, 0x2124, 0x2C10, 0x2C10, 0x2C10, 0x2C10, 0x2C10], ret = 4, regs = []}
 D3DDevice_SwitchTexture = {}
-D3DResource_BlockUntilNotBusy = {}
+D3DResource_BlockUntilNotBusy = {sec = "D3D", len = 0x5, hash = "0xF0B021A3BCECC812", deep = true, calls = [[0x78, "0x99A9873B5DD90A04", [[0x35, "0xCBE7179F091C68C3"], [0x136, "0x2921BD57A8629C9E"], [0x35, "0xCBE7179F091C68C3"], [0x136, "0x2921BD57A8629C9E"], [0x136, "0x2921BD57A8629C9E"]]]], regs = []}
 D3DResource_IsBusy = {sec = "D3D", len = 0x8A, hash = "0xFE03BB087302204B", k = [0x50000, 0x50000, 0x70000, 0x70000], ret = 4, regs = []}
 D3D_BlockOnNonSurfaceResource = {sec = "D3D", len = 0x36, hash = "0x8EAE61578A731A9B", calls = [[0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]], [0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]]], ret = 4, regs = []}
 D3D_BlockOnResource = {sec = "D3D", len = 0x78, hash = "0x99A9873B5DD90A04", calls = [[0x35, "0xCBE7179F091C68C3", []], [0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]], [0x35, "0xCBE7179F091C68C3", []], [0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]], [0x136, "0x2921BD57A8629C9E", [[0xAD, "0x65BC38CE726F47AC"], [0x111, "0x1451662D3E9BA2E3"], [0x61, "0x6B738B2D97B6E10E"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"], [0x61, "0x6B738B2D97B6E10E"], [0x2D, "0x217616639A7DDC94"]]]], k = [0x50000, 0x70000], ret = 4, regs = []}
@@ -181,36 +183,36 @@ IDirectSoundBuffer_Set3DVoiceData = {}
 IDirectSoundBuffer_SetAllParameters = {}
 IDirectSoundBuffer_SetBufferData = {sec = "DSOUND", len = 0x20, hash = "0x58625E847EC088E7", deep = true, calls = [[0xAE, "0x5A3DE3846E6F091E", [[0x1E, "0x77CF69460E7107DD"], [0x31, "0x47968FCBCDFCC2E8"], [0x8C, "0xA014E167D0F04C96"], [0x1A, "0x95F7B080E198CB9C"]]]], ret = 12, regs = []}
 IDirectSoundBuffer_SetCurrentPosition = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x51, "0xBCCF9F0C46F7ABDF", [[0x1E, "0x77CF69460E7107DD"], [0xF6, "0xD10C230DAFD42E8F"]]]], ret = 8, regs = []}
-IDirectSoundBuffer_SetDopplerFactor = {}
-IDirectSoundBuffer_SetEG = {}
-IDirectSoundBuffer_SetFilter = {}
-IDirectSoundBuffer_SetFormat = {}
+IDirectSoundBuffer_SetDopplerFactor = {sec = "DSOUND", len = 0x24, hash = "0x3853FB9A0AFFA05F", deep = true, calls = [[0x56, "0x72D9FAB119B88023", [[0x1E, "0x77CF69460E7107DD"], [0x33, "0x1C9881127341C5C8"]]]], ret = 12, regs = []}
+IDirectSoundBuffer_SetEG = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD", []], [0x13, "0xA418278C66399EC4", [[0x192, "0xC8FE908545213702"]]]]]], ret = 8, regs = []}
+IDirectSoundBuffer_SetFilter = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD", []], [0x13, "0xA418278C66399EC4", [[0x15E, "0x5BE1D1A5D66D19E3"]]]]]], ret = 8, regs = []}
+IDirectSoundBuffer_SetFormat = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x44, "0x70CBDA199288962C"]]]], ret = 8, regs = []}
 IDirectSoundBuffer_SetFrequency = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x24, "0xC046BA53B861F640"]]]], ret = 8, regs = []}
 IDirectSoundBuffer_SetHeadroom = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x23, "0x7AD49519FCD1508B"]]]], ret = 8, regs = []}
 IDirectSoundBuffer_SetI3DL2Source = {sec = "DSOUND", len = 0x20, hash = "0x58625E847EC088E7", deep = true, calls = [[0x52, "0xA3DA2686A7BE392F", [[0x1E, "0x77CF69460E7107DD"], [0xAF, "0xCEDEEDE6F0D1FBC0"]]]], ret = 12, regs = []}
-IDirectSoundBuffer_SetLFO = {}
+IDirectSoundBuffer_SetLFO = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD", []], [0x13, "0xA418278C66399EC4", [[0x12F, "0x979CA9C9EAB0AEF7"]]]]]], ret = 8, regs = []}
 IDirectSoundBuffer_SetLoopRegion = {sec = "DSOUND", len = 0x20, hash = "0x58625E847EC088E7", deep = true, calls = [[0x85, "0x1A27244AC3B17570", [[0x1E, "0x77CF69460E7107DD"], [0x1E, "0x55A9B42BDFAA965A"]]]], ret = 12, regs = []}
 IDirectSoundBuffer_SetMaxDistance = {sec = "DSOUND", len = 0x24, hash = "0x3853FB9A0AFFA05F", deep = true, calls = [[0x56, "0x72D9FAB119B88023", [[0x1E, "0x77CF69460E7107DD"], [0x33, "0xB659AC4EE436D8A5"]]]], ret = 12, regs = []}
 IDirectSoundBuffer_SetMinDistance = {sec = "DSOUND", len = 0x24, hash = "0x3853FB9A0AFFA05F", deep = true, calls = [[0x56, "0x72D9FAB119B88023", [[0x1E, "0x77CF69460E7107DD"], [0x33, "0xE58C3B63B8EE8CB9"]]]], ret = 12, regs = []}
 IDirectSoundBuffer_SetMixBinVolumes = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD", []], [0x1D, "0x47CDFFB8109088B7", [[0x25, "0x9838AE401F2848ED"], [0x98, "0xFC9BB13430B7D587"]]]]]], ret = 8, regs = []}
 IDirectSoundBuffer_SetMixBins = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD", []], [0x1D, "0x47CDFFB8109088B7", [[0xB5, "0x2E49AC1F74C5D083"], [0xC1, "0x7121B82983FAA57A"]]]]]], ret = 8, regs = []}
-IDirectSoundBuffer_SetMode = {}
-IDirectSoundBuffer_SetOutputBuffer = {}
-IDirectSoundBuffer_SetPitch = {}
-IDirectSoundBuffer_SetPlayRegion = {}
+IDirectSoundBuffer_SetMode = {sec = "DSOUND", len = 0x20, hash = "0x58625E847EC088E7", deep = true, calls = [[0x52, "0xA3DA2686A7BE392F", [[0x1E, "0x77CF69460E7107DD"], [0x26, "0x9406C5A9F13156C6"]]]], ret = 12, regs = []}
+IDirectSoundBuffer_SetOutputBuffer = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x54, "0x6101339D2DCC643E"]]]], ret = 8, regs = []}
+IDirectSoundBuffer_SetPitch = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x19, "0xCEC36E92D765A281"]]]], ret = 8, regs = []}
+IDirectSoundBuffer_SetPlayRegion = {sec = "DSOUND", len = 0x20, hash = "0x58625E847EC088E7", deep = true, calls = [[0x80, "0x5C457939830A386D", [[0x1E, "0x77CF69460E7107DD"], [0x24, "0xB03DE47F6D0B2708"], [0x4B, "0x7DC4CB18DABE2A31"]]]], ret = 12, regs = []}
 IDirectSoundBuffer_SetPosition = {sec = "DSOUND", len = 0x35, hash = "0xA75396ED26FDDEF8", deep = true, calls = [[0x67, "0xFA99C6F0228DF751", [[0x1E, "0x77CF69460E7107DD"], [0x54, "0x1FE118102BE06BCD"]]]], ret = 20, regs = []}
 IDirectSoundBuffer_SetRolloffCurve = {}
 IDirectSoundBuffer_SetVelocity = {sec = "DSOUND", len = 0x35, hash = "0xA75396ED26FDDEF8", deep = true, calls = [[0x67, "0xFA99C6F0228DF751", [[0x1E, "0x77CF69460E7107DD"], [0x52, "0xA353D246E03A3B72"]]]], ret = 20, regs = []}
 IDirectSoundBuffer_SetVolume = {sec = "DSOUND", len = 0x1C, hash = "0x3BA8DAE65E120FD6", deep = true, calls = [[0x4E, "0xE46B8FDA6F8BD284", [[0x1E, "0x77CF69460E7107DD"], [0x1C, "0xFC6E09B4AD4AB568"]]]], ret = 8, regs = []}
 IDirectSoundBuffer_Stop = {sec = "DSOUND", len = 0x18, hash = "0x6B88620E3F09B885", calls = [[0x4F, "0x8E32B086615BD924", [[0x1E, "0x77CF69460E7107DD"], [0x90, "0x404B1DB232FEDBB4"]]]], ret = 4, regs = []}
-IDirectSoundBuffer_StopEx = {}
+IDirectSoundBuffer_StopEx = {sec = "DSOUND", len = 0x24, hash = "0x16089413899A14CC", deep = true, calls = [[0x59, "0x3747B745B5CD70D5", [[0x1E, "0x77CF69460E7107DD"], [0x39, "0x7FC597D868C6CAE"]]]], ret = 16, regs = []}
 IDirectSoundBuffer_Unlock = {sec = "DSOUND", len = 0x5, hash = "0x94773B53804784A", ret = 20, regs = []}
 IDirectSoundBuffer_Use3DVoiceData = {}
-IDirectSoundStream_SetEG = {}
+IDirectSoundStream_SetEG = {sec = "DSOUND", len = 0x5, hash = "0xF0B021A3BCECC812", deep = true, calls = [[0x52, "0xD67AF17BD694BB31", [[0x1E, "0x77CF69460E7107DD", []], [0x13, "0xA418278C66399EC4", [[0x192, "0xC8FE908545213702"]]]]]], regs = []}
 IDirectSound_CommitDeferredSettings = {sec = "DSOUND", len = 0x18, hash = "0x1170ED95F94B6D21", deep = true, calls = [[0x7C, "0x25D50306DCB71C18", [[0x1E, "0x77CF69460E7107DD"], [0xB7, "0x633CC472AB1A0C12"], [0x39, "0x8D4881CA5A1DE3A6"]]]], ret = 4, regs = []}
 IDirectSound_CommitEffectData = {}
 IDirectSound_CreateSoundBuffer = {sec = "DSOUND", len = 0x24, hash = "0xBBF11F9B43DBC968", deep = true, calls = [[0x9C, "0x71DC342A694E3431", [[0x1E, "0x77CF69460E7107DD"], [0x11, "0x2B6130851883E06E"], [0x18, "0x7267DDD0F33D17E1"], [0xE8, "0xB77613076CB92CE"]]]], ret = 16, regs = []}
-IDirectSound_CreateSoundStream = {}
+IDirectSound_CreateSoundStream = {sec = "DSOUND", len = 0x24, hash = "0xBBF11F9B43DBC968", deep = true, calls = [[0x91, "0xA8084C901AC7275A", [[0x1E, "0x77CF69460E7107DD"], [0x11, "0x2B6130851883E06E"], [0x25, "0xA8574C55272D2AC1"], [0xAA, "0x3DBAE56B922C52DA"]]]], ret = 16, regs = []}
 IDirectSound_DownloadEffectsImage = {sec = "DSOUND", len = 0x27, hash = "0xE0165516ACA00EEE", deep = true, calls = [[0x64, "0x38E54145D1415FCA", [[0x1E, "0x77CF69460E7107DD"], [0x22, "0x467E10A3AE73322E"], [0x2F, "0xAD72F631C10C5856"]]]], ret = 20, regs = []}
 IDirectSound_EnableHeadphones = {sec = "DSOUND", len = 0x1C, hash = "0xE191666E1853C472", deep = true, calls = [[0x9B, "0x99A590300D369CC3", [[0x1E, "0x77CF69460E7107DD"], [0x94, "0x12E9C9EA757D9E79"], [0x7C, "0x25D50306DCB71C18"]]]], ret = 8, regs = []}
 IDirectSound_GetCaps = {}
@@ -241,7 +243,7 @@ WSAStartup = {sec = "XNET", len = 0x1B, hash = "0x6DEE023884977CD6", calls = [[0
 XAudioDownloadEffectsImage = {}
 XInitDevices = {sec = "XPP", len = 0x8E, hash = "0xD8B1D7BD45620CA2", calls = [[0x5A, "0xCE45BB07D2B70E78", []], [0x151, "0x393125B8C5ACB6CE", []], [0xC, "0xE51B784F4912F43", [[0x1C5, "0x45EA4087BCF19DE1"]]], [0x9F, "0x6FB855D7E47FC803", [[0x30, "0x476A4AB45D1F264A"]]], [0x42, "0x57440CC2F164E4C6", [[0x79, "0x8C815D284952FCDC"]]]], k = [0xA0, 0xA1, 0xA4], ret = 8, regs = []}
 XInputClose = {sec = "XPP", len = 0xC, hash = "0xE51B784F4912F43", calls = [[0x97, "0x921C8F5C4093BD53", [[0x1E, "0xFF194F8C1EBD8CA5"]]]], ret = 4, regs = []}
-XInputGetCapabilities = {}
+XInputGetCapabilities = {sec = "XPP", len = 0x1DE, hash = "0xDFC72A80A76876B9", calls = [[0xED, "0xFA42D5F71A831284", [[0x6C, "0x4859CEEAD40FCC9C"], [0x86, "0xADADE55C3A6A9EC8"], [0x118, "0xCDBCDDD70EABF96A"]]], [0x4D, "0xB20D520F33AD3B2F", [[0x13, "0x38F170DE65894D97"]]], [0xED, "0xFA42D5F71A831284", [[0x6C, "0x4859CEEAD40FCC9C"], [0x86, "0xADADE55C3A6A9EC8"], [0x118, "0xCDBCDDD70EABF96A"]]], [0x4D, "0xB20D520F33AD3B2F", [[0x13, "0x38F170DE65894D97"]]], [0x6E, "0x396F322CFE0035A0", []]], k = [0x40, 0x40, 0x100, 0x200, 0x48F, 0x1203C], ret = 8, regs = []}
 XInputGetState = {sec = "XPP", len = 0x6C, hash = "0x98446252EABD21A9", k = [0xA3, 0xA3, 0x48F], ret = 8, regs = []}
 XInputOpen = {sec = "XPP", len = 0x56, hash = "0xADCB23E069376F62", calls = [[0x2B, "0x3AFC17F845C76821", []], [0x2E, "0xA4B3020F0A3ABBE1", []], [0x23E, "0x58A15184E2B70B72", [[0x6A, "0xCC56D466B83A74CB"], [0xAB, "0x27AA026C805261A4"], [0xED, "0xFA42D5F71A831284"], [0x4D, "0xB20D520F33AD3B2F"], [0xED, "0xFA42D5F71A831284"], [0x6E, "0x396F322CFE0035A0"], [0x97, "0x921C8F5C4093BD53"]]], [0x2E, "0xA4B3020F0A3ABBE1", []]], ret = 16, regs = []}
 XInputSetState = {sec = "XPP", len = 0x33, hash = "0xA53050801CDCDD50", calls = [[0x12E, "0x8CC2092C9971EA6C", [[0xED, "0xFA42D5F71A831284"], [0x6E, "0x396F322CFE0035A0"]]]], k = [0x40, 0x41, 0xA3], ret = 8, regs = []}
@@ -290,8 +292,10 @@ shutdown = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, c
 socket = {sec = "XNET", len = 0xB, hash = "0xDAEB5566798AE2A0", deep = true, calls = [[0x130, "0x97B5AF1140CEB562", [[0x2E, "0xA4B3020F0A3ABBE1"], [0x1D1, "0x7F6A78C9CEE024E4"], [0x38, "0xA511AB318415C475"], [0x38, "0xA511AB318415C475"], [0x2E, "0xA4B3020F0A3ABBE1"]]]], regs = []}
 
 [anchors]
-XPP_GamepadType_ref = {sec = "XPP", len = 0x37, hash = "0x764B1E34B04F7173"}
+CDirectSoundStream_Constructor = {sec = "DSOUND", len = 0x25, hash = "0xA8574C55272D2AC1", calls = [[0x2A, "0x78974EFD4119FCCF", [[0x15, "0xA06C401FA8F9EA12"]]]]}
+DSound_FullHrtfFilterPair = {sec = "DSOUND", len = 0x137, hash = "0x3415B9B4120CCDA2", calls = [[0x9, "0x5AE13FDFB3B6A4DF", []], [0x9, "0x5AE13FDFB3B6A4DF", []], [0x9, "0x5AE13FDFB3B6A4DF", []], [0x9, "0x5AE13FDFB3B6A4DF", []]]}
 MU_Init = {sec = "XPP", len = 0x108, hash = "0x8A382A67A63EB9CA", calls = [[0xC, "0xB4FEBA12352D5015", []], [0x37, "0xEFCA603492CF88F8", []], [0x28, "0xA1C751BD53BDF375", []], [0x202, "0x45F61C95865B4BB", []]]}
+XPP_GamepadType_ref = {sec = "XPP", len = 0x37, hash = "0x764B1E34B04F7173"}
 
 [data]
 D3D_DeferredTextureState = {in = "D3DDevice_SetTextureStageStateNotInline", insn = 13, op = "disp"}
@@ -303,9 +307,9 @@ D3D_RenderState = {in = "D3DDevice_SetPixelShader", insn = 63, op = "imm"}
 D3D_SimpleRenderStateEncode = {in = "D3DDevice_SetRenderStateNotInline", insn = 4, op = "disp"}
 D3D_Streams = {in = "D3DDevice_SetStreamSource", insn = 24, op = "disp"}
 D3D_pDevice = {in = "CDevice_KickOff", insn = 12, op = "disp"}
-DSound_HrtfFilters = {}
-DSound_HrtfIndex = {}
-DSound_StreamVtable = {}
-DSound_StreamVtable2 = {}
+DSound_HrtfFilters = {in = "DSound_FullHrtfFilterPair", insn = 99, op = "disp"}
+DSound_HrtfIndex = {in = "DSound_FullHrtfFilterPair", insn = 93, op = "disp"}
+DSound_StreamVtable = {in = "CDirectSoundStream_Constructor", insn = 9, op = "imm"}
+DSound_StreamVtable2 = {in = "CDirectSoundStream_Constructor", insn = 7, op = "imm"}
 XPP_GamepadType = {in = "XPP_GamepadType_ref", insn = 3, op = "imm", deref = [0x0, 0x4]}
 XPP_MemoryUnitType = {in = "MU_Init", insn = 26, op = "imm"}

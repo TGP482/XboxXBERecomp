@@ -1,6 +1,6 @@
 # XDK 4928 library data layouts the runtime reads or writes. Each value is proven by the default.xbe
-# (Tom Clancy's Splinter Cell) code at the address given. Every key matches 4831; no stream class is linked there,
-# so the CDirectSoundStream_Vtable keys stay out.
+# (Tom Clancy's Splinter Cell) code at the address given. Every key matches 4831; the stream class
+# is proven by its downloader.xbe (same 4928 libraries).
 [layout]
 # D3D8 CDevice at D3D_Device 0x1FD910; its miniport is at +0x23C0 (the mode change 0x1F0E59)
 CDevice_Push              = 0x0    # D3DDevice_SetTexture 0x1EF8C2 reads it, compares with +4, calls MakeSpace
@@ -13,6 +13,7 @@ CDevice_SuperSampleY      = 0x51C  # D3DDevice_SetRenderStateNotInline 0x1ED1E0 
 CDevice_Transforms        = 0x810  # D3DDevice_SetTransform 0x1EEBA6 copies 16 dwords to +0x810 + type * 64
 CDevice_Textures          = 0xB38  # D3DDevice_SetTexture 0x1EF880 reads [stage]
 CDevice_Palettes          = 0xB48  # the device teardown 0x1F6144 releases [stage] after the texture at -0x10
+CDevice_ReportPages       = 0x39C  # the device teardown 0x1F61D5 frees the 64 pages of the table
 CDevice_RenderTarget      = 0x21B4 # D3DDevice_GetRenderTarget2 0x1EF3D6 returns it
 CDevice_Depth             = 0x21B8 # D3DDevice_GetDepthStencilSurface2 0x1EF3F6 returns it
 CDevice_BackBuffer        = 0x21C0 # D3DDevice_GetBackBuffer2 0x1EF030 returns it for index 0
@@ -42,7 +43,9 @@ Stream_Size               = 12     # D3DDevice_SetStreamSource 0x1F24AA indexes 
 Stream_Stride             = 0x0    # D3DDevice_SetStreamSource 0x1F24F2 stores Stride
 Stream_Buffer             = 0x8    # D3DDevice_SetStreamSource 0x1F24F8 stores the vertex buffer
 PixelShader_Definition    = 0x8    # D3DDevice_SetPixelShader 0x1F2F70 reads the definition pointer
-# DSOUND (no stream class in this image, so no CDirectSoundStream_Vtable keys)
+# DSOUND
+CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x7EE2F (downloader) stores the first vtable 0x13DA8
+CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x7EE28 (downloader) stores the second vtable 0x13D9C
 EffectsImage_Skip0        = 0x804  # 0x23F257 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x23F251 loads this dword count
 EffectsImage_Desc         = 0x818  # 0x23F260: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
