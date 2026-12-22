@@ -95,6 +95,7 @@ Kind KindOf(uint64_t hash) {
         case 0xA8ACC4A41FE77751ull: return Kind::Filter;     // 48 words
         case 0x13CF05D0E014E22Eull: return Kind::Reverb;     // 1211 words
         case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;  // 116 words
+        case 0x75E2A9BFF66390D0ull: return Kind::Crosstalk;  // 107 words, XDK 3911
         default: return Kind::None;
     }
 }

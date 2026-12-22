@@ -923,8 +923,18 @@ void SetBinMaskVolumes(Voice& v, uint32_t mask, uint32_t volumes) {
         if (mask >> bin & 1) v.bin_mb[bin] = int32_t(R32(volumes + k++ * 4));
     }
 }
+// a 3D voice with none listed: the crosstalk pairs and the reverb
+void Set3dBins(Voice& v) {
+    static const uint8_t k3dBins[5] = {6, 8, 7, 9, 10};
+    v.nbins = 0;
+    for (uint8_t bin : k3dBins) {
+        v.bin[v.nbins++] = bin;
+        v.bin_mb[bin] = 0;
+    }
+}
 // the mix bins argument as this library passes it
 void SetBinsArg(Voice& v, uint32_t mixbins) {
+    if (v.is3d && !mixbins) return Set3dBins(v);
     if (XDK_MixBins_Mask) SetBinMask(v, mixbins);
     else SetBins(v, mixbins);
 }
@@ -1285,8 +1295,8 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     uint32_t flags = R32(desc + 4);
     uint32_t bytes = R32(desc + 8);
     ReadFormat(v, R32(desc + 12));
-    SetBinsArg(v, R32(desc + 16));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+    SetBinsArg(v, R32(desc + 16));
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
         MakeSamples(v, bytes);
@@ -1826,8 +1836,8 @@ static uint32_t CreateStream(Voice& v, const uint32_t* a) {
     ReadFormat(v, R32(desc + 8));
     v.callback = R32(desc + 12);
     v.context = R32(desc + 16);
-    SetBinsArg(v, R32(desc + 20));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+    SetBinsArg(v, R32(desc + 20));
     v.headroom = DefaultHeadroom(flags);
     return 0;
 }
