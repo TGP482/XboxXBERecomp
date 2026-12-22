@@ -664,14 +664,18 @@ HLE_STDCALL(D3DDevice_SetBackBufferScale, 2) {
     return 0;
 }
 HLE_STDCALL(D3DDevice_EnableOverlay, 1) { return 0; }
-// the front buffer, read back at the guest size, is kept for the next instance after a quick reboot, which may
-// fade from it at its first frames
+// the front buffer, read back at the guest size and at the host's, is kept for the next instance after a quick reboot,
+// which may fade from it at its first frames
 HLE_STDCALL(D3DDevice_PersistDisplay, 0) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t front = g_buffers[0], size = R32(front + 0x10);
     uint32_t pitch = ((size >> 24 & 0xFF) + 1) * 64, height = (size >> 12 & 0xFFF) + 1, bytes = pitch * height;
     uint32_t data = mem::VirtualFromPhysical(R32(front + 4));
-    if (g_backend) g_backend->Sync(data, bytes);
+    if (g_backend) {
+        kernel::HostPicture host;
+        if (g_backend->ReadPicture(data, host)) kernel::SetHostDisplay(std::move(host));
+        g_backend->Sync(data, bytes);
+    }
     kernel::SavePersistedDisplay(R32(front), R32(front + 0xC), size, HostPtr(data), bytes);
     LOGI("d3d: PersistDisplay, %u bytes", bytes);
     return 0;

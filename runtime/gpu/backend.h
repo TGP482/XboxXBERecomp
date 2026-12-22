@@ -6,6 +6,10 @@
 #include "app/app.h"
 #include "gpu/state.h"
 
+namespace kernel {
+struct HostPicture;
+}
+
 namespace gpu {
 
 // D3DCLEAR flags as the XDK defines them
@@ -32,6 +36,8 @@ public:
     virtual void Present(const Surface& front) = 0;
     // the CPU is about to touch this resource's memory: write GPU results back first
     virtual void Sync(uint32_t data_va, uint32_t size) = 0;
+    // a target's picture at the size the host drew it, false when there is none
+    virtual bool ReadPicture(uint32_t /*data_va*/, kernel::HostPicture& /*out*/) { return false; }
     // a lock that does not wait for the GPU (NOOVERWRITE): a result a frame or two old is what the console gives too
     virtual void SyncLate(uint32_t data_va) = 0;
     // SyncLate in two for the render thread: DeliverLate (any thread) writes the newest finished copy to guest memory,

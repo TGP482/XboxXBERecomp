@@ -529,6 +529,7 @@ public:
               float src_kx, float src_ky) override;
     void Present(const Surface& front) override;
     void Sync(uint32_t data, uint32_t size) override;
+    bool ReadPicture(uint32_t data, kernel::HostPicture& out) override;
     void SyncLate(uint32_t data) override;
     bool DeliverLate(uint32_t data) override;
     void RecordLate(uint32_t data) override;
@@ -1920,8 +1921,20 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     } else {
         DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
     }
+    // the display kept through a relaunch comes back as the host drew it
+    uint32_t w = d.width;
+    uint32_t h = d.height;
+    const void* pixels = kernel::HostPtr(d.data);
+    const kernel::HostPicture* kept = d.linear ? kernel::KeptHostDisplay(pixels, d.pitch, w, h) : nullptr;
+    if (kept) {
+        px = kept->px;
+        w = kept->w;
+        h = kept->h;
+        pitch = w * 4;
+        over = false;
+    }
     Image tex;
-    if (!CreatePixelTexture(px, pitch, d.width, d.height, tex)) return;
+    if (!CreatePixelTexture(px, pitch, w, h, tex)) return;
     SetBlitTarget(t.img);
     float uv[4] = {0, 0, 1, 1};
     Blit(tex.view, uv, {.alpha = true, .mul = 1 / t.range, .rtv = t.fmt, .over = over});
@@ -3168,8 +3181,11 @@ void VulkanBackend::Present(const Surface& front) {
     }
     hdr_ = hdr_watch_.Update();
     ResizeSwap();
+    bool fresh = !FindTarget(front, false);
     Target* t = EnsureTarget(front, false);
-    if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
+    // a target made now has not seen what the CPU wrote before
+    bool written = t && fresh && DirtyEpoch(t->data);
+    if (t && (written || LatchCpuWrite(*t))) UploadTarget(*t, front);
     if (ramp_dirty_) UploadGammaRamp();
     Frame& f = CurrentFrame();
     uint32_t index = 0;
@@ -3274,6 +3290,19 @@ bool VulkanBackend::ReadBack(Image& src, uint32_t w, uint32_t h, std::vector<uin
     out.assign(rb.mem.map, rb.mem.map + size_t(w) * h * 4);
     DestroyBuffer(rb);
     return true;
+}
+
+bool VulkanBackend::ReadPicture(uint32_t data, kernel::HostPicture& out) {
+    auto it = targets_.find(TargetMapKey(data, false));
+    if (it == targets_.end() || TargetStale(data)) return false;
+    Target& t = it->second;
+    out.w = t.w;
+    out.h = t.h;
+    // drawn into a copy of its own size, which is always BGRA
+    Image full;
+    bool read = Shrink(t.img, full, t.w, t.h, {}) && ReadBack(full, t.w, t.h, out.px);
+    Retire(full);
+    return read;
 }
 
 // the CPU reads a surface the GPU drew: bring the pixels back

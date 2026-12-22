@@ -204,6 +204,7 @@ public:
     void Present(const Surface& front) override;
     void WaitGpuFrame(uint64_t n) override;
     void Sync(uint32_t data, uint32_t size) override;
+    bool ReadPicture(uint32_t data, kernel::HostPicture& out) override;
     void SyncLate(uint32_t data) override;
     bool DeliverLate(uint32_t data) override;
     void RecordLate(uint32_t data) override;
@@ -1099,7 +1100,19 @@ void D3D12Backend::UploadTarget(Target& t, const Surface& s) {
     } else {
         DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
     }
-    ComPtr<ID3D12Resource> tex = CreatePixelTexture(px, pitch, d.width, d.height);
+    // the display kept through a relaunch comes back as the host drew it
+    uint32_t w = d.width;
+    uint32_t h = d.height;
+    const void* pixels = kernel::HostPtr(d.data);
+    const kernel::HostPicture* kept = d.linear ? kernel::KeptHostDisplay(pixels, d.pitch, w, h) : nullptr;
+    if (kept) {
+        px = kept->px;
+        w = kept->w;
+        h = kept->h;
+        pitch = w * 4;
+        over = false;
+    }
+    ComPtr<ID3D12Resource> tex = CreatePixelTexture(px, pitch, w, h);
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     SetBlitTarget(Cpu(rtv_heap_.Get(), t.view, rtv_inc_), t.w, t.h);
     float uv[4] = {0, 0, 1, 1};
@@ -2662,8 +2675,11 @@ void D3D12Backend::Present(const Surface& front) {
     }
     hdr_ = hdr_watch_.Update();
     ResizeSwap();
+    bool fresh = !FindTarget(front, false);
     Target* t = EnsureTarget(front, false);
-    if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
+    // a target made now has not seen what the CPU wrote before
+    bool written = t && fresh && DirtyEpoch(t->data);
+    if (t && (written || LatchCpuWrite(*t))) UploadTarget(*t, front);
     if (t) Resolve(*t);
     if (ramp_dirty_) UploadGammaRamp();
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -2728,6 +2744,18 @@ bool D3D12Backend::TargetStale(uint32_t data) const {
     auto it = target_used_.find(data);
     uint64_t used = it == target_used_.end() ? 0 : it->second;
     return frame_ - used > kStaleFrames;
+}
+
+bool D3D12Backend::ReadPicture(uint32_t data, kernel::HostPicture& out) {
+    auto it = targets_.find(TargetMapKey(data, false));
+    if (it == targets_.end() || TargetStale(data)) return false;
+    Target& t = it->second;
+    out.w = t.w;
+    out.h = t.h;
+    // drawn into a copy of its own size, which is always BGRA
+    Resolve(t);
+    ComPtr<ID3D12Resource> full = Shrink(t.res.Get(), t.state, t.fmt, t.w, t.h, {});
+    return full && ReadBack(full.Get(), t.w, t.h, out.px);
 }
 
 // the CPU reads a surface the GPU drew: bring the pixels back

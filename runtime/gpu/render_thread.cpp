@@ -228,6 +228,11 @@ public:
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
 
+    bool ReadPicture(uint32_t data, kernel::HostPicture& out) override {
+        Wait(Submit(), WaitFor::Flush, nullptr);  // inner_ is this thread's while the render thread is idle
+        return inner_->ReadPicture(data, out);
+    }
+
     void SyncLate(uint32_t data) override {
         if (g_calls) g_calls.Add("lock of %08X without a wait", data);
         if (!inner_->DeliverLate(data)) {

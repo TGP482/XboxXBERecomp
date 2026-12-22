@@ -210,6 +210,15 @@ extern std::string g_launch_file;
 // The display a title keeps up through a quick reboot (D3DDevice_PersistDisplay): its front buffer goes to a file
 // beside launch.bin, and the next instance finds it as a surface at AvGetSavedDataAddress.
 void SavePersistedDisplay(uint32_t common, uint32_t format, uint32_t size, const void* pixels, uint32_t bytes);
+// the same frame at the size the host drew it, BGRA rows without padding
+struct HostPicture {
+    uint32_t w = 0;
+    uint32_t h = 0;
+    std::vector<uint8_t> px;
+};
+void SetHostDisplay(HostPicture picture);  // goes along with the next SavePersistedDisplay
+// the previous instance's picture when these guest pixels are the display it kept, else null; render thread
+const HostPicture* KeptHostDisplay(const void* pixels, uint32_t pitch, uint32_t w, uint32_t h);
 uint32_t SavedDataAddress();
 void SetSavedDataAddress(uint32_t surface);
 // one bit of note carried with the kept display to the next instance

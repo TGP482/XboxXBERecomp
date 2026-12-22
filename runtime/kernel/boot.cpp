@@ -35,8 +35,23 @@ uint32_t g_saved_data = 0;
 bool g_mark = false, g_kept_marked = false;
 std::string g_picture, g_kept_picture;  // the last picture the title showed, raw path string with its terminator
 constexpr uint32_t kPersistMagic = 0x50535044;  // "DPSP"
+constexpr uint32_t kMaxHostSide = 16384;
+HostPicture g_host, g_kept_host;
+std::vector<uint8_t> g_kept_pixels;  // the kept display as the guest has it
+uint32_t g_kept_size = 0;            // its surface's Size: width, height, pitch
 
 std::string PersistFile() { return g_launch_file.substr(0, g_launch_file.find_last_of("/\\") + 1) + "display.bin"; }
+
+void LoadHostDisplay(std::ifstream& f, const uint8_t* guest, uint32_t bytes, uint32_t size) {
+    uint32_t side[2] = {};
+    if (!f.read(reinterpret_cast<char*>(side), sizeof side)) return;
+    if (!side[0] || !side[1] || side[0] > kMaxHostSide || side[1] > kMaxHostSide) return;
+    HostPicture p{side[0], side[1], std::vector<uint8_t>(size_t(side[0]) * side[1] * 4)};
+    if (!f.read(reinterpret_cast<char*>(p.px.data()), std::streamsize(p.px.size()))) return;
+    g_kept_host = std::move(p);
+    g_kept_pixels.assign(guest, guest + bytes);
+    g_kept_size = size;
+}
 
 // surface header (Common, Data, Lock, Format, Size) then the pixels at +0x40, as the XDK lays out its persisted copy
 void LoadPersistedDisplay() {
@@ -49,6 +64,7 @@ void LoadPersistedDisplay() {
     if (!block || !f.read(static_cast<char*>(HostPtr(block + 0x40)), head[4])) return;
     g_kept_picture.resize(head[6]);
     if (!f.read(g_kept_picture.data(), head[6])) g_kept_picture.clear();
+    LoadHostDisplay(f, static_cast<const uint8_t*>(HostPtr(block + 0x40)), head[4], head[3]);
     W32(block, (head[1] & 0xFFFF0000) | 1);
     W32(block + 4, mem::PhysicalFromVirtual(block + 0x40));
     W32(block + 8, 0);
@@ -66,8 +82,31 @@ void SavePersistedDisplay(uint32_t common, uint32_t format, uint32_t size, const
         std::fwrite(head, sizeof head, 1, f);
         std::fwrite(pixels, 1, bytes, f);
         std::fwrite(g_picture.data(), 1, g_picture.size(), f);
+        uint32_t side[2] = {g_host.w, g_host.h};
+        std::fwrite(side, sizeof side, 1, f);
+        std::fwrite(g_host.px.data(), 1, g_host.px.size(), f);
         std::fclose(f);
     }
+}
+
+void SetHostDisplay(HostPicture picture) { g_host = std::move(picture); }
+
+const HostPicture* KeptHostDisplay(const void* pixels, uint32_t pitch, uint32_t w, uint32_t h) {
+    uint32_t kept_w = (g_kept_size & 0xFFF) + 1;
+    uint32_t kept_h = (g_kept_size >> 12 & 0xFFF) + 1;
+    uint32_t kept_pitch = ((g_kept_size >> 24) + 1) * 64;
+    if (g_kept_host.px.empty() || w != kept_w || h != kept_h || w * 4 > kept_pitch) return nullptr;
+    if (size_t(kept_pitch) * h > g_kept_pixels.size()) return nullptr;
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t* a = static_cast<const uint8_t*>(pixels) + size_t(y) * pitch;
+        const uint8_t* b = &g_kept_pixels[size_t(y) * kept_pitch];
+        for (uint32_t x = 0; x < w; x++) {
+            if (!std::memcmp(a + x * 4, b + x * 4, 3)) continue;
+            g_kept_host = {};  // the title shows pixels of its own by now
+            return nullptr;
+        }
+    }
+    return &g_kept_host;
 }
 
 void MarkPersistedDisplay() { g_mark = true; }
