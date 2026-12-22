@@ -27,6 +27,7 @@ struct Settings {
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = 60;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+    uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
     uint32_t aniso = 0;              // 0 off

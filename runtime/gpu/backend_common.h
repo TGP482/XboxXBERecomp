@@ -347,7 +347,7 @@ private:
     HdrDisplay display_;
 };
 bool HdrOn();  // any thread: what the last look up found
-// GameInfo::frame_colour as three float4 rows, w 1; false leaves rows as they were
+// GameInfo::frame_colour or the colour blind setting as three float4 rows, w 1; false leaves rows as they were
 bool FrameColour(float rows[12]);
 
 }  // namespace gpu
