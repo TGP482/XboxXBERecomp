@@ -121,17 +121,25 @@ struct Reverb {
             w = (w + 1) % uint32_t(s.size());
         }
     };
+    // the delays a new listener moves, in the program's order: reflections, taps, the late part's inputs, combs, echoes
+    enum { kReflections = 0, kTaps = 1, kInputs = 5, kCombs = 13, kEchoes = 17, kMoved = 19 };
     struct Params {
-        uint32_t refl, tap[4], in[4], chain[8], comb[4], echo;
+        uint32_t delay[kMoved], chain[8];
         float early[4], late, diff[8], rest, cross;
         Pole in_lp, chain_lp[3], loop_lp[4], echo_lp[2];
     };
     static constexpr int kLen[14] = {6000, 6000, 6000, 6000, 680, 612, 640, 720, 1392, 1684, 2044, 2476, 24000, 24000};
     static constexpr int kInput[4] = {0, 58, 134, 232};
+    static constexpr uint32_t kSamples = 16;  // the program's frame at 24 kHz
+    static constexpr uint32_t kMoveFrames = 17;  // a delay moves in: 8 fade it out, 8 bring it back, one rests
+    static constexpr float kGlide = 0.971f;   // 0x7C49BA, of a gain's way to its new value left after a frame
     Line line[14];
     Params now, next;
-    bool on = false, pending = false;
-    float fade = 1, held[4] = {};
+    bool on = false;
+    uint32_t change = kMoved * kMoveFrames;  // the frame of a change of listener, this one when it is done
+    uint32_t moving = 0;
+    float fade = 1, slope = 0;  // of the delay that moves
+    float held[4] = {};
     uint32_t tick = 0;
 
     Reverb() {
@@ -174,13 +182,13 @@ struct Reverb {
         Params q;
         q.in_lp = Design(0, int(p[1]), p[11], 48000);
         int refl = al(int(p[6] * 24000)), rev = int(p[8] * 24000), echo = int(f * 24000), prev = 0;
-        q.refl = tap(refl);
+        q.delay[kReflections] = tap(refl);
         q.late = Lin(p[7] + p[0]);
         for (int k = 0; k < 4; k++) {
             q.early[k] = Lin(p[5] + p[0]) * kGain[k];
-            q.tap[k] = tap(refl + al(int(rev * kTap[k])));
-            q.in[k] = tap(refl + al(rev) + kInput[k]);
-            q.comb[k] = tap(std::min(al(int((p[8] * kComb[k] + kCombBase[k]) * 24000)), kLen[4 + k] - 1));
+            q.delay[kTaps + k] = tap(refl + al(int(rev * kTap[k])));
+            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = tap(refl + al(rev) + kInput[k]);
+            q.delay[kCombs + k] = tap(std::min(al(int((p[8] * kComb[k] + kCombBase[k]) * 24000)), kLen[4 + k] - 1));
             q.loop_lp[k] = loop(kLen[8 + k]);
             // echo times count from the input, a stage of the chain holds 250 ms
             int a = al(int(f * kChain[k] * 24000)), b = al(int(f * kChain[4 + k] * 24000)), m = std::max(a, b) - prev;
@@ -189,16 +197,35 @@ struct Reverb {
             q.chain[k * 2 + 1] = tap(r ? al(int((b - prev) * r)) : b - prev);
             prev = b;
         }
-        q.echo = tap(std::min(al(echo), 23999));
+        q.delay[kEchoes] = q.delay[kEchoes + 1] = tap(std::min(al(echo), 23999));
         for (int k = 0; k < 3; k++) q.chain_lp[k] = loop(echo >> 2);
         q.echo_lp[0] = q.echo_lp[1] = loop(echo);
         for (int k = 0; k < 8; k++) q.diff[k] = d * kSign[k];
         q.rest = d > 0 ? 1 - d : -1;
         q.cross = 0.2f * d;
-        // a change fades out, swaps, fades in
-        (on ? next : now) = q;
-        pending = on;
+        // filters, diffusion and chain change at once, gains and the other delays follow in Step
+        next = q;
+        if (on) {
+            std::copy(now.delay, now.delay + kMoved, q.delay);
+            std::copy(now.early, now.early + 4, q.early);
+            q.late = now.late;
+            change = 0;
+        }
+        now = q;
         on = true;
+    }
+    // before each frame of a change: the gains glide, the delays move one at a time
+    void Step() {
+        if (change == kMoved * kMoveFrames) return;
+        for (int k = 0; k < 4; k++) now.early[k] = next.early[k] + kGlide * (now.early[k] - next.early[k]);
+        now.late = next.late + kGlide * (now.late - next.late);
+        moving = change / kMoveFrames;
+        switch (change++ % kMoveFrames) {
+            case 0: fade = 127 / 128.0f, slope = -1 / 128.0f; break;
+            case 8: slope = 1 / 128.0f; break;
+            case 9: now.delay[moving] = next.delay[moving]; break;
+            case 16: fade = 1, slope = 0; break;
+        }
     }
     // The parameter block the library writes from state word 70, which the image ships filled in: delays in samples
     // times 4, gains as 24 bit fractions, early and late gains as 16 bit fractions, poles as a, b, z
@@ -207,11 +234,11 @@ struct Reverb {
         auto delay = [&](uint32_t i) { return word(i) >> 2; };
         auto pole = [&](uint32_t i) { return Pole{Frac(word(i)), Frac(word(i + 1))}; };
         Params q;
-        q.refl = delay(70);
+        q.delay[kReflections] = delay(70);
         for (int k = 0; k < 4; k++) {
-            q.tap[k] = delay(71 + k);
-            q.in[k] = (delay(75) + kInput[k] + 3) & ~3u;
-            q.comb[k] = delay(84 + k);
+            q.delay[kTaps + k] = delay(71 + k);
+            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = (delay(75) + kInput[k] + 3) & ~3u;
+            q.delay[kCombs + k] = delay(84 + k);
             q.early[k] = word(99 + k) / 65536.0f;
             q.loop_lp[k] = pole(119 + k * 3);
         }
@@ -219,7 +246,7 @@ struct Reverb {
             q.chain[k] = delay(76 + k);
             q.diff[k] = Frac(word(89 + k));
         }
-        q.echo = delay(88);
+        q.delay[kEchoes] = q.delay[kEchoes + 1] = delay(88);
         q.rest = Frac(word(97));
         q.cross = Frac(word(98));
         q.late = word(103) / 65536.0f;
@@ -233,20 +260,23 @@ struct Reverb {
     // one 24 kHz sample in, front left, front right, back left, back right out
     void Frame(float x, float o[4]) {
         static const float kFeed[4] = {-0.4f, 0.4f, -0.4f, -0.4f};
+        static const uint8_t kLine[kMoved] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 12, 13};  // each delay's
         Params& q = now;
         Line* l = line;
-        float t = l[0].At(q.refl), e[4], in[4], c[8], u[4], sum = 0;
+        float d[kMoved], e[4], c[8], u[4], sum = 0;
+        for (uint32_t k = 0; k < kMoved; k++) d[k] = l[kLine[k]].At(q.delay[k]);
+        d[moving] *= fade;
+        fade += slope;
         for (int k = 0; k < 4; k++) {
-            e[k] = t + l[0].At(q.tap[k]) + kFeed[k] * l[4 + k].At(q.comb[k]);
-            in[k] = l[0].At(q.in[k]);
+            e[k] = d[kReflections] + d[kTaps + k] + kFeed[k] * d[kCombs + k];
             c[k * 2] = l[k].At(q.chain[k * 2]);
             c[k * 2 + 1] = l[k].At(q.chain[k * 2 + 1]);
         }
         // the echoes, front and back
         float sa = c[1] + c[2] + c[4] + c[7], sb = c[0] + c[3] + c[5] + c[6];
-        float ea = q.rest * sa + l[12].At(q.echo), eb = q.rest * sb + l[13].At(q.echo);
+        float ea = q.rest * sa + d[kEchoes], eb = q.rest * sb + d[kEchoes + 1];
         for (int j = 0; j < 4; j++)
-            sum += u[j] = l[8 + j].At(0) + q.diff[j * 2] * in[j & 1 ? 2 : 0] + q.diff[j * 2 + 1] * in[j & 1 ? 3 : 1];
+            sum += u[j] = l[8 + j].At(0) + q.diff[j * 2] * d[kInputs + j * 2] + q.diff[j * 2 + 1] * d[kInputs + j * 2 + 1];
         for (int j = 0; j < 4; j++) {
             o[j] = q.early[j] * e[j] + q.late * u[j] + q.late * 0.5f * (j < 2 ? ea : eb);
             l[4 + j].Put(e[j]);
@@ -260,19 +290,10 @@ struct Reverb {
     // the input at 48 kHz, halved, filtered, every second sample run; each output sample is added twice
     void Run(const Buffer& in, Buffer* out[4], uint32_t n) {
         for (uint32_t i = 0; on && i < n; i++) {
+            if (tick % (kSamples * 2) == 0) Step();
             float x = now.in_lp.Run(in[i] * 0.5f);
-            if (!(tick++ & 1)) {
-                if (pending && (fade -= 1 / 128.0f) <= 0) {
-                    now = next;
-                    pending = false;
-                    fade = 0;
-                } else if (!pending) {
-                    fade = std::min(fade + 1 / 128.0f, 1.0f);
-                }
-                float o[4];
-                Frame(x, o);
-                for (int k = 0; k < 4; k++) held[k] = o[k] * fade;
-            }
+            if (!(tick & 1)) Frame(x, held);
+            tick++;
             for (int k = 0; k < 4; k++) (*out[k])[i] = Limit((*out[k])[i] + held[k]);
         }
     }
