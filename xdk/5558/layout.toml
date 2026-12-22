@@ -1,0 +1,54 @@
+# XDK 5558 library data layouts the runtime reads or writes. Each value is proven by the Default.xbe
+# (Deus Ex: Invisible War) code at the address given. Render state numbers match 5849, device offsets do not.
+[layout]
+# D3D8 CDevice at D3D_Device 0x5F5000; its miniport is at +0x1C18 (D3DDevice_SetGammaRamp 0x5D3A03)
+CDevice_Push              = 0x0    # D3DDevice_SetTexture 0x5D5F92 reads it
+CDevice_PushThreshold     = 0x4    # D3DDevice_SetTexture 0x5D5F95 compares the push pointer with it
+CDevice_BaseVertex        = 0x1C   # D3DDevice_SetIndices 0x5D6209 stores BaseVertexIndex
+CDevice_IndexBuffer       = 0x79C  # D3DDevice_SetIndices 0x5D61DA reads the old one
+CDevice_ZScale            = 0x944  # D3DDevice_GetViewportOffsetAndScale 0x5D8CB4 scales the Z range by it
+CDevice_SuperSampleX      = 0x958  # D3DDevice_GetViewportOffsetAndScale 0x5D8C0E scales viewport X by it
+CDevice_SuperSampleY      = 0x95C  # D3DDevice_GetViewportOffsetAndScale 0x5D8C30 scales viewport Y by it
+CDevice_Transforms        = 0xC50  # D3DDevice_SetTransform 0x5D3B26 copies 16 dwords to +0xC50 + type * 64
+CDevice_Textures          = 0xF78  # D3DDevice_SetTexture 0x5D5F50 reads [stage]
+CDevice_Palettes          = 0xF88  # D3DDevice_SetPalette 0x5D612D reads [stage]
+CDevice_ReportPages       = 0x7D0  # D3DDevice_GetVisibilityTestResult 0x5D3F25 reads [index >> 8]
+CDevice_RenderTarget      = 0x19F4 # D3DDevice_GetRenderTarget2 0x5D5886 returns it
+CDevice_Depth             = 0x19F8 # D3DDevice_GetDepthStencilSurface2 0x5D58A6 returns it
+CDevice_BackBuffer        = 0x1A04 # D3DDevice_GetBackBuffer2 0x5D5190 returns [index]
+CDevice_FrontBuffer       = 0x1A08 # D3DDevice_GetBackBuffer2 0x5D5175, index -1 taken as 1
+CDevice_SwapCount         = 0x2468 # D3DDevice_Swap 0x5E8590 increments it
+CDevice_Size              = 0x2490 # Direct3D_CreateDevice 0x5E783B clears 0x924 dwords of the device on failure
+CDevice_Flags             = 0x8    # Direct3D_CreateDevice 0x5E7813 stores them (0x5F5008)
+CDevice_Time              = 0x2C   # D3D_KickOffAndWaitForIdle 0x5DB9F5 reads it
+CDevice_PixelShader       = 0x780  # D3DDevice_SetPixelShader 0x5E6DD8 stores the handle
+CDevice_VertexShader      = 0x790  # D3DDevice_SetVertexShader 0x5D84BE stores the FVF shader object 0x5F7668
+CDevice_VertexShaderHandle = 0x794 # D3DDevice_SetVertexShader 0x5D84C4 stores the handle
+CDevice_BackBufferScale   = 0x968  # the frame buffer init 0x5DC2AB stores the X scale, 0x5DC2C4 the Y scale at +4
+CDevice_Viewport          = 0xED0  # D3DDevice_SetViewport 0x5D5A70 stores X
+CDevice_ScreenSpaceOffset = 0xEE8  # D3DDevice_SetScreenSpaceOffset 0x5D6E83 stores x
+CDevice_AutoDepth         = 0x1A10 # the frame buffer init 0x5DC3AA stores it, D3D_InitDefaultState 0x5DC037 reads it
+CDevice_VBlankCallback    = 0x1DA8 # D3DDevice_SetVerticalBlankCallback 0x5D3F8A stores it
+CDevice_VBlankEvent       = 0x1DAC # D3DDevice_BlockUntilVerticalBlank 0x5D3FD7 waits on it
+CDevice_DisplayFlags      = 0x1DCC # the mode set 0x5DE49F stores miniport + 0x1B4
+CDevice_VBlankCount       = 0x1DD8 # the vertical blank handler 0x5DED51 stores miniport + 0x1C0
+CDevice_Field             = 0x1DE8 # the vertical blank handler 0x5DEDB4 stores the field at miniport + 0x1D0
+CDevice_GammaRamps        = 0x1DF4 # D3DDevice_SetGammaRamp 0x5D3A33 writes miniport + 0x1DC + index * 0x300
+CDevice_GammaPending      = 0x23F4 # D3DDevice_SetGammaRamp 0x5D3A61 sets [miniport + 0x7DC + index * 4]
+# D3D8 globals
+DirtyFlags_Texture        = 0x4800 # D3DDevice_SetTexture 0x5D5FC7 ors it into D3D_DirtyFlags
+TextureState_Stage        = 32     # D3DDevice_SetTextureStageStateNotInline 0x5D984B: [stage * 32 + type] dwords
+Stream_Size               = 12     # D3DDevice_SetStreamSource 0x5D7EEA indexes the stream table by n * 12
+Stream_Stride             = 0x0    # D3DDevice_SetStreamSource 0x5D7F32 stores Stride
+Stream_Buffer             = 0x8    # D3DDevice_SetStreamSource 0x5D7F38 stores the vertex buffer
+PixelShader_Definition    = 0x8    # D3DDevice_CreatePixelShader 0x5E6934 stores the definition pointer
+# DSOUND
+CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x621B68 stores the first vtable 0x6C4438
+CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x621B61 stores the second vtable 0x6C4428
+EffectsImage_Skip0        = 0x804  # 0x6256E4 adds this dword count
+EffectsImage_Skip1        = 0x80C  # 0x6256DE loads this dword count
+EffectsImage_Desc         = 0x818  # 0x6256ED: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
+# XAPI XPP device type record
+XPP_Current               = 0x0    # XGetDeviceChanges 0x65CB71 reads it
+XPP_Changed               = 0x4    # XGetDeviceChanges 0x65CB50 tests it, 0x65CB91 clears it
+XPP_Previous              = 0x8    # XGetDeviceChanges 0x65CB95 copies Current into it
