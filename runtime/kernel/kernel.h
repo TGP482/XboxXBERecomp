@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -170,7 +171,14 @@ ThreadRef CurrentRef();
 void StartHostThread(const char* name, std::function<void(X86Context&)> fn);
 void RunDpcs(X86Context& ctx);
 void InitKernelData();
+// return addresses found in the stack's first words, the cheapest way to place a guest event
+struct StackEntry {
+    uint32_t offset;  // from esp
+    uint32_t returns_to;
+};
+std::vector<StackEntry> GuestStack(const X86Context& ctx, int words);
 void LogGuestStack(X86Context& ctx, int words);
+void WriteState(const std::filesystem::path& dir);  // F3: threads.txt, memory.txt and memory.bin
 X86Context& CurrentContext();
 ThreadRef CreateThread(uint32_t stack_size, uint32_t tls_size, uint32_t system_routine, uint32_t start_routine,
                        uint32_t start_context, bool suspended);
@@ -182,6 +190,7 @@ void SuspendPoint();           // blocks the current thread while it is suspende
 bool RunApcs(Thread& t);
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3);
 std::vector<ThreadRef> Threads();
+std::vector<ObjectRef> WaitsOn(const Thread& t);  // what its kernel wait blocks on, empty while it runs
 
 // files
 void MountDefaults(const std::string& game_dir, const std::string& data_dir);

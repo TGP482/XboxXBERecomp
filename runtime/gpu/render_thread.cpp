@@ -27,6 +27,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/capture.h"
 #include "gpu/simple_dirty.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -127,6 +128,7 @@ public:
     }
 
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
+        if (g_calls) NoteDraw(s, prim, count);
         auto t = Clock::now();
         SendState(s);
         Cmd c{Op::Draw};
@@ -149,6 +151,10 @@ public:
     }
 
     void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) override {
+        if (g_calls) {
+            g_calls.Add("clear rt %08X ds %08X flags %X colour %08X z %g stencil %u", s.rt.data, s.zs.data, flags, color, z,
+                        stencil);
+        }
         auto t = Clock::now();
         SendState(s);
         Cmd c{Op::Clear};
@@ -171,6 +177,7 @@ public:
     // rects and points are taken now; the copy itself, CPU or GPU, runs in order like the console's
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points,
               float src_kx, float src_ky) override {
+        if (g_calls) g_calls.Add("copy %08X to %08X rects %u", src.data, dst.data, count);
         auto t = Clock::now();
         Cmd c{Op::Copy};
         c.a = count;
@@ -190,8 +197,15 @@ public:
     }
 
     void Present(const Surface& front) override {
+        bool capture = !g_calls && g_capture.exchange(false);
+        if (g_calls) FinishCalls(front);
+        if (capture) {
+            g_capture_dir = CaptureFolder();
+            g_calls.Open(g_capture_dir);
+        }
         auto t = Clock::now();
         Cmd c{Op::Present};
+        c.a = capture;
         c.s1 = front;
         c.s1.header = Header(front.header);
         cur_->cmds.push_back(c);
@@ -215,6 +229,7 @@ public:
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
 
     void SyncLate(uint32_t data) override {
+        if (g_calls) g_calls.Add("lock of %08X without a wait", data);
         if (!inner_->DeliverLate(data)) {
             if (diag::Perf()) LOG_FIRST(16, "render thread: no finished copy of %08X for a NOOVERWRITE lock, reading it back now", data);
             written_.insert(data);
@@ -226,6 +241,7 @@ public:
     }
 
     void Flush() override {
+        if (g_calls) g_calls.Add("wait until the gpu is idle");
         cur_->cmds.push_back(Cmd{Op::Flush});
         Wait(Submit(), WaitFor::Flush, "flush");
     }
@@ -237,8 +253,12 @@ public:
         cur_->cmds.push_back(c);
     }
 
-    void ClearReport() override { cur_->cmds.push_back(Cmd{Op::ClearReport}); }
+    void ClearReport() override {
+        if (g_calls) g_calls.Add("visibility count cleared");
+        cur_->cmds.push_back(Cmd{Op::ClearReport});
+    }
     void GetReport(uint32_t report) override {
+        if (g_calls) g_calls.Add("visibility count to %08X", report);
         Cmd c{Op::GetReport};
         c.a = report;
         cur_->cmds.push_back(c);
@@ -257,6 +277,19 @@ public:
     }
 
 private:
+    // named as the renderer's draw lines in frame.txt
+    void NoteDraw(const State& s, uint32_t prim, uint32_t count) {
+        g_calls.Add("draw rt %08X ds %08X prim %u count %u vs %08X ps %08X", s.rt.data, s.zs.data, prim, count, s.vs_handle,
+                    s.ps ? s.ps->handle : 0);
+    }
+
+    // the title stands still here with the frame's calls made, so its memory is what they were made from
+    void FinishCalls(const Surface& front) {
+        g_calls.Add("present %08X", front.data);
+        g_calls.Close();
+        kernel::WriteState(g_capture_dir);
+    }
+
     // on the title's thread with the render thread idle: the title's own calls to inner_ (DeliverLate, WaitGpuFrame)
     // are on this thread too
     void SwapRenderer() {
@@ -342,6 +375,7 @@ private:
     void ReadBack(uint32_t data, bool late) {
         // only surfaces the GPU wrote since the last read-back hold anything newer than guest memory
         if (!written_.erase(data)) return;
+        if (g_calls) g_calls.Add("wait for what was drawn to %08X", data);
         (late ? g_perf_sync_late : g_perf_sync_block)++;
         if (diag::Perf() && logged_.insert(uint64_t(data) << 1 | (late ? 1 : 0)).second)
             LOGI("render thread: read-back of %08X for %s", data, late ? "a NOOVERWRITE lock without a finished copy" : "a lock / BlockOnResource");
@@ -538,7 +572,11 @@ private:
             case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c, c.f, c.g); break;
-            case Op::Present: inner_->Present(c.s1); break;
+            case Op::Present:
+                if (c.a) g_capture = true;
+                inner_->Present(c.s1);
+                if (c.a) g_capture = false;  // a renderer already capturing leaves it
+                break;
             case Op::Sync: inner_->Sync(c.a, 0); break;
             case Op::RecordLate: inner_->RecordLate(c.a); break;
             case Op::Flush: inner_->Flush(); break;

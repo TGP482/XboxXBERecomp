@@ -12,6 +12,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "gpu/capture.h"
 #include "gpu/ext.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -233,12 +234,6 @@ Perf g_perf;
 
 // F3 always captures: under XBE_CAPTURE_DIR when set, captures beside the exe otherwise
 bool CaptureOn() { return true; }
-
-namespace {
-std::filesystem::path CaptureRoot() {
-    return diag::CaptureDir().empty() ? std::filesystem::path("captures") : diag::CaptureDir();
-}
-}  // namespace
 
 float Bits(uint32_t v) {
     float f;
@@ -876,12 +871,8 @@ void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::s
 }  // namespace
 
 void StartCapture(CaptureLog& cap) {
-    SYSTEMTIME tm;
-    GetLocalTime(&tm);
-    char stamp[32];
-    snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
     std::error_code ec;
-    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / CaptureRoot() / stamp, ec);
+    cap.dir = g_capture_dir.empty() ? CaptureFolder() : g_capture_dir;
     std::filesystem::create_directories(cap.dir, ec);
     cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
     cap.i = cap.rt = 0;

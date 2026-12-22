@@ -84,6 +84,19 @@ void Decommit(uint32_t va, uint32_t size) {
 
 bool IsCommitted(uint32_t va) { return InPhysical(va) || g_committed[va >> 12] != 0; }
 
+void EachCommitted(const std::function<void(uint32_t va, uint32_t size)>& run) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    uint32_t first = 0;
+    // nothing lies past the write combined view, physical memory again
+    for (uint32_t va = kUserLow; va <= kWriteCombineBase; va += kPage) {
+        bool on = va < kWriteCombineBase && IsCommitted(va);
+        if (on && !first) first = va;
+        if (on || !first) continue;
+        run(first, va - first);
+        first = 0;
+    }
+}
+
 // first fit allocator over a guest range
 class Ranges {
 public:

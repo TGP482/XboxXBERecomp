@@ -81,7 +81,7 @@ inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_wai
 inline std::atomic<uint64_t> g_perf_wait_kind_ns[6];  // read-back, resource, fence, flush, copy, next frame
 inline std::atomic<uint64_t> g_perf_sync_late{0}, g_perf_sync_block{0};  // read-backs the title waited for, by cause
 
-// F3: save the next frame, every draw and target, under diag::CaptureDir
+// F3: save the next frame, every draw and target; stays set while the title presents nothing
 inline std::atomic<bool> g_capture{false};
 
 }  // namespace gpu

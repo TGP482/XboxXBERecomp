@@ -9,6 +9,8 @@ namespace kernel {
 
 struct Waiter {
     std::condition_variable cv;
+    const Thread* thread = nullptr;
+    const std::vector<ObjectRef>* objs = nullptr;
 };
 
 namespace {
@@ -53,6 +55,8 @@ struct Queued {
         for (auto& o : objs) {
             if (o) o->waiters.push_back(&w);
         }
+        w.thread = Current();
+        w.objs = &objs;
         g_waiters.push_back(&w);
         on = true;
     }
@@ -267,6 +271,18 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
             queued.w.cv.wait_for(lock, milliseconds(50));
         }
     }
+}
+
+std::vector<ObjectRef> WaitsOn(const Thread& t) {
+    std::lock_guard<std::mutex> lock(g_dispatch);
+    std::vector<ObjectRef> out;
+    for (const Waiter* w : g_waiters) {
+        if (w->thread != &t) continue;
+        for (const ObjectRef& o : *w->objs) {
+            if (o) out.push_back(o);
+        }
+    }
+    return out;
 }
 
 uint32_t Wait(const std::vector<ObjectRef>& objs, bool wait_all, int64_t timeout, bool alertable) {

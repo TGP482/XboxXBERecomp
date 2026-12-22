@@ -217,16 +217,21 @@ uint32_t CallGuest(X86Context& ctx, uint32_t fn, const uint32_t* args, size_t co
 }  // namespace kernel
 
 namespace kernel {
-// return addresses found on the guest stack, the cheapest way to place a guest event
+std::vector<StackEntry> GuestStack(const X86Context& ctx, int words) {
+    std::vector<StackEntry> out;
+    for (int i = 0; i < words; i++) {
+        uint32_t offset = uint32_t(i) * 4;
+        if (!mem::IsCommitted(ctx.esp + offset)) break;
+        uint32_t v = R32(ctx.esp + offset);
+        if (dispatch::InCode(v)) out.push_back({offset, v});
+    }
+    return out;
+}
+
 void LogGuestStack(X86Context& ctx, int words) {
     LOGE("  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X", ctx.eax, ctx.ecx, ctx.edx, ctx.ebx,
          ctx.esp, ctx.ebp, ctx.esi, ctx.edi);
-    for (int i = 0; i < words; i++) {
-        uint32_t a = ctx.esp + uint32_t(i) * 4;
-        if (!mem::IsCommitted(a)) break;
-        uint32_t v = R32(a);
-        if (dispatch::InCode(v)) LOGE("  [esp+%03X] %08X", i * 4, v);
-    }
+    for (const StackEntry& e : GuestStack(ctx, words)) LOGE("  [esp+%03X] %08X", e.offset, e.returns_to);
 }
 }  // namespace kernel
 

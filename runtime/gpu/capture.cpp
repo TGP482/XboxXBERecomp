@@ -1,0 +1,57 @@
+#include "gpu/capture.h"
+
+#include <cstdarg>
+#include <system_error>
+#include <utility>
+
+#include "app/app.h"
+#include "core/diag.h"
+#include "kernel/kernel.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+namespace gpu {
+
+std::filesystem::path CaptureFolder(const std::string& prefix) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%02u%02u%02u", t.wHour, t.wMinute, t.wSecond);
+    std::filesystem::path root = diag::CaptureDir();
+    if (root.empty()) root = "captures";
+    std::error_code ec;
+    return std::filesystem::weakly_canonical(app::ExeDir() / root / (prefix + stamp), ec);
+}
+
+void CallLog::Open(const std::filesystem::path& dir) {
+    Close();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    out_ = _wfopen((dir / "calls.txt").c_str(), L"w");
+    calls_ = 0;
+}
+
+void CallLog::Close() {
+    if (out_) std::fclose(std::exchange(out_, nullptr));
+}
+
+void CallLog::Add(const char* fmt, ...) {
+    std::fprintf(out_, "%04u ", calls_++);
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(out_, fmt, args);
+    va_end(args);
+    constexpr int kStackWords = 64;
+    if (kernel::Thread* t = kernel::Current(); t && t->ctx) {
+        std::fprintf(out_, " | thread %X", t->id);
+        for (const kernel::StackEntry& e : kernel::GuestStack(*t->ctx, kStackWords)) {
+            std::fprintf(out_, " %08X", e.returns_to);
+        }
+    }
+    std::fputc('\n', out_);
+}
+
+}  // namespace gpu

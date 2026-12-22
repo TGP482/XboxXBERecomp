@@ -82,7 +82,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
-- **Diagnostics** - Logs frame timing with `XBE_PERF`, captures a frame with F3 when `XBE_CAPTURE_DIR` is set and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`.
+- **Diagnostics** - Logs frame timing with `XBE_PERF`, captures a frame with F3 (draws, textures, Direct3D calls, threads and memory), into `XBE_CAPTURE_DIR` when set, and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`.
 
 ## Credits
 
