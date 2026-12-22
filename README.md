@@ -1,6 +1,5 @@
 # Xbox XBE Recomp
-
-A tool for creating unofficial native PC ports of original Xbox games. Games are statically recompiled from their x86 XBE into native 64 bit Windows executables. The game's x86 code is translated to C++ ahead of time. The Xbox kernel and the XDK libraries (Direct3D 8, DirectSound, XAPI, XNet) are implemented at the API level on Windows. Everything is drawn with a native Direct3D 12, Direct3D 11 or Vulkan renderer and played through XAudio2.
+A tool for creating unofficial native PC ports of original Xbox games via static recompilation. The game's x86 code is translated to C++ ahead of time and built into a 64 bit Windows executable, the Xbox kernel, Direct3D and DirectSound calls are implemented on Windows, and everything is drawn with Direct3D 12, Direct3D 11 or Vulkan and played through XAudio2.
 
 For Xbox 360 games, see [Xbox 360 XEX Recomp](https://github.com/TGP482/Xbox360XEX-Recomp).
 
@@ -14,79 +13,105 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
 > This project does not include any game assets. You must provide the files from your own legally acquired copy of the game to install or build.
 
 ## Installation
+This tool is for making your own port. If you just want to play one, use the links above.
 
-- Put this repository in your game repository as `sdk/`. This can be a copy or a submodule.
-- In the game's `CMakeLists.txt`:
-   ```cmake
-   include(sdk/cmake/XbeRecomp.cmake)
-   file(GLOB XBE_HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
-   list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/game/")
-   add_xbe_image(MyGame default.xbe game.toml 128 game)
-   ```
-- Build with Clang and Ninja (`clang++`, `-fuse-ld=lld`). Zydis, toml++, Dear ImGui and SDL3 are fetched by CMake.
+- Copy the `templates/game` folder to a new repository. It has everything needed to start a port.
+- Place this repository inside it as `sdk`, or beside it as `XboxXBE-Recomp`. If neither is there, it's downloaded when you build.
 
 ## Game Setup
+### 1. Name Your Port
+- Set `GAME_TITLE`, `GAME_XBE` and `GAME_EXE` at the top of `build.bat`, and `GAME_EXE` in `release.bat`.
+- Use the same exe and xbe names in the `add_xbe_image` line of `CMakeLists.txt`.
+- Fill in `src/common/game_info.cpp`, which holds the window title, file names and the game's own settings.
 
-1. Copy `templates/game` to a new repository and put this SDK in it as `sdk/`. Set `GAME_TITLE`, `GAME_XBE` and `GAME_EXE` at the top of `build.bat` (`GAME_EXE` in `release.bat` too), and the target and xbe in `add_xbe_image` in `CMakeLists.txt`.
-2. Put the game's XBE and its data folders in the `assets` folder. No game files, keys or generated code belong in any repository.
-3. Run `xbe_symbols`, which `build.bat` does on the first build:
-   ```
-   xbe_symbols assets\default.xbe sdk\xdk --library MyGame.dll --out config\game.toml
-   ```
-   This prints the XBE's library versions, picks `xdk/<build>/signatures.toml` and finds the XDK functions and data the host replaces, then writes the config: `[xbe]` with a partition count and the code sections, the `layout.toml` include, `[symbols]` and `[data]`. Misses and ambiguous names are listed and left at 0, which become trapping stubs. It stops when no `signatures.toml` exists for the XBE's build.
-4. Fill in `app::kGame` in `src/common/game_info.cpp`: title, window name, log and settings file names, splash, the xbe to exe table, game options, and the hooks for loading, the window, drawing and the pads.
-5. Game hooks go in `src/game`. Define `X86_FUNC(sub_XXXXXXXX)` to replace a recompiled function, and call `__imp__sub_XXXXXXXX` to reach the original. `python sdk/tools/symbols/xbe2pe.py config/game.toml game.exe` writes a flat PE with the recompiled functions as exports for Ghidra.
-6. Run `build.bat`. One game repo can build several images, one config and `add_xbe_image` each; `--name` sets the config's `generated/<name>`, which is the folder argument of `add_xbe_image`.
+### 2. Add the Required Game Files
+Place your extracted game data files in the `assets` folder, with the game's `.xbe` and its folders beside it. Never upload game files, keys or generated code to your repository.
 
-A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
+> [!NOTE]
+> Building does not support the ISO format, so the files must be extracted. ISOs only work for playing.
+
+### 3. Install Dependencies
+Install [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) and select the following **Workloads** and **Individual components**:
+- Desktop development with C++
+- C++ Clang tools for Windows
+- C++ CMake tools for Windows
+
+> [!TIP]
+> `build.bat` offers to install the Clang and CMake components for you if they're missing.
+
+### 4. Build the Project
+- Run `build.bat`. The first build recompiles the entire game and can take 30 to 90 minutes on weaker systems.
+- The first build also runs `xbe_symbols`, which finds the Xbox library functions in your game and writes them to `config\game.toml`. Any it couldn't find are listed and set to 0, and the game stops with an error if it calls one. You can fill these in by hand.
+- When it finishes, run the exe in `out\build\release`.
+
+### 5. Change the Game's Code
+Changes to the game go in `src/game`.
+
+- Define `X86_FUNC(sub_XXXXXXXX)` to replace the function at that address, and call `__imp__sub_XXXXXXXX` to run the original.
+- Add a `[[hook]]` to the config to call your own code at any instruction.
+- To look through the game in Ghidra, run `python sdk/tools/symbols/xbe2pe.py config/game.toml game.exe` after a build. This makes an exe Ghidra can open, with the recompiled functions already marked.
+
+### Games With More Than One XBE
+Give each `.xbe` its own config and `add_xbe_image` line. Run `xbe_symbols` with `--name` to set the folder its generated code goes in, which is also the last value in `add_xbe_image`.
+
+### Supported XDK Versions
+Games built with the following XDK versions are supported: 3911, 4039, 4134, 4361, 4432, 4531, 4627, 4721, 4831, 4928, 5028, 5120, 5233, 5344, 5455, 5558, 5659, 5788 and 5849.
+
+Any other version needs its own folder in `xdk`, with a `layout.toml` and a `signatures.toml`. The signatures are made from a game with a finished config:
+```
+xbe_symbols --sign config/game.toml --out sdk/xdk/<version>/signatures.toml
+```
+Signatures only store the length and hash of each function, never any library code.
 
 ## Features
-
-### Recompiler
-- **Function Discovery** - Finds every function in the XBE by following direct calls, code pointers and the gaps between known functions.
-- **Jump Tables** - Resolves switch tables of every form the Xbox compiler writes, including byte indexed and backwards tables, memcpy tables and copy sleds.
-- **C++ Exceptions** - Supports C++ exceptions, with try and catch blocks working as on the Xbox.
-- **x87, SSE and MMX** - Translates x87, SSE and MMX instructions, with the x87 register stack tracked at run time.
-- **Overridable Functions** - Makes every recompiled function replaceable, allowing a game to override any of them without editing generated code.
-- **Instruction Hooks** - Adds `[[hook]]`, which calls a game function before or after any instruction, and can return from or jump within the function.
-- **Analysis Overrides** - Adds `[[function]]`, `[[switch]]` and `[xbe] data_ranges` to add functions, set switch targets and mark data the analysis gets wrong.
-- **Incremental Builds** - Only rewrites generated files when their content changes, keeping rebuilds fast.
-- **Game Code on the Player's PC** - Builds the recompiled code into `<exe>.dll` on the first start of a release, from the player's own XBE, with the bundled recompiler, Clang and LLD behind a progress window. A release ships no game code.
-- **XDK Signatures** - Finds the XDK functions and data in a new game automatically and writes its config.
-- **LTCG Libraries** - Supports games built with link time code generation, where library functions take their arguments in registers.
-
-### CPU and Kernel
-- **Guest Calls** - Adds indirect calls and host calls into game code, with the Xbox's 733 MHz timer and Pentium III CPUID.
-- **x87 Precision** - Follows the game's x87 precision setting, giving the same results as on the Xbox.
-- **CRT Math** - Computes the game's math functions on the host, fixing math that returned invalid results at random.
-- **Kernel** - Implements threads, waits, files, memory, crypto and EEPROM settings, with game files read from host folders or a disc image.
-- **Image Switching** - Relaunches into the matching executable when the game loads another XBE, keeping the window on screen without a gap.
+### Display
+- **Monitor** - Picks the monitor the game shows on, for Fullscreen and Borderless (and where Windowed opens). Lists every connected monitor by its Windows number and desktop resolution.
+- **Display Mode** - Switch between Fullscreen, Borderless and Windowed.
+- **Resolution** - Lists every mode your monitor reports and defaults to your desktop resolution, replacing the original 640x480 resolution.
+- **Render Resolution** - Renders the game at 20% to 200% of the output resolution, allowing supersampling or downscaling independent of the window size.
+- **V-Sync** - Reduces screen tearing.
+- **HDR Output** - Enables HDR10 output on displays with Windows HDR turned on, detected automatically. Highlights extend up to the display's peak brightness.
+- **Max Frame Rate** - Caps the frame rate to your monitor's refresh rate or a custom value, or removes the cap entirely.
 
 ### Graphics
-- **Direct3D 8** - Implements Direct3D 8 as the XDK does it, including immediate mode draws, palettes, gamma ramps and Direct3D code built into the game.
-- **Native Direct3D 12, Direct3D 11 and Vulkan Renderers** - Translates the Xbox's vertex programs, pixel combiners and fixed function pipeline to HLSL, with rendering on its own thread. The `renderer` setting picks one and switches it while the game runs. By default it is the best one for the PC, and one that fails falls back to the others.
-- **Renderer Extensions** - Allows a game to change render targets, add passes and add to the generated shaders through `gpu::Extension`, set with `gpu::SetExtension` from `GameInfo::init`.
+- **Renderer** - Choose between DirectX 12, DirectX 11 and Vulkan, which can be switched while the game is running. Defaults to the best one for your PC, and falls back to another if it fails to start.
+- **Anisotropic Filtering** - Forces the selected anisotropic filtering level on all textures.
 
-### Audio
-- **DirectSound** - Mixes sound in software through XAudio2, with Xbox ADPCM, streams, mix bins and the effects image.
-- **Audio Output** - Plays in 5.1 surround, stereo or mono.
+### Textures
+- **Texture Replacement** - Replaces the game's textures with the `.dds` or `.png` images in the `textures\replacement` folder beside the exe.
+- **Texture Dumping** - Saves every texture the game uses into the `textures\dumps` folder beside the exe as you play.
+- **Dump Format** - Choose between PNG or DDS, which keeps the original compression and mipmaps.
 
 ### Input
 - **Controller** - Supports Xbox, PlayStation and Switch controllers through SDL3, with hot plugging and rumble.
 
 ### General
-- **Monitor** - Shows the game on any connected monitor, picked with the `monitor` setting.
-- **Disc Images** - Runs the game from an ISO in the `assets` folder, either a whole disc dump or the game partition, or from the extracted data files.
+- **Settings Overlay** - Opened with F10, with every setting above. Your port can give it the game's own colours and add its own pages.
+- **Audio Mode** - Choose between Automatic, which follows your speakers, Mono, Stereo and 5.1 Surround.
+- **ISO Support** - Plays from an ISO in the `assets` folder, or from the extracted data files.
 - **System Link** - System Link can be played over LAN, or by directly connecting to a friend's IP address.
-- **Bink Movies** - Fixes Bink movies playing too fast above 30 FPS and crashing on fast reads, for games that use Bink.
-- **Crash Dumps** - Writes crash dumps to a `CrashDumps` folder beside the exe.
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
-- **Diagnostics** - Logs frame timing with `XBE_PERF`, captures a frame with F3 (draws, textures, Direct3D calls, threads and memory), into `XBE_CAPTURE_DIR` when set, and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`.
+- **Crash Dumps** - Writes crash dumps to a `CrashDumps` folder beside the exe.
+- **Frame Capture** - Press F3 to save everything the game drew in a frame, along with its textures, Direct3D calls, threads and memory. Files go in the `captures` folder, or wherever `XBE_CAPTURE_DIR` points.
+- **Debug Options** - Set `XBE_PERF` to log frame timing, or `XBE_D3D12_DEBUG` to turn on the Direct3D 12 debug layer.
+
+### Recompiler
+- **Automatic Function Search** - Finds the game's functions and switch tables for you. Anything it gets wrong can be corrected in the config with `[[function]]`, `[[switch]]` and `data_ranges`.
+- **Automatic XDK Setup** - Finds the Xbox library functions in a new game and writes its config, including games built with link time code generation.
+- **Full CPU Support** - Translates x87, MMX and SSE code, and C++ exceptions work as they do on the Xbox. x87 precision follows the game's own setting.
+- **Replaceable Functions** - Any function in the game can be replaced or hooked without editing the generated code.
+- **Faster Rebuilds** - Only files that changed are written again, so small config changes don't rebuild the whole game.
+
+### Xbox Support
+- **Kernel** - Implements the threads, files, memory, crypto and EEPROM settings that games use.
+- **Direct3D 8** - Implements Direct3D 8 along with the Xbox's own additions, such as palettes, gamma ramps and push buffers. Vertex programs and pixel combiners are translated to HLSL, and drawing runs on its own thread.
+- **Custom Rendering** - Your port can add its own passes, render targets and shader changes on Direct3D 12 through `gpu::Extension`.
+- **DirectSound** - Implements DirectSound with Xbox ADPCM, streams, mix bins and the game's own reverb and effects.
+- **Switching Between XBEs** - Starts the matching exe when the game loads another `.xbe`, and keeps the picture on screen while it does.
 
 ## Credits
-
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the overridable function layout and instruction hooks this follows.
 - [Zydis](https://github.com/zyantific/zydis) for decoding x86 instructions, [toml++](https://github.com/marzer/tomlplusplus) for the configs, [Dear ImGui](https://github.com/ocornut/imgui) for the settings overlay and [SDL](https://github.com/libsdl-org/SDL) for the window, input and controllers.
 - [xemu](https://github.com/xemu-project/xemu) and [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) as references for the Xbox's hardware and API behaviour. This project does not use emulation or any emulator code.

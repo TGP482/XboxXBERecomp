@@ -11,19 +11,33 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 
 - Put your game files in the `assets` folder. This can be an ISO, or the extracted data files.
 - Run `Game.exe`. The first start compiles the game's code for your PC, this only happens once.
-- Recomp settings can be adjusted in `settings.toml` beside the exe.
+- Recomp settings can be adjusted through the Settings overlay, which is opened with F10 by default.
 
 ## Features
 
 ### Display
-
+- **Monitor** - Picks the monitor the game shows on, for Fullscreen and Borderless (and where Windowed opens). Lists every connected monitor by its Windows number and desktop resolution.
+- **Display Mode** - Switch between Fullscreen, Borderless and Windowed.
+- **Resolution** - Defaults to your desktop resolution, replacing the original 640x480 resolution.
+- **Render Resolution** - Renders the game at 20% to 200% of the output resolution, allowing supersampling or downscaling independent of the window size.
+- **V-Sync** - Reduces screen tearing.
+- **HDR Output** - Enables HDR10 output on displays with Windows HDR turned on, detected automatically. Highlights extend up to the display's peak brightness.
+- **Max Frame Rate** - Caps the frame rate to your monitor's refresh rate or a custom value, or removes the cap entirely.
 
 ### Graphics
+- **Renderer** - Choose between DirectX 12, DirectX 11 and Vulkan.
+- **Anisotropic Filtering** - Forces the selected anisotropic filtering level on all textures.
+
+### Textures
+- **Texture Replacement** - Replaces the game's textures with the .dds or .png images in the textures\replacement folder beside the exe.
+- **Texture Dumping** - Saves every texture the game uses into the textures\dumps folder beside the exe.
+- **Dump Format** - Choose between PNG or DDS, which keeps the original compression and mipmaps.
 
 ### Controller
 Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 
 ### General
+- **Audio Mode** - Plays in 5.1 surround, stereo or mono, picked automatically by default.
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.

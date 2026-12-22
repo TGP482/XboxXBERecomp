@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "app/panel.h"
 
 // what the runtime asks of the game; strings must be set, hooks may stay null
 const app::GameInfo app::kGame = {
@@ -16,8 +17,8 @@ const app::GameInfo app::kGame = {
     .init = nullptr,                      // after the settings load, before the window and boot
     .loaded = nullptr,                    // image in memory, before its entry point runs
     .window = nullptr,                    // the game window is up
-    .message = nullptr,                   // window messages first; true takes one
-    .ui = nullptr,                        // ImGui drawing each frame
-    .pad = nullptr,                       // changes a polled pad
+    .message = app::panel::Message,       // window messages first; true takes one
+    .ui = app::panel::Draw,               // ImGui drawing each frame, the settings panel on F10
+    .pad = app::panel::Pad,               // changes a polled pad
     .rumble = nullptr,                    // changes a rumble before it is set
 };

@@ -1,0 +1,69 @@
+#pragma once
+#include <cstdint>
+
+#include <imgui.h>
+
+namespace input {
+struct Pad;
+}
+
+// The settings panel on F10. A game turns it on with these in its GameInfo: ui = Draw, message = Message, pad = Pad.
+// Its own colours and tabs are given in GameInfo::init
+namespace app::panel {
+
+void Draw(double fps);
+bool Message(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // F10 toggles, Escape closes
+void Pad(int port, input::Pad& pad);  // the game gets no buttons while the panel is open
+
+bool IsOpen();
+void Toggle();
+
+// the Xbox logo's black, green, lime and teal
+struct Colors {
+    ImVec4 background{0.0f, 0.0f, 0.0f, 0.94f};
+    ImVec4 border{0.27f, 0.46f, 0.38f, 0.90f};
+    ImVec4 line{0.27f, 0.46f, 0.38f, 0.45f};
+    ImVec4 text{0.0f, 0.83f, 0.0f, 1.0f};
+    ImVec4 heading{0.73f, 1.0f, 0.0f, 1.0f};  // section titles and the open tab
+    ImVec4 selected{0.12f, 0.25f, 0.18f, 1.0f};
+    ImVec4 tab{0.04f, 0.09f, 0.07f, 1.0f};
+    ImVec4 tab_hovered{0.12f, 0.25f, 0.18f, 1.0f};
+    ImVec4 button{0.06f, 0.14f, 0.10f, 1.0f};
+    ImVec4 button_hovered{0.17f, 0.35f, 0.26f, 1.0f};
+};
+void SetColors(const Colors& colors);
+const Colors& GetColors();
+
+// a page beside RECOMP SETTINGS
+struct Tab {
+    const char* title;
+    void (*draw)();
+    void (*restore)();  // the Defaults button; null leaves out Defaults and Apply
+};
+void AddTab(const Tab& tab);
+
+// What a tab draws with
+
+void Section(const char* title);
+int OptionRow(const char* label, const char* value);  // -1 or 1 when stepped, else 0
+bool ButtonRow(const char* label);                    // true when picked
+void SetHint(const char* text);                       // beside the buttons, for this frame
+
+// for a row drawn by hand: the label on the left, the value and its arrows on the right
+struct RowBox {
+    float row_w;
+    float row_h;
+    float value_w;
+    float block_w;
+    float row_x;
+    float row_y;
+};
+RowBox MeasureRow();
+void RowLabel(const RowBox& box, const char* label);
+void EndRow(const RowBox& box);  // moves the cursor past the row
+
+int Wrap(int index, int step, int count);
+// value clamped to lo to hi, stepped by inc and wrapping around
+int StepRange(int value, int lo, int hi, int inc, int step);
+
+}  // namespace app::panel
