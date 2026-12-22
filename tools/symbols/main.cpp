@@ -71,6 +71,7 @@ struct Sig {
     std::vector<uint32_t> ret;  // stack bytes each ret pops
     uint8_t regs = 0;           // registers read before written, bit per kRegs
     bool shape = false;         // ret and regs are known
+    std::vector<std::string> abi;  // argument locations as in a config's [abi], empty for the usual ones
 };
 
 std::string Regs(uint8_t m) {
@@ -558,6 +559,18 @@ struct SigFile {
     std::set<std::string> names;  // every [symbols] name, with or without a signature
 };
 
+std::vector<std::string> ReadLocations(const toml::array& a) {
+    std::vector<std::string> r;
+    for (auto& e : a) r.push_back(e.value_or(std::string()));
+    return r;
+}
+
+std::string WriteLocations(const std::vector<std::string>& v) {
+    std::string r = "[";
+    for (size_t i = 0; i < v.size(); i++) r += (i ? ", \"" : "\"") + v[i] + "\"";
+    return r + "]";
+}
+
 // callee: [len, hash] or [len, hash, [callees]]
 void ReadCalls(const toml::array& a, Sig& s) {
     for (auto& e : a) {
@@ -597,6 +610,7 @@ Sig ReadSig(const toml::table& t) {
             for (int i = 0; i < kRegCount; i++)
                 if (e.value_or(std::string()) == kRegs[i]) s.regs |= uint8_t(1 << i);
     }
+    if (auto a = t["abi"].as_array()) s.abi = ReadLocations(*a);
     return s;
 }
 
@@ -633,6 +647,7 @@ std::string WriteSig(const Sig& s) {
             if (s.regs >> i & 1) r += std::string(n++ ? ", \"" : "\"") + kRegs[i] + "\"";
         r += "]";
     }
+    if (!s.abi.empty()) r += ", abi = " + WriteLocations(s.abi);
     return r + "}";
 }
 
@@ -683,6 +698,7 @@ struct Config {
     std::map<std::string, uint32_t> data;
     std::map<std::string, uint32_t> xtlid;  // export ids of functions no signing title links
     std::map<uint32_t, std::string> functions;
+    std::map<std::string, std::vector<std::string>> abi;
 };
 
 bool LoadConfig(const fs::path& p, Config& cfg) {
@@ -702,6 +718,9 @@ bool LoadConfig(const fs::path& p, Config& cfg) {
     if (auto s = t["functions"].as_table())
         for (auto& [k, v] : *s)
             cfg.functions[uint32_t(std::stoul(std::string(k.str()), nullptr, 0))] = v.value_or(std::string());
+    if (auto s = t["abi"].as_table())
+        for (auto& [k, v] : *s)
+            if (auto a = v.as_array()) cfg.abi[std::string(k.str())] = ReadLocations(*a);
     return true;
 }
 
@@ -810,6 +829,7 @@ std::map<std::string, uint32_t> SignSymbols(const Title& t, const std::set<std::
         sf.symbols[n] = MakeSig(t, va);
         sf.symbols[n].xtlid = id;
         if (sf.symbols[n].len) t.img.Trace(va, sf.symbols[n].len, sf.symbols[n]);
+        if (auto it = t.cfg.abi.find(n); it != t.cfg.abi.end()) sf.symbols[n].abi = it->second;
         fresh[n] = va;
         origin[n] = t.cp.filename().string();
     }
@@ -974,6 +994,7 @@ std::string SigFileText(SigFile& sf) {
         "# not an image address, a branch target or below 0x40; an address inside .text counts in a library section,\n"
         "# which holds no such pointer. ret = stack bytes its rets pop, regs = registers it reads before it writes\n"
         "# them. A function the bytes do not find is matched by k; ret and regs then show a changed convention.\n"
+        "# abi = where it takes each argument, for a config's [abi], when link time code moved them.\n"
         "# [anchors] functions only used to find data. [data] in = function, insn = instruction index, op = operand,\n"
         "# deref = offsets of the dwords then read in turn, for data behind a table, xtlid = the id .XTLID lists the\n"
         "# address under, used when in finds nothing.\n";
@@ -1291,7 +1312,7 @@ size_t ArgCount(const Sig& s) {
     return args;
 }
 
-// a different ret size or other entry registers than the reference: arguments moved
+// the reference's own argument locations; "?" where the ret size or entry registers differ from it
 std::map<std::string, std::string> CheckConventions(const Image& img, const std::vector<uint32_t>& bounds,
                                                     SigFile& sf, const std::map<std::string, uint32_t>& symbols,
                                                     const std::set<std::string>& loose,
@@ -1310,6 +1331,8 @@ std::map<std::string, std::string> CheckConventions(const Image& img, const std:
         report.push_back("    " + k + " at " + Hex(symbols.at(k)) + " " + Convention(c) +
                          "; reference " + Convention(s));
     }
+    for (auto& [k, va] : symbols)
+        if (va && !sf.symbols[k].abi.empty()) abi.try_emplace(k, WriteLocations(sf.symbols[k].abi));
     return abi;
 }
 
