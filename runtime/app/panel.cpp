@@ -6,6 +6,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -30,6 +31,7 @@ namespace {
 std::atomic<bool> g_open{false};
 Colors g_colors;
 std::vector<Tab> g_tabs;
+std::vector<Rows> g_game_rows;
 const char* g_hint = "";
 
 constexpr uint32_t kMsaaValues[] = {0, 2, 4, 8};
@@ -349,6 +351,9 @@ void RestoreDefaults() {
     Get().join_ip = join_ip;
     audio::SetOutputMode(Get().audio_output);
     g_display_held = false;
+    for (const Rows& rows : g_game_rows) {
+        if (rows.restore) rows.restore();
+    }
     ApplyDisplay();
     Save();
 }
@@ -398,19 +403,26 @@ int ValueBlock(const RowBox& box, const char* value) {
     return step;
 }
 
+void DrawRow(const Row& r) {
+    if (r.id == RowId::Heading) {
+        Section(r.label);
+        return;
+    }
+    bool held = g_display_held && DisplayRow(r.id);
+    std::string value = DisplayRow(r.id) ? DisplayText(r.id, held ? g_held : CurrentDisplay()) : Text(r.id, Get());
+    bool greyed = Greyed(r.id);
+    ImGui::BeginDisabled(greyed);
+    int step = OptionRow(r.label, value.c_str());
+    ImGui::EndDisabled();
+    if (step && !greyed) ChangeRow(r.id, step);
+}
+
 void DrawRows() {
     for (const Row& r : kRows) {
-        if (r.id == RowId::Heading) {
-            Section(r.label);
-            continue;
+        DrawRow(r);
+        for (const Rows& rows : g_game_rows) {
+            if (std::string_view(rows.after) == r.label) rows.draw();
         }
-        bool held = g_display_held && DisplayRow(r.id);
-        std::string value = DisplayRow(r.id) ? DisplayText(r.id, held ? g_held : CurrentDisplay()) : Text(r.id, Get());
-        bool greyed = Greyed(r.id);
-        ImGui::BeginDisabled(greyed);
-        int step = OptionRow(r.label, value.c_str());
-        ImGui::EndDisabled();
-        if (step && !greyed) ChangeRow(r.id, step);
     }
 }
 
@@ -535,6 +547,8 @@ void SetColors(const Colors& colors) { g_colors = colors; }
 const Colors& GetColors() { return g_colors; }
 
 void AddTab(const Tab& tab) { g_tabs.push_back(tab); }
+
+void AddRows(const Rows& rows) { g_game_rows.push_back(rows); }
 
 void SetHint(const char* text) { g_hint = text; }
 

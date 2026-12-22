@@ -34,6 +34,7 @@
 #include "core/log.h"
 #include "gpu/backend_common.h"
 #include "gpu/capture.h"
+#include "gpu/render_hooks.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -160,6 +161,18 @@ struct Target : TargetBase {
     bool fb_current = false;                // nothing wrote the target since the copy
 };
 
+// the hooks' picture: one of MakePicture's, or a target's lent out, which only reads
+struct Pic : Picture {
+    ComPtr<ID3D11ShaderResourceView> srv;
+    ComPtr<ID3D11RenderTargetView> rtv;
+};
+
+// by PassBlend
+constexpr D3D11_BLEND kPassSrc[] = {D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
+                                    D3D11_BLEND_ONE};
+constexpr D3D11_BLEND kPassDest[] = {D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA,
+                                     D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ONE};
+
 struct Tex {
     ComPtr<ID3D11Resource> res;
     ComPtr<ID3D11ShaderResourceView> srv;
@@ -174,6 +187,7 @@ struct Tex {
     const Tex* swap = nullptr;  // the texture pack's image drawn in its place
     uint64_t pack_key = 0;      // its pack image is still loading
     uint32_t pack_gen = 0;      // texturedumper::Generation the key was taken at, 0 after new bytes
+    uint8_t flags = 0;          // RenderHooks::Decoded's
 };
 
 // a draw's four texture stages: BindStageTexturesAndTargets fills them, the constants, views and samplers read them
@@ -235,7 +249,7 @@ struct Readable {
     ID3D11ShaderResourceView* srv;
 };
 
-class D3D11Backend final : public Backend {
+class D3D11Backend final : public Backend, public RenderContext {
 public:
     ~D3D11Backend() override;
     bool Init(uint32_t width, uint32_t height) override;
@@ -256,6 +270,21 @@ public:
     void GetReport(uint32_t report) override { reports_.push_back({report, counted_}); }
     bool Lost() override { return dev_ && FAILED(dev_->GetDeviceRemovedReason()); }
 
+    app::Renderer Api() const override { return app::Renderer::D3D11; }
+    Picture* MakePicture(uint32_t w, uint32_t h, DXGI_FORMAT fmt, const void* pixels, uint32_t pitch) override;
+    void ReleasePicture(Picture* p) override;
+    Picture* ReadTarget(TargetBase& t) override;
+    Picture* CopyTarget(TargetBase& t) override;
+    bool RunPass(const PassInfo& p, Picture& out) override;
+    bool RunPass(const PassInfo& p, TargetBase& out) override;
+    void Capture(TargetBase& t, const char* tag, float mul) override;
+    float Scale() const override { return scale_; }
+    void GuestSize(uint32_t& w, uint32_t& h) const override {
+        w = guest_w_;
+        h = guest_h_;
+    }
+    uint64_t Presents() const override { return presents_; }
+
 private:
     // Init, in order, each callee right after its caller
     bool CreateDevice();
@@ -275,12 +304,18 @@ private:
     const Pass* EnsurePass(uint64_t key, const char* hlsl, const char* vs_entry, const char* ps_entry);
     void BindPass(const Pass& pass, const void* constants, size_t bytes);
     void Blit(ID3D11ShaderResourceView* src, const float uvrect[4], const BlitOptions& o = {});
+    // the hooks' pictures and passes
+    Picture* Lend(ID3D11ShaderResourceView* srv, const Target& t);
+    bool DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h);
+    void Resolve(Target& t) {
+        if (t.range != 1 && hooks_) hooks_->Resolve(*this, t);
+    }
 
     // targets
     uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
     Target* FindTarget(const Surface& s, bool depth);
     Target* EnsureTarget(const Surface& s, bool depth);
-    bool CreateTargetResource(Target& t);
+    bool CreateTargetResource(Target& t, const Surface& s);
     bool CreateTargetViews(Target& t);
     uint32_t Samples(uint32_t want);
     void MarkDrawn(Target& t);
@@ -301,12 +336,12 @@ private:
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
     bool BindStageTexturesAndTargets(const State& s, DrawTextures& stages);
     ID3D11ShaderResourceView* BindTexture(const State& s, int stage, DrawTextures& stages);
-    ID3D11ShaderResourceView* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t,
+    ID3D11ShaderResourceView* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                                 DrawTextures& stages);
     ID3D11ShaderResourceView* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                                DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
-    void UploadTexture(Tex& tx, const TextureDesc& d, const uint8_t* p, const uint32_t* colours);
+    void UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p, const uint32_t* colours);
     void UploadTextureLevel(Tex& tx, uint32_t f, uint32_t l, const std::vector<uint8_t>& px, uint32_t pitch);
     void LatchPackKey(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint32_t* colours);
     void LatchPackImage(Tex& tx);
@@ -420,7 +455,7 @@ private:
     ComPtr<ID3D11DepthStencilState> no_depth_;
     ComPtr<ID3D11DepthStencilState> depth_copy_;   // depth always written
     ComPtr<ID3D11DepthStencilState> clear_depth_[4];  // by kClearZ | kClearStencil
-    ComPtr<ID3D11BlendState> over_blend_;
+    ComPtr<ID3D11BlendState> pass_blend_[std::size(kPassSrc)];  // by PassBlend
     ComPtr<ID3D11BlendState> channel_blend_[16];  // by colour write mask
     ComPtr<ID3D11SamplerState> blit_samplers_[4];  // linear at slot 0, point at 1 to 3
     std::unordered_map<uint64_t, Pass> passes_;
@@ -492,6 +527,9 @@ private:
     std::deque<Report> reports_;
     ComPtr<ID3D11Query> idle_;  // Flush waits for it
 
+    RenderHooks* hooks_ = nullptr;
+    std::vector<std::unique_ptr<Pic>> pictures_;  // MakePicture's
+    std::deque<Pic> lent_;                        // targets lent to the hooks since the last present
     CaptureLog cap_;
     struct CapTex {
         ComPtr<ID3D11ShaderResourceView> srv;
@@ -527,6 +565,11 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
     msaa_set_ = app::Get().msaa;
     msaa_ = Samples(msaa_set_);
     texturedumper::Update();
+    hooks_ = g_render_hooks.get();
+    if (hooks_) {
+        hooks_->Settings();
+        hooks_->Reset(*this);
+    }
     LOGI("d3d11: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     return true;
 }
@@ -645,17 +688,18 @@ void D3D11Backend::CreatePassStates() {
     dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
     dev_->CreateDepthStencilState(&dd, &depth_copy_);
-    // premultiplied colour, the target keeps its alpha
-    D3D11_BLEND_DESC bd{};
-    auto& b = bd.RenderTarget[0];
-    b.BlendEnable = TRUE;
-    b.SrcBlend = D3D11_BLEND_ONE;
-    b.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-    b.SrcBlendAlpha = D3D11_BLEND_ZERO;
-    b.DestBlendAlpha = D3D11_BLEND_ONE;
-    b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-    b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    dev_->CreateBlendState(&bd, &over_blend_);
+    for (size_t i = 1; i < std::size(kPassSrc); i++) {
+        D3D11_BLEND_DESC bd{};
+        auto& b = bd.RenderTarget[0];
+        b.BlendEnable = TRUE;
+        b.SrcBlend = kPassSrc[i];
+        b.DestBlend = kPassDest[i];
+        b.SrcBlendAlpha = D3D11_BLEND_ZERO;
+        b.DestBlendAlpha = D3D11_BLEND_ONE;
+        b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        dev_->CreateBlendState(&bd, &pass_blend_[i]);
+    }
     // D3DCLEAR_TARGET_R/G/B/A are bits 4 to 7, Direct3D's write mask has the same order
     for (uint8_t mask = 0; mask < 16; mask++) {
         D3D11_BLEND_DESC cd{};
@@ -695,6 +739,78 @@ void D3D11Backend::SetBlitTarget(ID3D11RenderTargetView* rtv, uint32_t w, uint32
     ctx_->OMSetRenderTargets(1, &rtv, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
     SetFullViewport(w, h);
+}
+
+Picture* D3D11Backend::MakePicture(uint32_t w, uint32_t h, DXGI_FORMAT fmt, const void* pixels, uint32_t pitch) {
+    auto p = std::make_unique<Pic>();
+    p->w = w;
+    p->h = h;
+    p->fmt = fmt;
+    D3D11_TEXTURE2D_DESC td = Texture2DDesc(fmt, w, h);
+    td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    D3D11_SUBRESOURCE_DATA init{pixels, pitch, 0};
+    ComPtr<ID3D11Texture2D> tex;
+    if (FAILED(dev_->CreateTexture2D(&td, pixels ? &init : nullptr, &tex))) return nullptr;
+    if (FAILED(dev_->CreateShaderResourceView(tex.Get(), nullptr, &p->srv))) return nullptr;
+    if (FAILED(dev_->CreateRenderTargetView(tex.Get(), nullptr, &p->rtv))) return nullptr;
+    float black[4] = {0, 0, 0, 0};
+    if (!pixels) ctx_->ClearRenderTargetView(p->rtv.Get(), black);
+    pictures_.push_back(std::move(p));
+    return pictures_.back().get();
+}
+
+void D3D11Backend::ReleasePicture(Picture* p) {
+    std::erase_if(pictures_, [&](const auto& o) { return o.get() == p; });
+}
+
+Picture* D3D11Backend::Lend(ID3D11ShaderResourceView* srv, const Target& t) {
+    if (!srv) return nullptr;
+    Pic& p = lent_.emplace_back();
+    p.w = t.w;
+    p.h = t.h;
+    p.fmt = t.depth ? kDepthRead : t.fmt;
+    p.srv = srv;
+    return &p;
+}
+
+Picture* D3D11Backend::ReadTarget(TargetBase& base) {
+    Target& t = static_cast<Target&>(base);
+    return Lend(Flat(t), t);
+}
+
+Picture* D3D11Backend::CopyTarget(TargetBase& base) {
+    Target& t = static_cast<Target&>(base);
+    return Lend(Feedback(t), t);
+}
+
+bool D3D11Backend::DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h) {
+    const Pass* pass = EnsurePass(PassSourceHash(p), p.hlsl, p.vs, p.ps);
+    if (!pass) return false;
+    // first: a view of what is still bound to draw into would be dropped
+    SetBlitTarget(rtv, w, h);
+    ID3D11ShaderResourceView* views[4] = {};
+    for (int i = 0; i < 4; i++) {
+        if (p.in[i]) views[i] = static_cast<const Pic*>(p.in[i])->srv.Get();
+    }
+    ctx_->PSSetShaderResources(0, 4, views);
+    uint8_t constants[kPassConstantBytes] = {};
+    if (p.bytes) std::memcpy(constants, p.constants, std::min(p.bytes, sizeof(constants)));
+    BindPass(*pass, constants, sizeof(constants));
+    ctx_->OMSetBlendState(pass_blend_[size_t(p.blend)].Get(), nullptr, 0xFFFFFFFF);
+    ctx_->Draw(3, 0);
+    return true;
+}
+
+bool D3D11Backend::RunPass(const PassInfo& p, Picture& out) {
+    Pic& to = static_cast<Pic&>(out);
+    return to.rtv && DrawPass(p, to.rtv.Get(), to.w, to.h);
+}
+
+bool D3D11Backend::RunPass(const PassInfo& p, TargetBase& out) {
+    Target& t = static_cast<Target&>(out);
+    if (t.depth || !DrawPass(p, t.rtv.Get(), t.w, t.h)) return false;
+    MarkDrawn(t);
+    return true;
 }
 
 void D3D11Backend::WriteConstants(ID3D11Buffer* b, const void* p, size_t n) {
@@ -779,7 +895,7 @@ void D3D11Backend::Blit(ID3D11ShaderResourceView* src, const float uvrect[4], co
     ID3D11ShaderResourceView* views[2] = {src, lut_srv_.Get()};
     ctx_->PSSetShaderResources(0, 2, views);
     BindPass(*pass, c, sizeof(c));
-    if (o.over) ctx_->OMSetBlendState(over_blend_.Get(), nullptr, 0xFFFFFFFF);
+    if (o.over) ctx_->OMSetBlendState(pass_blend_[size_t(PassBlend::Over)].Get(), nullptr, 0xFFFFFFFF);
     ctx_->Draw(3, 0);
 }
 
@@ -798,7 +914,9 @@ Target* D3D11Backend::FindTarget(const Surface& s, bool depth) {
     uint32_t gw;
     uint32_t gh;
     SurfaceSize(s, gw, gh);
-    auto it = targets_.find(SizedTargetKey(data, depth, gw, gh));
+    uint64_t alt = 0;
+    if (hooks_ && !hooks_->TargetKey(s, depth, alt)) return nullptr;
+    auto it = targets_.find(SizedTargetKey(data, depth, gw, gh) | alt);
     if (it == targets_.end() || it->second.gw != gw || it->second.gh != gh) return nullptr;
     UpdateTargetUsed(data);
     return &it->second;
@@ -811,7 +929,9 @@ Target* D3D11Backend::EnsureTarget(const Surface& s, bool depth) {
     uint32_t gw;
     uint32_t gh;
     SurfaceSize(s, gw, gh);
-    uint64_t key = SizedTargetKey(data, depth, gw, gh);
+    uint64_t alt = 0;
+    if (hooks_ && !hooks_->TargetKey(s, depth, alt)) return nullptr;
+    uint64_t key = SizedTargetKey(data, depth, gw, gh) | alt;
     UpdateTargetUsed(data);
     auto it = targets_.find(key);
     if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return &it->second;
@@ -823,7 +943,7 @@ Target* D3D11Backend::EnsureTarget(const Surface& s, bool depth) {
     t.depth = depth;
     t.gw = gw;
     t.gh = gh;
-    if (!CreateTargetResource(t) || !CreateTargetViews(t)) return nullptr;
+    if (!CreateTargetResource(t, s) || !CreateTargetViews(t)) return nullptr;
     g_perf.targets++;
     t.data = data;
     t.bytes = depth ? gw * gh * 4 : GuestPitch(gw) * gh;
@@ -833,12 +953,14 @@ Target* D3D11Backend::EnsureTarget(const Surface& s, bool depth) {
     return &ref;
 }
 
-// the host texture of a new target, at render scale
-bool D3D11Backend::CreateTargetResource(Target& t) {
-    t.w = std::max(1u, uint32_t(std::lround(t.gw * scale_)));
-    t.h = std::max(1u, uint32_t(std::lround(t.gh * scale_)));
+// the host texture of a new target, at render scale or the hooks'
+bool D3D11Backend::CreateTargetResource(Target& t, const Surface& s) {
+    float sc = scale_;
     // the scene, its depth and the colour surfaces drawn with that depth; the title's own maps stay as they are
     if (t.gw == guest_w_ && t.gh == guest_h_) t.samples = msaa_;
+    if (hooks_) hooks_->MakeTarget(s, t.depth, t.gw, t.gh, sc, t.samples, t.fmt);
+    t.w = std::max(1u, uint32_t(std::lround(t.gw * sc)));
+    t.h = std::max(1u, uint32_t(std::lround(t.gh * sc)));
     D3D11_TEXTURE2D_DESC td = Texture2DDesc(t.depth ? kDepthTypeless : t.fmt, t.w, t.h);
     td.SampleDesc.Count = t.samples;
     td.BindFlags |= t.depth ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET;
@@ -1095,15 +1217,18 @@ ID3D11ShaderResourceView* D3D11Backend::BindTexture(const State& s, int stage, D
     info.kind = TextureKind(d);
     info.rect = d.linear;
     // rendered by the GPU: sample the target itself; DXT data loaded over a target's memory is not it
-    auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height));
+    uint64_t alt = 0;
+    bool box = true;
+    if (hooks_) hooks_->Sample(d.data, fi.depth, stage, alt, stages.k[stage], box);
+    auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height) | alt);
     if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed) {
-        return BindTargetTexture(s, stage, d, tit->second, stages);
+        return BindTargetTexture(s, stage, d, tit->second, box, stages);
     }
     return BindGuestTexture(s, stage, d, fi, stages);
 }
 
 ID3D11ShaderResourceView* D3D11Backend::BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t,
-                                                          DrawTextures& stages) {
+                                                          bool box, DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     if (&t == draw_ds_) return nullptr;
     bool feedback = &t == draw_rt_;
@@ -1118,10 +1243,11 @@ ID3D11ShaderResourceView* D3D11Backend::BindTargetTexture(const State& s, int st
     // a pass shrinking it averages each tap over a console texel, else upscaled taps skip texels and ghost
     Target* rt = FindTarget(s.rt, false);
     float k = float(t.w) / (t.gw * stages.k[stage]);
-    if (!t.depth && k > kUpscaledMin && rt && rt != &t && (t.gw > rt->gw || t.gh > rt->gh)) {
+    if (!t.depth && box && k > kUpscaledMin && rt && rt != &t && (t.gw > rt->gw || t.gh > rt->gh)) {
         stages.wide[stage] = k;
         info.flags |= kTexWide;
     }
+    if (hooks_) hooks_->Sampled(d, &t, 0, info);
     // the console reads the pixels it is about to overwrite: give the draw a copy
     if (feedback) return Feedback(t);
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
@@ -1158,7 +1284,7 @@ ID3D11ShaderResourceView* D3D11Backend::BindGuestTexture(const State& s, int sta
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
-            UploadTexture(tx, d, p, colours);
+            UploadTexture(tx, d, fi, p, colours);
             tx.pack_gen = 0;
         }
     }
@@ -1168,6 +1294,7 @@ ID3D11ShaderResourceView* D3D11Backend::BindGuestTexture(const State& s, int sta
     stages.levels[stage] = drawn.levels;
     if (fi.depth) info.shadow = ShadowDepthKind(d.format);
     info.flags |= uint8_t(d.sign * kTexSign);
+    if (hooks_) hooks_->Sampled(d, nullptr, tx.flags, info);
     return drawn.srv.Get();
 }
 
@@ -1249,13 +1376,15 @@ void D3D11Backend::UploadTextureLevel(Tex& tx, uint32_t f, uint32_t l, const std
     ctx_->UpdateSubresource(tx.res.Get(), D3D11CalcSubresource(l, f, tx.levels), nullptr, r.p, r.pitch, r.slice);
 }
 
-void D3D11Backend::UploadTexture(Tex& tx, const TextureDesc& d, const uint8_t* p, const uint32_t* colours) {
+void D3D11Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p,
+                                 const uint32_t* colours) {
     uint32_t faces = d.cube ? 6 : 1;
     std::vector<uint8_t> px;
     for (uint32_t f = 0; f < faces; f++) {
         for (uint32_t l = 0; l < tx.levels; l++) {
             uint32_t pitch;
             DecodeLevel(d, l, f, p, colours, px, pitch);
+            if (hooks_) hooks_->Decoded(d, fi, f, l, px, pitch, tx.flags);
             UploadTextureLevel(tx, f, l, px, pitch);
         }
     }
@@ -1437,6 +1566,13 @@ void D3D11Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     if (k.topo == uint32_t(Topology::Points)) c.surf[3] = TargetScale();
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
+    // the hooks edit a copy of the vertex registers
+    decltype(State::vsc) edited;
+    if (hooks_) {
+        edited = s.vsc;
+        hooks_->Constants(reinterpret_cast<float(*)[4]>(edited.data()), c.ext, bound_rt_, k.blend ? k.src : 1);
+    }
+    const decltype(State::vsc)& vsc = hooks_ ? edited : s.vsc;
     FillDepthConstants(s, sh, k, c);
     bool reads_target = stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3];
     float rt_shift = reads_target ? RenderTargetShift(s, sh, TargetScale()) : 0.0f;
@@ -1445,9 +1581,9 @@ void D3D11Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
         FillTransformConstants(s, size, c);
         FillLightConstants(s, sh.fk, c);
     }
-    if (!constants_held_ || std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc))) {
-        WriteConstants(vsc_cb_.Get(), s.vsc.data(), sizeof(s.vsc));
-        std::memcpy(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc));
+    if (!constants_held_ || std::memcmp(last_vsc_.data(), vsc.data(), sizeof(vsc))) {
+        WriteConstants(vsc_cb_.Get(), vsc.data(), sizeof(vsc));
+        std::memcpy(last_vsc_.data(), vsc.data(), sizeof(vsc));
     }
     if (!constants_held_ || std::memcmp(&last_dc_, &c, sizeof(c))) {
         WriteConstants(dc_cb_.Get(), &c, sizeof(c));
@@ -1580,6 +1716,14 @@ void D3D11Backend::DrawGeometry(const Assembled& a) {
     ctx_->DrawIndexed(a.index_count, 0, a.base_vertex);
 }
 
+// calls the hooks' EndDraw on every return from Draw once made
+struct DrawEnd {
+    RenderHooks* h;
+    ~DrawEnd() {
+        if (h) h->EndDraw();
+    }
+};
+
 void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (SpriteOnStage3(s, prim)) {
         Draw(SpriteStageZero(s), prim, start, count, indices);
@@ -1592,6 +1736,8 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     g_perf.draws++;
     if (cap_.file) CapStep(s.rt);
     if (DepthCopy(s)) return;
+    DrawEnd draw_end{hooks_};
+    if (hooks_) hooks_->BeginDraw(s);
     Assembled& a = asm_;
     {
         PerfScope perf_assemble{g_perf.assemble};
@@ -1600,6 +1746,9 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     g_perf.verts += a.vertex_count;
     g_perf.raw += a.vertices.empty();
     if (!BindTargets(s)) return skip("no target");
+    if (hooks_ && hooks_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) {
+        return skip("no target");
+    }
 
     // vertex shader
     DrawShaders sh = ClassifyShaders(s, a, count);
@@ -1899,6 +2048,7 @@ void D3D11Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
         }
         return;
     }
+    Resolve(*src_t);
     Target* dst_t = EnsureTarget(dst, false);
     if (!dst_t || src_t == dst_t) return;
     CopyList l{.count = count, .src_rects = src_rects, .dst_points = dst_points, .kx = src_kx, .ky = src_ky};
@@ -2135,6 +2285,7 @@ void D3D11Backend::Present(const Surface& front) {
     // a target made now has not seen what the CPU wrote before
     bool written = t && fresh && DirtyEpoch(t->data);
     if (t && (written || LatchCpuWrite(*t))) UploadTarget(*t, front);
+    if (t) Resolve(*t);
     if (ramp_dirty_) UploadGammaRamp();
     DrawFrame(t);
     bool vsync = app::Get().vsync;
@@ -2147,6 +2298,7 @@ void D3D11Backend::Present(const Surface& front) {
     DeliverReports();
     presents_++;
     presents_seen_.store(presents_);
+    lent_.clear();
     PollLate();
     ReleaseOldTextures();
     CountFps();
@@ -2158,17 +2310,21 @@ void D3D11Backend::ApplySettings() {
     if (texturedumper::Update()) pack_textures_.clear();
     float want = app::RenderScale(guest_h_);
     uint32_t msaa = app::Get().msaa;
-    if (std::fabs(want - scale_) <= 1e-4f && msaa == msaa_set_) return;
+    bool remake = hooks_ && hooks_->Settings();
+    if (std::fabs(want - scale_) <= 1e-4f && msaa == msaa_set_ && !remake) return;
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     targets_.clear();
     scale_ = want;
     if (msaa != msaa_set_) msaa_ = Samples(msaa);
     msaa_set_ = msaa;
     bound_rt_ = bound_ds_ = nullptr;
+    pictures_.clear();
+    if (hooks_) hooks_->Reset(*this);
 }
 
 // the target shrunk with o when it is not guest sized BGRA; res null on failure
 D3D11Backend::CopySource D3D11Backend::PrepareCopySource(Target& t, const ShrinkOptions& o) {
+    Resolve(t);
     ID3D11ShaderResourceView* from = Flat(t);
     if (!from) return {};
     CopySource out{t.samples > 1 ? t.fb.Get() : t.res.Get(), nullptr};
@@ -2229,6 +2385,7 @@ bool D3D11Backend::ReadPicture(uint32_t data, kernel::HostPicture& out) {
     out.w = t.w;
     out.h = t.h;
     // drawn into a copy of its own size, which is always BGRA
+    Resolve(t);
     ID3D11ShaderResourceView* from = Flat(t);
     if (!from) return false;
     ComPtr<ID3D11Texture2D> full = Shrink(from, t.w, t.h, {});
@@ -2372,6 +2529,14 @@ void D3D11Backend::CapStep(const Surface& rt) {
         CapSave(z->second, name);
     }
     cap_.rt = d;
+}
+
+void D3D11Backend::Capture(TargetBase& base, const char* tag, float mul) {
+    if (!cap_.file) return;
+    Target& t = static_cast<Target&>(base);
+    char name[32];
+    snprintf(name, sizeof(name), "%04u_%s_%08X", cap_.i, tag, t.data);
+    if (ID3D11ShaderResourceView* from = Flat(t)) CapSave(from, t.gw, t.gh, mul, name);
 }
 
 void D3D11Backend::SetGamma(const uint8_t* ramp) {

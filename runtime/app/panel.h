@@ -42,6 +42,14 @@ struct Tab {
 };
 void AddTab(const Tab& tab);
 
+// a game's own rows on the settings page, below the heading or row labelled after
+struct Rows {
+    const char* after;
+    void (*draw)();
+    void (*restore)();  // on Defaults, may be null
+};
+void AddRows(const Rows& rows);
+
 // What a tab draws with
 
 void Section(const char* title);

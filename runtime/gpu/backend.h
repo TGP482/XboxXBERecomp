@@ -73,7 +73,7 @@ std::unique_ptr<Backend> CreateVulkanBackend();
 bool D3D12Supported();
 // a Vulkan 1.3 device with what the Vulkan renderer needs
 bool VulkanSupported();
-// the renderer a setting gets: always Direct3D 12 with an extension, which is written for it
+// the renderer a setting gets
 app::Renderer Renderer(app::Renderer setting);
 std::unique_ptr<Backend> CreateRenderer(app::Renderer setting);  // Renderer(setting)'s backend
 // the same backend driven from a thread of its own: calls return once recorded

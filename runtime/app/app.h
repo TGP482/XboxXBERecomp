@@ -52,6 +52,7 @@ struct Mode {
 };
 Mode Desktop();
 Mode Output();
+Mode CachedOutput();  // Output, cheap enough to ask every frame
 struct Monitor {
     std::string device;  // \\.\DISPLAY1
     int number;          // Windows' own number for it
