@@ -123,7 +123,8 @@ struct PsoKey {
     int32_t zbias;
     float zslope;
     uint32_t rtfmt;
-    uint32_t sprite;  // DrawShaders::sprite
+    uint32_t sprite;   // DrawShaders::sprite
+    uint32_t samples;  // of the bound targets
 };
 
 // Blit's settings past the source and its rectangle

@@ -30,6 +30,7 @@ struct Settings {
     uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
+    uint32_t msaa = 0;               // samples a pixel, 0 off
     uint32_t aniso = 0;              // 0 off
     Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's

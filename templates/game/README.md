@@ -27,6 +27,7 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 
 ### Graphics
 - **Renderer** - Choose between DirectX 12, DirectX 11 and Vulkan.
+- **Multisample Antialiasing (MSAA)** - Enables 2x, 4x or 8x MSAA to smooth jagged edges while preserving a sharp image.
 - **Anisotropic Filtering** - Forces the selected anisotropic filtering level on all textures.
 
 ### Textures

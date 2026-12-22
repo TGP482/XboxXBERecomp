@@ -46,8 +46,13 @@ inline const char* BlitColourHlsl() {
     return kSource.c_str();
 }
 
+// MS: the first sample of a multisampled depth buffer
 inline constexpr const char* kDepthHlsl = R"(
+#ifdef MS
+Texture2DMS<float> img : register(t0);
+#else
 Texture2D<float> img : register(t0);
+#endif
 SamplerState ps : register(s1);
 struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
 O vs(uint id : SV_VertexID) {
@@ -56,27 +61,39 @@ O vs(uint id : SV_VertexID) {
     o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return o;
 }
-float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
+float psmain(O i) : SV_Depth {
+#ifdef MS
+    return img.Load(int2(i.p.xy), 0);
+#else
+    return img.SampleLevel(ps, i.uv, 0);
+#endif
+}
 )";
 
 // a depth buffer as the 32 bit colour the console reads over its D24S8 words: stencil in blue, the depth's low,
 // middle and high bytes in green, red and alpha
 inline constexpr const char* kDepthBitsHlsl = R"(
 cbuffer B : register(b1) { float4 opts; };  // x 1 when the depth is stored reversed, y Target::wscale
+#ifdef MS
+Texture2DMS<float> depth : register(t0);
+Texture2DMS<uint2> stencil : register(t1);
+#define TEXEL(img) img.Load(int2(p.xy), 0)
+#else
 Texture2D<float> depth : register(t0);
 Texture2D<uint2> stencil : register(t1);
+#define TEXEL(img) img.Load(int3(p.xy, 0))
+#endif
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
     return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 float4 psmain(float4 p : SV_Position) : SV_Target {
-    int3 at = int3(p.xy, 0);
-    float z = depth.Load(at);
+    float z = TEXEL(depth);
     float unit = opts.x > 0 ? 1 - z : z;
     // a w buffer is stored as wscale * (far / w - 1), the console keeps w / far
     if (opts.y > 0) unit = opts.y / (z + opts.y);
     uint d = uint(saturate(unit) * 16777215.0 + 0.5);
-    return float4((d >> 8) & 255, d & 255, stencil.Load(at).g, d >> 16) / 255.0;
+    return float4((d >> 8) & 255, d & 255, TEXEL(stencil).g, d >> 16) / 255.0;
 }
 )";
 
