@@ -4,6 +4,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -210,6 +211,10 @@ X86Func* Find(uint32_t guest);
 #ifndef SYM_IDirectSoundBuffer_SetRolloffFactor
 #define SYM_IDirectSoundBuffer_SetRolloffFactor FFFFFF2C
 #define HAS_IDirectSoundBuffer_SetRolloffFactor 0
+#endif
+#ifndef SYM_XAudioSetEffectData
+#define SYM_XAudioSetEffectData FFFFFF2D
+#define HAS_XAudioSetEffectData 0
 #endif
 
 namespace {
@@ -1210,7 +1215,8 @@ void CopyPointed(dsound::Call& call) {
     };
     static constexpr Structure kSecondArgument[] = {
         {"SetFilter", 24}, {"SetEG", 40}, {"SetLFO", 24}, {"SetFormat", 20}, {"SetI3DL2Source", 36},
-        {"SetI3DL2Listener", 48}, {"Set3DVoiceData", 56}, {"Process", 20}, {"CreateBuffer", 20}, {"CreateStream", 24},
+        {"SetI3DL2Listener", 48}, {"SetEffect", 52}, {"Set3DVoiceData", 56}, {"Process", 20},
+        {"CreateBuffer", 20}, {"CreateStream", 24},
     };
     constexpr uint32_t kFormatBytes = 20;  // WAVEFORMATEX and the ADPCM block length
     uint32_t at = call.args[1];
@@ -1236,6 +1242,7 @@ void CopyPointed(dsound::Call& call) {
 // the part of a setting a call changes, one on another part leaves it
 uint32_t PartOf(const dsound::Call& call) {
     if (call.name == "SetMixBinHeadroom") return call.args[1];
+    if (call.name == "SetEffect") return call.args[0];
     if (call.name == "Set3DVoiceData" || call.name == "SetEG") return R32(call.args[1]);
     if (call.name != "SetMixBinVolumes" || !call.args[1]) return 0;
     if (XDK_MixBins_Mask) return call.args[1];
@@ -1586,7 +1593,8 @@ static void AuditExports() {
         SYM(IDirectSound_GetOutputLevels), SYM(IDirectSoundBuffer_SetPlayRegion), SYM(IDirectSoundBuffer_SetAllParameters),
         SYM(IDirectSoundBuffer_SetFormat), SYM(IDirectSoundBuffer_SetOutputBuffer), SYM(IDirectSoundBuffer_SetRolloffCurve),
         SYM(IDirectSoundBuffer_StopEx), SYM(IDirectSoundBuffer_Pause), SYM(IDirectSoundBuffer_SetEG),
-        SYM(XAudioDownloadEffectsImage), SYM(DirectSoundCreateBuffer), SYM(IDirectSound_CreateSoundBuffer),
+        SYM(XAudioDownloadEffectsImage), SYM(XAudioSetEffectData), SYM(DirectSoundCreateBuffer),
+        SYM(IDirectSound_CreateSoundBuffer),
         SYM(IDirectSoundBuffer_Release), SYM(IDirectSoundBuffer_Unlock), SYM(IDirectSoundBuffer_SetBufferData),
         SYM(IDirectSoundBuffer_Play), SYM(IDirectSoundBuffer_Stop), SYM(IDirectSoundBuffer_SetLoopRegion),
         SYM(IDirectSoundBuffer_GetStatus), SYM(IDirectSoundBuffer_GetCurrentPosition), SYM(IDirectSoundBuffer_SetCurrentPosition),
@@ -1757,13 +1765,17 @@ DEVICE(SetVelocity, 5) {
     for (int i = 0; i < 3; i++) g_velocity[i] = F32(a[1 + i]);
     ApplyToAll(a[4]);
 }
-// (this, DSI3DL2LISTENER, apply): room, room HF, reflections and reverb are integers
-DEVICE(SetI3DL2Listener, 3) {
+// DSI3DL2LISTENER: room, room HF, reflections and reverb are integers
+static void ReadReverb(uint32_t listener, float* p) {
     for (int i = 0; i < 12; i++) {
-        uint32_t v = R32(a[1] + i * 4);
+        uint32_t v = R32(listener + i * 4);
         bool integer = i < 2 || i == 5 || i == 7;
-        g_reverb[i] = integer ? float(int32_t(v)) : F32(v);
+        p[i] = integer ? float(int32_t(v)) : F32(v);
     }
+}
+// (this, DSI3DL2LISTENER, apply)
+DEVICE(SetI3DL2Listener, 3) {
+    ReadReverb(a[1], g_reverb);
     g_reverb_waits = true;
     g_room_rolloff = g_reverb[2];
     g_hf_reference = g_reverb[11];
@@ -1876,6 +1888,69 @@ HLE_STDCALL(IDirectSound_GetEffectData, 5) {
     return 0;
 }
 HLE_STDCALL(IDirectSound_CommitEffectData, 1) { return 0; }
+
+// a DSP fraction of 24 bits
+static uint32_t Fraction(double x) {
+    constexpr double kOne = 1 << 23;
+    if (x >= 1) return 0x7FFFFF;
+    if (x <= -1) return 0x800000;
+    return x >= 0 ? uint32_t(x * kOne) : 0xFFFFFF - uint32_t(-x * kOne);
+}
+
+struct PeakFilter {
+    float hz, db, q;
+};
+constexpr uint32_t kFilterState = 0x1C;  // b0, b1, b2, a1, a2 in the effect's state, halved
+constexpr uint32_t kFilterBytes = 20;
+
+static void WriteFilter(uint32_t state, const PeakFilter& f) {
+    double w = 2 * std::numbers::pi * f.hz / audio::kRate;
+    double gain = std::pow(10.0, f.db / 40.0);
+    double alpha = std::sin(w) * std::sinh(0.5 / f.q);
+    double scale = 0.5 / (1 + alpha / gain);
+    double b1 = -2 * std::cos(w) * scale;
+    const double c[5] = {(1 + alpha * gain) * scale, b1, (1 - alpha * gain) * scale, -b1, (alpha / gain - 1) * scale};
+    for (uint32_t i = 0; i < 5; i++) W32(state + kFilterState + i * 4, Fraction(c[i]));
+}
+
+// XAUDIOFXPARAMS: a type, then the effect's own parameters
+enum EffectType : uint32_t { kDistortion = 4, kPeakFilter = 10, kReverb = 12 };
+
+// (effect, params)
+static void SetEffect(const uint32_t* a) {
+    uint32_t type = R32(a[1]);
+    if (type == kReverb) {
+        float p[12];
+        ReadReverb(a[1] + 4, p);
+        dsp::SetReverb(a[0], p);
+    } else if (type == kPeakFilter) {
+        uint32_t state = EffectState(a[0], kFilterState, kFilterBytes);
+        if (state) WriteFilter(state, {F32(R32(a[1] + 4)), F32(R32(a[1] + 8)), F32(R32(a[1] + 12))});
+    } else {
+        LOG_FIRST(1, "dsound: effect %u is a distortion, not played", a[0]);
+    }
+}
+static const Listed kListSetEffect("SetEffect", SetEffect);
+
+// (effect, params, raw out): the state words it wrote may be asked for
+HLE_STDCALL(XAudioSetEffectData, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    const uint32_t args[2] = {a[0], a[1]};
+    uint32_t raw = a[2];
+    uint32_t type = R32(args[1]);
+    if (type != kReverb && type != kPeakFilter && type != kDistortion) return kInvalidCall;
+    uint32_t state = EffectState(args[0], kFilterState, kFilterBytes);
+    if (!state) return kInvalidCall;
+    RecordCall(g_settings, "SetEffect", 0, args, 2);
+    SetEffect(args);
+    if (raw && type == kPeakFilter) {
+        W32(raw, type);
+        std::memcpy(HostPtr(raw + 4), HostPtr(state + kFilterState), kFilterBytes);
+    } else if (raw) {
+        LOG_FIRST(1, "dsound: XAudioSetEffectData gives no raw data for type %u", type);
+    }
+    return 0;
+}
 // (this, DSOUTPUTLEVELS out, reset peaks): 16 dwords of meters, silent
 HLE_STDCALL(IDirectSound_GetOutputLevels, 3) {
     if (a[1]) std::memset(HostPtr(a[1]), 0, 64);

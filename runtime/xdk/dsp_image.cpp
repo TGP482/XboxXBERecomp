@@ -521,10 +521,14 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
 
 bool Loaded() { return !g_effects.empty(); }
 
-void SetListener(const float* p) {
-    if (g_reverb_index < 0 || size_t(g_reverb_index) >= g_effects.size()) return;
-    Effect& e = g_effects[size_t(g_reverb_index)];
+void SetReverb(uint32_t effect, const float* p) {
+    if (effect >= g_effects.size()) return;
+    Effect& e = g_effects[effect];
     if (e.reverb && g_table) e.reverb->Set(p, *g_table);
+}
+
+void SetListener(const float* p) {
+    if (g_reverb_index >= 0) SetReverb(uint32_t(g_reverb_index), p);
 }
 
 void SetHeadphones(bool on) {

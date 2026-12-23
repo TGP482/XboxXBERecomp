@@ -15,7 +15,8 @@ void FindNumbers(std::span<const uint8_t> xbe);
 // image's state copied in; reverb: the I3DL2 reverb's effect index from DSEFFECTIMAGELOC, -1 for none
 void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint32_t>& states, int32_t reverb);
 bool Loaded();
-// DSI3DL2LISTENER as 12 floats
+// DSI3DL2LISTENER as 12 floats, for one of the image's reverbs or for the listener's
+void SetReverb(uint32_t effect, const float* p);
 void SetListener(const float* p);
 // headphones need no cancelling between the speakers
 void SetHeadphones(bool on);
