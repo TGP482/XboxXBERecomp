@@ -247,6 +247,7 @@ constexpr uint32_t kBins = dsp::kBins;
 static_assert(kBins == dsound::kMixBins);
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
 constexpr uint32_t kEarsFlags = 0x200010;  // DSBCAPS_CTRL3D, or XACT's flag for a sound it places itself
+constexpr uint32_t kDataFlags = 0x400010;  // DSBCAPS_CTRL3D, or XACT's flag for one whose voice data it sets
 constexpr uint32_t kMaxChannels = 8;
 // rows of a voice's mix: its channels, then a 3D voice's two ears and its sound through the room filter
 constexpr uint32_t kLeftEar = kMaxChannels;
@@ -314,7 +315,9 @@ struct Voice {
     std::deque<Packet> packets;
     int32_t volume_mb = 0, headroom_mb = 0;
     VoiceData data3d;
+    bool has_data = false;  // without it the angles alone count
     bool use_data = false;  // off it leaves the levels and the pitch alone
+    uint32_t ear_filter[2] = {};  // SetFilter's direct and room filter, for ears without data in use
     uint8_t nbins = 0, bin[8] = {};
     int32_t bin_mb[32] = {};  // by mix bin
     // DSI3DL2BUFFER: direct and room levels in mB with their HF levels, the room level's rolloff
@@ -550,7 +553,6 @@ struct Place : VoiceData {
 
 // the 3D part of a slot's level
 int32_t BinLevel(const Place& at, uint32_t bin) {
-    if (!at.on) return 0;
     switch (bin) {
     case kCentre: return ClampLevel(at.distance + at.direct + at.front + at.centre);
     case kCrosstalkFrontLeft:
@@ -774,15 +776,17 @@ void ApplyToAll(uint32_t apply = 0) {
 
 Place Locate(const Voice& v) {
     Place at;
-    if (!v.ears) return at;
     if (v.use_data) {
         static_cast<VoiceData&>(at) = v.data3d;
+        at.distance = ClampLevel(at.distance + at.cone);
     } else {
         at.azimuth = v.data3d.azimuth;
         at.elevation = v.data3d.elevation;
+        at.direct_filter = v.ear_filter[0];
+        at.room_filter = v.ear_filter[1];
     }
+    if (!v.ears) return at;
     at.on = true;
-    at.distance = ClampLevel(at.distance + at.cone);
     FindEars(at);
     return at;
 }
@@ -1165,6 +1169,7 @@ void ReadVoiceData(Voice& v, uint32_t data) {
     static const uint8_t kFirst[8] = {1, 2, 3, 5, 7, 9, 10, 12};
     static const uint8_t kCount[8] = {1, 1, 2, 2, 2, 1, 2, 2};
     uint32_t flags = R32(data);
+    if (!v.has_data) flags &= 0x40;
     for (uint32_t bit = 0; bit < 8; bit++) {
         uint32_t at = kFirst[bit] * 4;
         if (flags >> bit & 1) std::memcpy(reinterpret_cast<char*>(&v.data3d) + at, HostPtr(data + at), kCount[bit] * 4);
@@ -1541,7 +1546,7 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     if (!v.mix_in) ReadFormat(v, R32(desc + 12));
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.ears = flags & kEarsFlags;
-    v.use_data = v.is3d;
+    v.has_data = v.use_data = flags & kDataFlags;
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 16));
     v.headroom_mb = DefaultHeadroom(flags);
@@ -2004,6 +2009,7 @@ static uint32_t SetFilter(Voice& v, uint32_t desc) {
         if (!v.filtered) v.filter[c].Clear();
         if (!v.equalized) v.equalizer[c].Clear();
     }
+    for (uint32_t k = 0; k < 2; k++) v.ear_filter[k] = R32(desc + 16 + k * 4) & 0xFFFF;
     return 0;
 }
 
@@ -2244,7 +2250,7 @@ BUFFER(Set3DVoiceData, 2) {
     return 0;
 }
 BUFFER(Use3DVoiceData, 2) {
-    v.use_data = a[1] != 0;
+    v.use_data = v.has_data && a[1];
     return 0;
 }
 BUFFER(SetPitch, 2) {
@@ -2273,7 +2279,7 @@ static uint32_t CreateStream(Voice& v, const uint32_t* a) {
     v.context = R32(desc + 16);
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.ears = flags & kEarsFlags;
-    v.use_data = v.is3d;
+    v.has_data = v.use_data = flags & kDataFlags;
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 20));
     v.headroom_mb = DefaultHeadroom(flags);
@@ -2445,7 +2451,7 @@ STREAM(Set3DVoiceData, 2) {
     return 0;
 }
 STREAM(Use3DVoiceData, 2) {
-    v.use_data = a[1] != 0;
+    v.use_data = v.has_data && a[1];
     return 0;
 }
 STREAM(SetPitch, 2) {
