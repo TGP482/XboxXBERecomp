@@ -2566,7 +2566,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     UploadConstants(s, sh, k, stages, size, c);
     // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
     if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
-    if (bound_ds_ && k.zwrite && !sh.prog) bound_ds_->program_depth = false;
+    if (bound_ds_ && k.zwrite) LatchDepthPath(*bound_ds_, sh.prog, a);
     if (bound_ds_ && (k.zwrite || k.sten)) LatchDepthWrite(*bound_ds_);
 
     if (cap_.file) {
@@ -2626,7 +2626,10 @@ void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, st
             ClearChannels(t, col, mask, rs);
         }
     }
-    if (t.depth && (c.flags & kClearZ)) t.program_depth = true;
+    if (t.depth && (c.flags & kClearZ)) {
+        t.program_depth = true;
+        t.program_meshes.clear();
+    }
     t.drawn = true;
 }
 

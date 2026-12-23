@@ -65,7 +65,7 @@ constexpr float kEqualSlope = 1.0f / 16;  // of a console pixel, the console's p
 bool LooseEqual(const State& s, const Assembled& a, const TargetBase& ds) {
     bool tests = s.rs[kRsZEnable] && SimpleState(s, kMZFunc) == kZEqual && !SimpleState(s, kMZWriteEnable);
     bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-    bool other_path = program ? !ds.program_depth : a.pretransformed;
+    bool other_path = program ? !ds.program_depth && !ds.program_meshes.contains(a.mesh) : a.pretransformed;
     return tests && other_path;
 }
 
@@ -453,6 +453,15 @@ void KeyBlend(const State& s, PsoKey& k) {
     uint32_t cw = SimpleState(s, kMColorWriteEnable);
     // console ARGB bytes to Direct3D RGBA bits
     k.wmask = ((cw >> 16) & 1) | ((cw >> 8) & 1) << 1 | (cw & 1) << 2 | ((cw >> 24) & 1) << 3;
+}
+
+void LatchDepthPath(TargetBase& ds, bool program, const Assembled& a) {
+    if (program) {
+        ds.program_meshes.insert(a.mesh);
+    } else {
+        ds.program_depth = false;
+        ds.program_meshes.erase(a.mesh);
+    }
 }
 
 void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, PsoKey& k) {

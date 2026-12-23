@@ -2954,7 +2954,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (sh.quad) FillQuadConstants(a, c);
     Bindings b{};
     if (!UploadConstants(s, sh, k, stages, size, c, b)) return skip("no room for its constants");
-    if (bound_ds_ && k.zwrite && !sh.prog) bound_ds_->program_depth = false;
+    if (bound_ds_ && k.zwrite) LatchDepthPath(*bound_ds_, sh.prog, a);
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
         CaptureTextures(s, stages);
@@ -3061,7 +3061,10 @@ void VulkanBackend::ClearTarget(Target& t, const State& s, const ClearArgs& c, s
     for (const RECT& r : rs) {
         if (r.right > r.left && r.bottom > r.top) cr.push_back({Rect(r), 0, 1});
     }
-    if (t.depth && (c.flags & kClearZ)) t.program_depth = true;
+    if (t.depth && (c.flags & kClearZ)) {
+        t.program_depth = true;
+        t.program_meshes.clear();
+    }
     MarkDrawn(t);
     if (cr.empty()) return;
     if (!t.depth && mask != kAllChannels) {

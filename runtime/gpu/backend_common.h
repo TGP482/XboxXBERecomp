@@ -271,6 +271,8 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string SpriteHlsl();
 void KeyBlend(const State& s, PsoKey& k);
+// after a draw that writes depth: which path laid it, for the EQUAL passes over it
+void LatchDepthPath(TargetBase& ds, bool program, const Assembled& a);
 void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, PsoKey& k);
 void KeyRasterizer(const State& s, const Assembled& a, PsoKey& k);
 // a draw's key for drawing it again into a target of format fmt alone, untested and unblended

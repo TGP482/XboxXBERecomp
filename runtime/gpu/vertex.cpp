@@ -6,6 +6,7 @@
 #include <dxgiformat.h>
 
 #include "core/log.h"
+#include "gpu/shaders.h"
 #include "kernel/kernel.h"
 
 namespace gpu {
@@ -486,6 +487,10 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     if (!nregs) return false;
     Inputs inputs = {*layout, regs, nregs};
     if (!RangeMapped(s, inputs, d)) return false;
+
+    const auto& position = layout->inputs[size_t(regs[0])];
+    uint32_t mesh[4] = {kernel::R32(s.streams[size_t(position.stream)].vb + kResData), d.first_vertex, d.span, count};
+    out.mesh = Hash(mesh, sizeof(mesh));
 
     // the guest's own vertices when the input assembler can read every element of them
     bool raw = RawReadable(s, inputs);
