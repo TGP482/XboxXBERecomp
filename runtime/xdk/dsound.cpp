@@ -390,9 +390,8 @@ float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
 float g_velocity[3] = {};
 float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
-// all of it, for the reverb effect; the library's is a generic room
-float g_reverb[12] = {-1000, -100, 0, 1.49f, 0.83f, -2602, 0.007f, 200, 0.011f, 100, 100, 5000};
-bool g_reverb_waits = XDK_Listener_Unsent;
+float g_reverb[12] = {};  // all of it, for the reverb effect
+bool g_reverb_waits = false;
 bool g_headphones = false;  // the title's choice
 dsound::HrtfTables g_hrtf;
 bool g_light_hrtf = HAS_DirectSoundUseLightHRTF;  // until the title asks for the full one
@@ -1577,15 +1576,29 @@ bool SharesCentre(uint32_t pick, uint32_t without) {
     return number != without;
 }
 
-void FindHrtf() {
+// DSI3DL2LISTENER: room, room HF, reflections and reverb are integers
+void ReadReverb(const void* listener, float* p) {
+    constexpr size_t kFields = 12;
+    int32_t whole[kFields];
+    std::memcpy(whole, listener, sizeof(whole));
+    std::memcpy(p, listener, sizeof(whole));
+    for (uint32_t i : {0, 1, 5, 7}) p[i] = float(whole[i]);
+}
+
+// the library's own HRTF and listener, a generic room, both out of the title's file
+void FindTables() {
     g_hrtf.Find(g_image->file);
     if (g_light_hrtf) g_centre_shares = SharesCentre(SYM(DirectSoundUseLightHRTF), 2);
+    if (!XDK_Listener_Unsent) return;
+    const uint8_t* room = dsound::FindTable(g_image->file, sizeof(g_reverb), 0x166FD9A3DAE6406E, 0x327AA872F0B59F06);
+    if (room) ReadReverb(room, g_reverb);
+    g_reverb_waits = room;
 }
 
 void Start() {
     if (g_started) return;
     g_started = true;
-    FindHrtf();
+    FindTables();
     audio::StartOutput(Render);
 }
 
@@ -2040,7 +2053,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
     kernel::g_image = &image;
     g_remixing = true;
     g_remix_surround = in.Surround();
-    FindHrtf();
+    FindTables();
     dsp::FindNumbers(xbe);
     std::filesystem::path file;
     for (int n = 2; file.empty() || std::filesystem::exists(file); n++) {
@@ -2371,18 +2384,10 @@ DEVICE(SetVelocity, 5) {
     for (int i = 0; i < 3; i++) g_velocity[i] = F32(a[1 + i]);
     ApplyToAll(a[4]);
 }
-// DSI3DL2LISTENER: room, room HF, reflections and reverb are integers
-static void ReadReverb(uint32_t listener, float* p) {
-    for (int i = 0; i < 12; i++) {
-        uint32_t v = R32(listener + i * 4);
-        bool integer = i < 2 || i == 5 || i == 7;
-        p[i] = integer ? float(int32_t(v)) : F32(v);
-    }
-}
 // (this, DSI3DL2LISTENER, apply)
 DEVICE(SetI3DL2Listener, 3) {
     if (!dsp::HasListener()) return;  // the library keeps nothing of it then
-    ReadReverb(a[1], g_reverb);
+    ReadReverb(HostPtr(a[1]), g_reverb);
     g_reverb_waits = true;
     g_room_rolloff = g_reverb[2];
     g_hf_reference = g_reverb[11];
@@ -2532,7 +2537,7 @@ static void SetEffect(const uint32_t* a) {
     uint32_t type = R32(a[1]);
     if (type == kReverb) {
         float p[12];
-        ReadReverb(a[1] + 4, p);
+        ReadReverb(HostPtr(a[1] + 4), p);
         dsp::SetReverb(a[0], p);
         return;
     }
