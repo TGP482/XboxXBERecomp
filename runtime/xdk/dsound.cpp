@@ -906,13 +906,13 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     return Cursor{v.data + v.play_start, f};
 }
 
-// reads the frame at the voice's position, false once the sound is over. channels: the ones to read, a bit each
-bool ReadFrame(Voice& v, uint32_t channels) {
+// reads the frame at the voice's position, false once the sound is over
+bool ReadFrame(Voice& v) {
     std::optional<Cursor> at = v.stream ? StreamFrame(v) : BufferFrame(v);
     v.has_read = at.has_value();
     if (!at) return false;
-    for (uint32_t c = 0; c < kMaxChannels; c++) {
-        if (!(channels >> c & 1)) continue;
+    uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
+    for (uint32_t c = 0; c < channels; c++) {
         float* recent = v.recent[c];
         std::copy(recent + 1, recent + dsound::Resampler::kPoints, recent);
         recent[dsound::Resampler::kPoints - 1] = Sample(v, at->data, at->frame, int(c));
@@ -921,13 +921,13 @@ bool ReadFrame(Voice& v, uint32_t channels) {
 }
 
 // one sample on, false once the sound is over
-bool Advance(Voice& v, uint32_t channels) {
+bool Advance(Voice& v) {
     double frame = std::floor(v.pos);
     double to = v.pos + v.speed;
     double past = to - std::floor(to);
     for (int left = int(std::floor(to) - frame); left > 0; left--) {
         v.pos = std::floor(v.pos) + 1;
-        if (!ReadFrame(v, channels)) return false;
+        if (!ReadFrame(v)) return false;
     }
     v.pos = std::floor(v.pos) + past;
     return true;
@@ -952,10 +952,6 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     const dsound::EarFilter from[2] = {dsound::EarFilter(v.ear_row[0]), dsound::EarFilter(v.ear_row[1])};
     const dsound::EarFilter to[2] = {dsound::EarFilter(at.ear_row[0]), dsound::EarFilter(at.ear_row[1])};
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
-    uint32_t read = ears ? 1u : 0u;  // the channels a lane plays, a bit each
-    for (const Lane& lane : lanes) {
-        if (lane.row < kMaxChannels) read |= 1u << lane.row;
-    }
     double speed = std::exp2(PitchOf(v, at) / 4096.0);
     if (v.speed == 0) {  // its first block
         v.speed = speed;
@@ -964,7 +960,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     double bend = speed == v.speed ? 1 : std::pow(speed / v.speed, 1.0 / kGlide);  // evenly in octaves
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
-        if (!v.mix_in && !v.has_read && !ReadFrame(v, read)) break;
+        if (!v.mix_in && !v.has_read && !ReadFrame(v)) break;
         float level = v.envelope.Next();
         if (v.envelope.Ended()) {
             if (v.stream) CutStream(v, v.stay_silent);
@@ -975,8 +971,8 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         float* frame = bins + size_t(i) * kBins;
         float row[kRows] = {};
         float part = i < kGlide ? float(i) / kGlide : 1;
+        // the silent ones as well, they may be turned up in the next block
         for (uint32_t c = 0; c < channels; c++) {
-            if (!(read >> c & 1)) continue;
             row[c] = v.mix_in ? frame[kSubmix] : between.Run(v.recent[c]);
             if (v.filtered) row[c] = v.filter[c].Run(row[c], part);
             if (v.equalized) row[c] = v.equalizer[c].Run(row[c], part);
@@ -995,7 +991,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             frame[lane.bin] += row[lane.row] * lane.gain * level;
             if (i < kGlide) lane.gain += lane.step;
         }
-        if (!v.mix_in && !Advance(v, read)) break;
+        if (!v.mix_in && !Advance(v)) break;
         if (i < kGlide) v.speed *= bend;
     }
     SettleFilters(v);
