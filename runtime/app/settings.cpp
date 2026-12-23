@@ -78,6 +78,7 @@ void Load() {
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
+    s.async_shaders = t["async_shaders"].value_or(s.async_shaders);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.pause_on_focus_loss = t["pause_on_focus_loss"].value_or(s.pause_on_focus_loss);
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
@@ -108,6 +109,7 @@ toml::table Table() {
                   {"custom_textures", s.custom_textures},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
+                  {"async_shaders", s.async_shaders},
                   {"join_ip", s.join_ip},
                   {"pause_on_focus_loss", s.pause_on_focus_loss},
                   {"audio_output", int64_t(s.audio_output)}};

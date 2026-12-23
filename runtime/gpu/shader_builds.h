@@ -1,0 +1,47 @@
+// Shaders and pipelines built off the render thread.
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3dcommon.h>
+#include <wrl/client.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+namespace gpu {
+
+// runs job on a build thread
+void PostBuild(std::function<void()> job);
+// drops the jobs not started and waits for the running ones, before the renderer they reach goes
+void DropBuilds();
+
+// Shaders by source hash, any thread. Register keeps the source, Code compiles it the first time it is asked for.
+class ShaderBuilds {
+public:
+    uint64_t Register(std::string src, const char* entry, const char* profile);
+    ID3DBlob* Code(uint64_t hash);  // null when it does not compile, the errors logged once
+
+private:
+    enum class State { Source, Compiling, Done };
+    struct Shader {
+        std::string text;
+        std::string entry;
+        std::string profile;
+        Microsoft::WRL::ComPtr<ID3DBlob> code;
+        State state = State::Source;
+    };
+    std::unordered_map<uint64_t, Shader> shaders_;
+    std::mutex lock_;
+    std::condition_variable done_;
+};
+
+}  // namespace gpu
