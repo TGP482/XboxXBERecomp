@@ -10,7 +10,7 @@ struct Pad;
 }
 
 // The settings panel on F10. A game turns it on with these in its GameInfo: ui = Draw, message = Message, pad = Pad.
-// Its own colours and tabs are given in GameInfo::init
+// Its own colours and tabs are given in GameInfo::init. The first start window uses the colours too
 namespace app::panel {
 
 void Draw(double fps);
