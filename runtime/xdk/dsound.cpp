@@ -471,6 +471,9 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
     }
 }
 
+// a mix in buffer plays while a sound is in it
+bool IsOn(const Voice& buffer) { return buffer.playing && (!buffer.mix_in || HasSounds(buffer)); }
+
 // something plays the crosstalk bins and effect sends
 bool HasEffects() { return g_own_effects || dsp::Loaded(); }
 
@@ -812,9 +815,10 @@ void Deactivate(Voice& v) {
 // a new sound: nothing of the last one is left, its levels rise from silence
 void StartSound(Voice& v) {
     if (Voice* group = Find(v.output)) {  // its first sound starts it, whether the title plays it or not
-        if (!group->playing || !HasSounds(*group)) StartSound(*group);
+        if (!IsOn(*group)) StartSound(*group);
         group->playing = true;
     }
+    if (!v.stream) v.paused = v.sync = false;  // a pause lasts as long as the sound it stopped
     ClearFilters(v);
     v.envelope.Start();
     v.gain = {};
@@ -1897,17 +1901,20 @@ BUFFER(SetBufferData, 3) {
     if (!a[1] && a[2]) MakeSamples(v, a[2]);
     v.bytes = v.play_len = v.loop_len = a[2];
     v.play_start = v.loop_start = 0;
-    v.pos = 0;
+    EndBuffer(v);
     ForgetBlocks(v);
     if (dsound::g_capture) CaptureRunning(v);
     return 0;
 }
 BUFFER(Play, 4) {
-    if (!v.playing) StartSound(v);
+    if (!v.playing) {
+        StartSound(v);
+        v.sync = a[3] & 4;
+        if (v.sync) v.pos = 0;  // a held start forgets where the sound was stopped
+    }
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
-    v.sync = a[3] & 4;
     return 0;
 }
 BUFFER(Stop, 1) {
@@ -1929,6 +1936,7 @@ BUFFER(StopEx, 4) {
 }
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
 BUFFER(Pause, 2) {
+    if (!IsOn(v)) return a[1];
     v.paused = a[1] == 1;
     v.sync = a[1] == 2;
     return 0;
@@ -1951,17 +1959,26 @@ BUFFER(SetLoopRegion, 3) {
     return 0;
 }
 BUFFER(GetStatus, 2) {
-    bool playing = v.playing && (!v.mix_in || HasSounds(v));  // titles look for a mix in buffer nothing plays into
-    W32(a[1], (playing ? 1u : 0u) | (playing && v.looping ? 4u : 0u));  // DSBSTATUS_PLAYING, DSBSTATUS_LOOPING
+    enum Status : uint32_t { kPlaying = 1, kPaused = 2, kLooping = 4 };
+    uint32_t status = v.paused || v.sync ? kPaused : kPlaying;
+    if (v.looping) status |= kLooping;
+    W32(a[1], IsOn(v) ? status : 0);
     return 0;
 }
 BUFFER(GetCurrentPosition, 3) {
-    uint32_t p = BytesOf(v, uint32_t(v.pos));
-    if (a[1]) W32(a[1], p);
-    if (a[2]) W32(a[2], v.play_len ? (p + BytesOf(v, 64 * 4)) % v.play_len : 0);
+    uint32_t play = BytesOf(v, uint32_t(v.pos));
+    uint32_t write = play;
+    if (v.playing) {  // the chip has the next 32 samples or ADPCM block already
+        bool in_loop = v.looping && play >= v.loop_start && play < v.loop_start + v.loop_len;
+        write += v.tag == 0x69 ? 36u * v.channels : BytesOf(v, 32);
+        write = in_loop ? v.loop_start + write % v.loop_len : write % std::max(v.bytes, 1u);
+    }
+    if (a[1]) W32(a[1], play);
+    if (a[2]) W32(a[2], write);
     return 0;
 }
 BUFFER(SetCurrentPosition, 2) {
+    if (v.playing && a[1] >= v.loop_start + v.loop_len) v.looping = false;  // past the loop it plays on to the end
     v.pos = FramesOf(v, a[1]);
     return 0;
 }
@@ -2072,6 +2089,7 @@ BUFFER(SetPitch, 2) {
 }
 BUFFER(SetLFO, 2) { return SetLfo(a[1]); }
 BUFFER(SetFormat, 2) {
+    v.playing = false;
     ReadFormat(v, a[1]);
     AddSubmix(v);
     v.freq = 0;
