@@ -203,6 +203,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     using Clock = std::chrono::steady_clock;
     constexpr uint32_t kPass = kRate / 100 / kFrames;  // blocks XAudio2 takes at once, every 10 ms
     constexpr uint32_t kMostAhead = 10 * kPass;
+    constexpr auto kSettle = std::chrono::minutes(2);
     // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
     constexpr uint32_t kSlots = kMostAhead + kPass + 1;
     static_assert(kSlots <= XAUDIO2_MAX_QUEUED_BUFFERS);
@@ -220,9 +221,11 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         queued++;
     };
     uint32_t ahead = kPass;  // blocks left in the queue after a pass
+    uint32_t least = ahead;  // fewest that were left since the last change
     while (queued < ahead + kPass) mix();
     out.voice->Start();
     Clock::time_point last_pass = Clock::now();
+    Clock::time_point changed = last_pass;
     bool stopped = false;
     for (;;) {
         if (g_device.lost) return;
@@ -234,16 +237,26 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         }
         if (stopped) {
             Sleep(10);
+            last_pass = Clock::now();
             continue;
         }
         XAUDIO2_VOICE_STATE st;
         out.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-        if (st.BuffersQueued < queued) last_pass = Clock::now();
+        if (st.BuffersQueued < queued) {
+            last_pass = Clock::now();
+            least = std::min(least, st.BuffersQueued);
+        }
         queued = st.BuffersQueued;
-        // a starved voice crackles: queue 10 ms more each time
-        if (!queued && ahead < kMostAhead) {
+        // a starved voice crackles: queue 10 ms more each time, drop what went unused for a while
+        bool starved = !queued && ahead < kMostAhead;
+        if (starved) {
             ahead += kPass;
-            LOGI("audio: output starved, queueing %u ms", ahead * uint32_t(kBlockTime.count()));
+            LOGR("audio: output starved, queueing %u ms", ahead * uint32_t(kBlockTime.count()));
+        }
+        if (starved || last_pass - changed > kSettle) {
+            if (!starved && least) ahead -= (least - 1) / kPass * kPass;
+            least = ahead;
+            changed = last_pass;
         }
         // the queue refills at the rate it plays, so the title's changes are heard in even steps
         uint32_t since = uint32_t(std::min<int64_t>((Clock::now() - last_pass) / kBlockTime, kMostAhead));
