@@ -11,6 +11,10 @@ struct Waiter {
     std::condition_variable cv;
     const Thread* thread = nullptr;
     const std::vector<ObjectRef>* objs = nullptr;
+    uint32_t me = 0;
+    bool wait_all = false;
+    bool done = false;  // a signal ended the wait, with this result
+    uint32_t result = 0;
 };
 
 namespace {
@@ -37,14 +41,6 @@ std::unordered_map<std::string, std::weak_ptr<Object>> g_names;
 }  // namespace
 
 std::mutex& DispatchLock() { return g_dispatch; }
-void SignalChanged() {
-    for (Waiter* w : g_waiters) w->cv.notify_one();
-}
-
-// only the threads blocked on this object; waking every waiter on each signal kept file reader threads busy
-static void Wake(Object& o) {
-    for (Waiter* w : o.waiters) w->cv.notify_one();
-}
 
 // a Wait's place on its objects' waiter lists while it blocks, under the dispatcher lock
 struct Queued {
@@ -56,7 +52,6 @@ struct Queued {
             if (o) o->waiters.push_back(&w);
         }
         w.thread = Current();
-        w.objs = &objs;
         g_waiters.push_back(&w);
         on = true;
     }
@@ -225,28 +220,52 @@ int64_t ToDeadline(int64_t due) {
     return now + std::max<int64_t>(rel, 0) * 100;
 }
 
+// takes what the wait is for once its objects are signalled
+static bool TryEnd(Waiter& w) {
+    if (w.done) return true;
+    const std::vector<ObjectRef>& objs = *w.objs;
+    auto ready = [&](const ObjectRef& o) { return o && Satisfied(*o, w.me); };
+    if (w.wait_all) {
+        if (!std::all_of(objs.begin(), objs.end(), ready)) return false;
+        for (auto& o : objs) Consume(*o, w.me);
+        w.result = kWait0;
+    } else {
+        auto it = std::find_if(objs.begin(), objs.end(), ready);
+        if (it == objs.end()) return false;
+        Consume(**it, w.me);
+        w.result = kWait0 + uint32_t(it - objs.begin());
+    }
+    w.done = true;
+    return true;
+}
+
+// a signal goes to the threads already waiting on the object, the longest first, as the console's does: one that comes
+// straight back for the same event or critical section waits its turn
+static void Wake(Object& o) {
+    for (Waiter* w : o.waiters)
+        if (TryEnd(*w)) w->cv.notify_one();
+}
+
+// the ones not done look at their APCs
+void SignalChanged() {
+    for (Waiter* w : g_waiters) {
+        TryEnd(*w);
+        w->cv.notify_one();
+    }
+}
+
 static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64_t timeout, bool alertable) {
     using namespace std::chrono;
     Thread* self = Current();
-    uint32_t me = Me();
     bool infinite = timeout == INT64_MAX;
     int64_t deadline = infinite ? 0 : ToDeadline(timeout);
     std::unique_lock<std::mutex> lock(g_dispatch);
     Queued queued{objs};
+    queued.w.objs = &objs;
+    queued.w.me = Me();
+    queued.w.wait_all = wait_all;
     for (;;) {
-        if (wait_all) {
-            bool all = std::all_of(objs.begin(), objs.end(), [&](const ObjectRef& o) { return o && Satisfied(*o, me); });
-            if (all) {
-                for (auto& o : objs) Consume(*o, me);
-                return kWait0;
-            }
-        } else {
-            for (size_t i = 0; i < objs.size(); i++)
-                if (objs[i] && Satisfied(*objs[i], me)) {
-                    Consume(*objs[i], me);
-                    return kWait0 + uint32_t(i);
-                }
-        }
+        if (TryEnd(queued.w)) return queued.w.result;
         if (alertable && self) {
             bool pending;
             {
