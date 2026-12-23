@@ -2250,7 +2250,7 @@ BUFFER(SetLFO, 2) { return SetLfo(a[1]); }
 BUFFER(SetFormat, 2) {
     v.playing = false;
     ReadFormat(v, a[1]);
-    AddSubmix(v);
+    SetBinsArg(v, 0);  // back to the format's own
     ForgetBlocks(v);
     return 0;
 }
@@ -2332,7 +2332,7 @@ STREAM(AddRef, 1) { return uint32_t(++v.refs); }
 STREAM(SetFormat, 2) {
     FlushStream(v);
     ReadFormat(v, a[1]);
-    AddSubmix(v);
+    SetBinsArg(v, 0);  // back to the format's own
     ForgetBlocks(v);
     return 0;
 }
