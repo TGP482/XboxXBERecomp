@@ -65,6 +65,7 @@ constexpr float kEqualSlope = 1.0f / 16;  // of a console pixel, the console's p
 bool LooseEqual(const State& s, const Assembled& a, const TargetBase& ds) {
     bool tests = s.rs[kRsZEnable] && SimpleState(s, kMZFunc) == kZEqual && !SimpleState(s, kMZWriteEnable);
     bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
+    if (program && ScreenPositions(s) && !ReadsViewportOffset(s.vs->program)) return false;  // see FixedKey::screen
     bool other_path = program ? !ds.program_depth && !ds.program_meshes.contains(a.mesh) : a.pretransformed;
     return tests && other_path;
 }
@@ -590,6 +591,23 @@ void FillTransformConstants(const State& s, GuestExtent size, DrawConstants& c) 
     float vpm[16] = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, v.max_z - v.min_z, 0, ox, oy, v.min_z, 1};
     float full[16];
     MatMul(wvp, vpm, full);
+    if (ScreenPositions(s)) {
+        // GetProjectionViewportMatrix's, multiplied in the order the title does, for the same bits
+        float hw = v.w * 0.5f;
+        float hh = v.h * 0.5f;
+        float screen[16] = {hw, 0, 0, 0, 0, -hh, 0, 0, 0, 0, (v.max_z - v.min_z) * s.zscale, 0, hw + v.x, hh + v.y,
+                            v.min_z * s.zscale, 1};
+        const float* p = s.transforms[kTsProjection].data();
+        float w_scale = 1.0f / ProjectionWRange(p).far_w * s.zscale;
+        float projection[16];
+        MatMul(p, screen, projection);
+        for (float& f : projection) f *= w_scale;
+        MatMul(wv, projection, full);
+        // the fog depth is scaled with the rest
+        c.fog[0] *= w_scale;
+        c.fog[1] *= w_scale;
+        c.fog[2] /= w_scale;
+    }
     Transpose(full, c.wvp);
     Transpose(wv, c.wv);
     // normals take the inverse transpose of the upper 3x3
@@ -622,10 +640,11 @@ void FillDepthConstants(const State& s, const DrawShaders& sh, const PsoKey& k, 
         c.zparams[2] = units / s.zscale;
         return;
     }
-    WRange r = DrawWRange(s, sh.prog);
+    bool screen = sh.prog || (sh.fixed_transform && sh.fk.screen);  // clip w in buffer units
+    WRange r = DrawWRange(s, screen);
     c.zparams[0] = r.near_w / (r.far_w - r.near_w);
     c.zparams[1] = r.far_w;
-    c.zparams[2] = sh.prog ? units : units * r.far_w / s.zscale;
+    c.zparams[2] = screen ? units : units * r.far_w / s.zscale;
 }
 
 // A small draw whose every float2 input lies in 0..1: sprites, HUD pieces, text, full screen passes. The console's

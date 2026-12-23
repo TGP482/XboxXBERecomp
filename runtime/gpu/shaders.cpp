@@ -850,8 +850,14 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
     return s;
 }
 
+bool ScreenPositions(const State& s) {
+    constexpr uint32_t kZUseW = 2;  // D3DZB_USEW
+    return s.reads_viewport_matrix && s.rs[kRsZEnable] == kZUseW;
+}
+
 FixedKey MakeFixedKey(const State& s) {
     FixedKey f;
+    f.screen = ScreenPositions(s);
     if (s.rs[kRsLighting]) {
         f.light = 1 | (s.rs[kRsSpecularEnable] ? 2 : 0) | (s.rs[kRsLocalViewer] ? 4 : 0) | (s.rs[kRsNormalizeNormals] ? 8 : 0);
         if (s.rs[kRsColorVertex])
@@ -960,6 +966,17 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     }
     s += "    oFog = " + v(5, "float4(0,0,0,0)") + ";\n";
     if (pretransformed) return s + kVsEpilogue;
+    if (f.screen) {
+        // dots as a program's dp4s: a matrix multiply may round apart on Vulkan
+        s += R"(
+    cp = float4(dot(ip, wvp._m00_m10_m20_m30), dot(ip, wvp._m01_m11_m21_m31), dot(ip, wvp._m02_m12_m22_m32),
+                dot(ip, wvp._m03_m13_m23_m33));
+    oPos.w = cp.w;
+    oPos.xyz = (mac_mul(cp.xyzz, ilu_rcc(cp.w)) + float4(0.53125, 0.53125, 0, 0)).xyz;
+    oFog = abs(cp.z) * surf.z;
+)";
+        return UnoffsetHlsl(s + kVsEpilogue);
+    }
     s += R"(
     VOut o;
     // like the pretransformed ones, target sized passes end half a console pixel short of the far edges

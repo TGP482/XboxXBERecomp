@@ -1083,6 +1083,7 @@ float ProjectionFarW(const float* m) {
 // their own vertex programs' screen transform
 HLE_STDCALL(D3DDevice_GetProjectionViewportMatrix, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_state.reads_viewport_matrix = 1;
     const auto& v = g_state.viewport;
     float hw = v.w * 0.5f;
     float hh = v.h * 0.5f;
