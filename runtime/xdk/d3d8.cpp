@@ -143,6 +143,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_UpdateOverlay FFFFFE15
 #define HAS_D3DDevice_UpdateOverlay 0
 #endif
+#ifndef SYM_D3DDevice_SetVertexShaderInput
+#define SYM_D3DDevice_SetVertexShaderInput FFFFFE17
+#define HAS_D3DDevice_SetVertexShaderInput 0
+#endif
 #ifndef SYM_D3D_UpdateProjectionViewport
 #define SYM_D3D_UpdateProjectionViewport FFFFFE16
 #define HAS_D3D_UpdateProjectionViewport 0
@@ -177,6 +181,16 @@ constexpr uint32_t kStageStates = XDK_TextureState_Stage, kStreamSize = XDK_Stre
 gpu::State g_state;
 std::unique_ptr<gpu::Backend> g_backend;
 std::recursive_mutex g_lock;
+
+// SetVertexShaderInput's streams and inputs, which draws take in place of SetStreamSource's and the bound shader's
+struct VertexInput {
+    bool on = false;
+    decltype(gpu::State::streams) streams{};
+    gpu::VertexShader layout;                  // the inputs alone
+    std::shared_ptr<gpu::VertexShader> bound;  // the shader the draws have bound
+    std::shared_ptr<gpu::VertexShader> made;   // its program reading layout
+};
+VertexInput g_vertex_input;
 
 // every write to g_state.simple goes through here or marks it
 void SetSimple(uint32_t method, uint32_t v) {
@@ -494,6 +508,7 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     W32(kDevicePtr, kDevice);
     ScratchPush();
     g_state = gpu::State{};
+    g_vertex_input = {};
     gpu::MarkAllSimple();
     gpu::g_simple_tracked = true;
     SetFrameBuffers("CreateDevice", a[4]);
@@ -1415,7 +1430,17 @@ void ApplyShaderInputs(uint32_t handle, gpu::VertexShader& vs) {
     vs.stream_stride = it->second->stream_stride;
 }
 
-// one shader object per program and input layout; handle 0 keeps the bound shader's inputs
+// one shader object per program and input layout
+std::shared_ptr<gpu::VertexShader> KeptShader(gpu::VertexShader vs) {
+    uint64_t key = gpu::Hash(vs.program.data(), vs.program.size() * 4);
+    key = gpu::Hash(vs.inputs.data(), sizeof(vs.inputs), key);
+    key = gpu::Hash(vs.stream_stride.data(), sizeof(vs.stream_stride), key);
+    auto& kept = g_selected[key];
+    if (!kept) kept = std::make_shared<gpu::VertexShader>(std::move(vs));
+    return kept;
+}
+
+// the program at a slot; handle 0 keeps the bound shader's inputs
 std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot) {
     gpu::VertexShader vs;
     vs.program = ProgramAt(slot);
@@ -1426,12 +1451,21 @@ std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot
         vs.inputs = g_state.vs->inputs;
         vs.stream_stride = g_state.vs->stream_stride;
     }
-    uint64_t key = gpu::Hash(vs.program.data(), vs.program.size() * 4);
-    key = gpu::Hash(vs.inputs.data(), sizeof(vs.inputs), key);
-    key = gpu::Hash(vs.stream_stride.data(), sizeof(vs.stream_stride), key);
-    auto& kept = g_selected[key];
-    if (!kept) kept = std::make_shared<gpu::VertexShader>(std::move(vs));
-    return kept;
+    return KeptShader(std::move(vs));
+}
+
+// the bound shader's program with SetVertexShaderInput's layout, looked up again when either changes
+std::shared_ptr<gpu::VertexShader> InputShader() {
+    std::shared_ptr<gpu::VertexShader> bound = g_state.vs_handle & 1 ? g_state.vs : nullptr;
+    if (g_vertex_input.made && g_vertex_input.bound == bound) return g_vertex_input.made;
+    gpu::VertexShader vs = g_vertex_input.layout;
+    if (bound) {
+        vs.program = bound->program;
+        vs.program_type = bound->program_type;
+    }
+    g_vertex_input.bound = bound;
+    g_vertex_input.made = KeptShader(std::move(vs));
+    return g_vertex_input.made;
 }
 }  // namespace
 
@@ -1468,6 +1502,36 @@ HLE_STDCALL(D3DDevice_SelectVertexShader, 2) {
     if (handle) g_state.vs_handle = handle;
     return 0;
 }
+
+// D3DSTREAM_INPUT
+constexpr uint32_t kStreamInputBuffer = 0;
+constexpr uint32_t kStreamInputStride = 4;
+constexpr uint32_t kStreamInputOffset = 8;
+constexpr uint32_t kStreamInputBytes = 12;
+
+// (handle, count, stream inputs): draws read these streams with the handle's inputs until a call with handle 0
+HLE_STDCALL(D3DDevice_SetVertexShaderInput, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Walk(Dev(kDevPush));  // primitives pushed before it keep the old inputs
+    uint32_t handle = a[0];
+    uint32_t count = handle ? std::min(a[1], kInputRegisters) : 0;
+    auto old = g_vertex_input.streams;
+    g_vertex_input = {};
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t input = a[2] + i * kStreamInputBytes;
+        gpu::State::Stream& stream = g_vertex_input.streams[i];
+        stream.vb = R32(input + kStreamInputBuffer);
+        stream.stride = R32(input + kStreamInputStride);
+        stream.offset = R32(input + kStreamInputOffset);
+        AddRef(ctx, stream.vb);
+    }
+    for (const auto& stream : old) Release(ctx, stream.vb);
+    if (!handle) return 0;
+    g_vertex_input.on = true;
+    ApplyShaderInputs(handle, g_vertex_input.layout);
+    return 0;
+}
+
 HLE_STDCALL(D3DDevice_SetShaderConstantMode, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_own_constants = a[0] & 0x10;  // D3DSCM_NORESERVEDCONSTANTS
@@ -1562,12 +1626,32 @@ struct HookedDraw {
     }
     bool kept = true;
 };
+
+// a vertex buffer draw takes SetVertexShaderInput's streams and inputs, put back as this goes
+struct InputDraw {
+    InputDraw() {
+        if (!g_vertex_input.on) return;
+        vs = std::exchange(g_state.vs, InputShader());
+        handle = std::exchange(g_state.vs_handle, g_state.vs_handle | 1);
+        streams = std::exchange(g_state.streams, g_vertex_input.streams);
+    }
+    ~InputDraw() {
+        if (!g_vertex_input.on) return;
+        g_state.vs = std::move(vs);
+        g_state.vs_handle = handle;
+        g_state.streams = streams;
+    }
+    std::shared_ptr<gpu::VertexShader> vs;
+    uint32_t handle = 0;
+    decltype(gpu::State::streams) streams{};
+};
 }  // namespace
 
 HLE_STDCALL(D3DDevice_DrawVertices, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Walk(Dev(kDevPush));  // a visibility test begun since the last draw counts this one
     SyncDeferred();
+    InputDraw input;
     HookedDraw draw;
     if (g_backend && draw.kept) g_backend->Draw(g_state, a[0], a[1], a[2], nullptr);
     return 0;
@@ -1578,6 +1662,7 @@ HLE_STDCALL(D3DDevice_DrawIndexedVertices, 3) {
     Walk(Dev(kDevPush));
     SyncDeferred();
     const uint8_t* indices = a[2] ? static_cast<const uint8_t*>(HostPtr(a[2])) : nullptr;
+    InputDraw input;
     HookedDraw draw;
     if (g_backend && draw.kept) g_backend->Draw(g_state, a[0], 0, a[1], indices);
     return 0;
