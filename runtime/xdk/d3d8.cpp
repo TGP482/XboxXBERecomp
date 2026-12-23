@@ -328,7 +328,23 @@ uint32_t HostTss(uint32_t guest) {
     return guest < XDK_TextureState_Sampler ? guest + gpu::kTssColorOp : guest - XDK_TextureState_Sampler;
 }
 
+// D3D_RenderState's complex states as last read or written here
+std::array<uint32_t, gpu::kRsMax - gpu::kRsComplexFirst> g_library_rs{};
+
+// a complex state the array holds a new value for came from a setter link time code inlined in the title
+void SyncComplex(bool take) {
+    for (uint32_t i = 0; i < g_library_rs.size(); i++) {
+        uint32_t guest = GuestRs(gpu::kRsComplexFirst + i);
+        if (guest == kNoState) continue;
+        uint32_t value = R32(kRenderState + guest * 4);
+        if (value == g_library_rs[i]) continue;
+        g_library_rs[i] = value;
+        if (take) g_state.rs[gpu::kRsComplexFirst + i] = value;
+    }
+}
+
 void SyncDeferred() {
+    SyncComplex(true);
     // deferred states live in the title's memory, the inline SetRenderState and SetTextureStageState write them
     for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) {
         uint32_t g = GuestRs(i);
@@ -371,7 +387,9 @@ void UpdateViewportConstants() {
 void SetComplex(uint32_t rs, uint32_t v) {
     g_state.rs[rs] = v;
     uint32_t g = GuestRs(rs);
-    if (g != kNoState) W32(kRenderState + g * 4, v);
+    if (g == kNoState) return;
+    W32(kRenderState + g * 4, v);
+    if (rs >= gpu::kRsComplexFirst) g_library_rs[rs - gpu::kRsComplexFirst] = v;
 }
 
 // kept in the library's array too: titles compare with it and skip a state that already matches
@@ -508,6 +526,7 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     W32(kDevicePtr, kDevice);
     ScratchPush();
     g_state = gpu::State{};
+    SyncComplex(false);
     g_vertex_input = {};
     gpu::MarkAllSimple();
     gpu::g_simple_tracked = true;
