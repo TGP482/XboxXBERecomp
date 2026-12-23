@@ -40,8 +40,10 @@ constexpr size_t kEntryBytes = 32;
 constexpr size_t kKeyBytes = 8;
 
 // state words of every effect
+constexpr uint32_t kLineSize = 3;
 constexpr uint32_t kFlags = 4;
 constexpr uint32_t kFirstPointer = 5;
+constexpr uint32_t kStarted = 1;      // flag bit 0: the effect has run
 constexpr uint32_t kAddToOutput = 2;  // flag bit 1: outputs are added to, not overwritten
 
 // Image cipher (DSOUND's key schedule and block routine): a 64 bit LFSR with taps 0, 2, 3 and 63
@@ -82,7 +84,7 @@ void Decrypt(const uint8_t* key, uint8_t* data, size_t n) {
     }
 }
 
-enum class Kind { None, Gain, Mixer, Mixer3911, Filter, Reverb, Crosstalk, Crosstalk3911 };
+enum class Kind { None, Gain, Mixer, Mixer3911, Filter, Reverb, Crosstalk, Crosstalk3911, Delay, Distortion };
 
 // by the hash of the decrypted code, with 0 for the effect's state address in word 1
 Kind KindOf(uint64_t hash) {
@@ -90,10 +92,14 @@ Kind KindOf(uint64_t hash) {
         case 0xDDD7C789A714E88Bull: return Kind::Gain;           // 36 words
         case 0xFA00AFA73549BF9Bull: return Kind::Mixer;          // 42 words
         case 0x7A9792E91C15902Cull: return Kind::Mixer3911;      // 39 words
+        case 0xED3C66A0AD909F22ull: return Kind::Mixer3911;      // 43 words
         case 0xA8ACC4A41FE77751ull: return Kind::Filter;         // 48 words
         case 0x13CF05D0E014E22Eull: return Kind::Reverb;         // 1211 words
         case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;      // 116 words
         case 0x75E2A9BFF66390D0ull: return Kind::Crosstalk3911;  // 107 words
+        case 0xB29463726E060CC6ull: return Kind::Crosstalk3911;  // 115 words
+        case 0x34177EB21606CB3Cull: return Kind::Delay;          // 78 words
+        case 0xA6C32F24B03C5008ull: return Kind::Distortion;     // 85 words
         default: return Kind::None;
     }
 }
@@ -363,7 +369,10 @@ struct Effect {
     uint32_t state = 0;  // guest address of its state words
     Crosstalk crosstalk[2];  // its two pairs
     std::optional<Reverb> reverb;
-    Biquad biquad;
+    Biquad biquad[2];
+    std::vector<float> line;  // the delay's last inputs
+    int32_t at = 0;           // where the next one goes
+    uint32_t first_gain = 0;  // the distortion's until the title sets one
 };
 
 std::vector<Effect> g_effects;
@@ -422,8 +431,56 @@ void RunFilter(Effect& e, uint32_t n) {
     float c[5];
     for (uint32_t k = 0; k < 5; k++) c[k] = Frac(Word(e, kCoefficients + k));
     for (uint32_t i = 0; i < n; i++) {
-        float y = e.biquad.Run(c, in[i]);
+        float y = e.biquad[0].Run(c, in[i]);
         out[i] = Limit((add ? out[i] : 0) + y);
+    }
+}
+
+// in, place, out, then the gain and the depth in samples: in + gain * the input from depth * (1 - place) samples ago.
+// The program writes one sample past the line before it starts over but reads as if it did not, kept.
+void RunDelay(Effect& e, uint32_t n) {
+    constexpr uint32_t kGain = 8;
+    constexpr uint32_t kDepth = 9;
+    const Buffer& in = Pointer(e, 0);
+    const Buffer& place = Pointer(e, 1);
+    Buffer& out = Pointer(e, 2);
+    bool add = Word(e, kFlags) & kAddToOutput;
+    float gain = Frac(Word(e, kGain));
+    float depth = float(Word(e, kDepth));
+    float top = Frac(0x7FFFFF);  // the most a place can be, so a sample never reads itself
+    int32_t size = int32_t(e.line.size()) - 1;
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t from = e.at - int32_t(depth - std::floor(depth * std::min(place[i], top)));
+        if (from < 0) from = std::max(from + size, 0);
+        float y = in[i] + gain * e.line[size_t(from)];
+        e.line[size_t(e.at)] = in[i];
+        e.at = e.at < size ? e.at + 1 : 0;
+        out[i] = Limit((add ? out[i] : 0) + y);
+    }
+}
+
+// in, out, a gain, then two filters: the first, 16 times louder and cut at full scale, the gain, the second
+void RunDistortion(Effect& e, uint32_t n) {
+    constexpr uint32_t kGain = 7;
+    constexpr uint32_t kBefore = 8;
+    constexpr uint32_t kAfter = 13;
+    uint32_t flags = Word(e, kFlags);
+    if (!(flags & kStarted)) {
+        W32(e.state + kFlags * 4, flags | kStarted);
+        W32(e.state + kGain * 4, e.first_gain);
+    }
+    const Buffer& in = Pointer(e, 0);
+    Buffer& out = Pointer(e, 1);
+    float gain = Frac(Word(e, kGain));
+    float before[5], after[5];
+    for (uint32_t k = 0; k < 5; k++) {
+        before[k] = Frac(Word(e, kBefore + k));
+        after[k] = Frac(Word(e, kAfter + k));
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        e.biquad[0].Run(before, in[i]);
+        float y = e.biquad[1].Run(after, gain * Limit(16 * e.biquad[0].y1));
+        out[i] = Limit((flags & kAddToOutput ? out[i] : 0) + y);
     }
 }
 
@@ -453,6 +510,8 @@ void RunEffect(Effect& e, uint32_t n) {
         case Kind::Reverb: RunReverb(e, n); break;
         case Kind::Crosstalk:
         case Kind::Crosstalk3911: RunCrosstalk(e, n); break;
+        case Kind::Delay: RunDelay(e, n); break;
+        case Kind::Distortion: RunDistortion(e, n); break;
         case Kind::None: break;
     }
 }
@@ -466,6 +525,8 @@ const char* KindName(Kind k) {
         case Kind::Reverb: return "reverb";
         case Kind::Crosstalk:
         case Kind::Crosstalk3911: return "crosstalk";
+        case Kind::Delay: return "delay";
+        case Kind::Distortion: return "distortion";
         case Kind::None: break;
     }
     return "not reproduced";
@@ -523,6 +584,8 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
             if (e.kind == Kind::Crosstalk || e.kind == Kind::Crosstalk3911) {
                 for (Crosstalk& pair : e.crosstalk) pair.pole = constant(8), pair.feed = constant(11);
             }
+            if (e.kind == Kind::Delay) e.line.resize(Word(e, kLineSize) + 1);
+            if (e.kind == Kind::Distortion) e.first_gain = U32(code, 8 * 4);
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);

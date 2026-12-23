@@ -1956,21 +1956,25 @@ static uint32_t Fraction(double x) {
 struct PeakFilter {
     float hz, db, q;
 };
-constexpr uint32_t kFilterState = 0x1C;  // b0, b1, b2, a1, a2 in the effect's state, halved
+constexpr uint32_t kEffectWords = 0x1C;  // where an effect's own settings begin in its state
 constexpr uint32_t kFilterBytes = 20;
+constexpr uint32_t kDistortionBytes = 4 + 2 * kFilterBytes;  // a gain and two filters
 
-static void WriteFilter(uint32_t state, const PeakFilter& f) {
+// b0, b1, b2, a1, a2, halved
+static void WriteFilter(uint32_t at, uint32_t params) {
+    PeakFilter f = {F32(R32(params)), F32(R32(params + 4)), F32(R32(params + 8))};
     double w = 2 * std::numbers::pi * f.hz / audio::kRate;
     double gain = std::pow(10.0, f.db / 40.0);
     double alpha = std::sin(w) * std::sinh(0.5 / f.q);
     double scale = 0.5 / (1 + alpha / gain);
     double b1 = -2 * std::cos(w) * scale;
     const double c[5] = {(1 + alpha * gain) * scale, b1, (1 - alpha * gain) * scale, -b1, (alpha / gain - 1) * scale};
-    for (uint32_t i = 0; i < 5; i++) W32(state + kFilterState + i * 4, Fraction(c[i]));
+    for (uint32_t i = 0; i < 5; i++) W32(at + i * 4, Fraction(c[i]));
 }
 
 // XAUDIOFXPARAMS: a type, then the effect's own parameters
 enum EffectType : uint32_t { kDistortion = 4, kPeakFilter = 10, kReverb = 12 };
+static uint32_t SettingsBytes(uint32_t type) { return type == kDistortion ? kDistortionBytes : kFilterBytes; }
 
 // (effect, params)
 static void SetEffect(const uint32_t* a) {
@@ -1979,11 +1983,16 @@ static void SetEffect(const uint32_t* a) {
         float p[12];
         ReadReverb(a[1] + 4, p);
         dsp::SetReverb(a[0], p);
-    } else if (type == kPeakFilter) {
-        uint32_t state = EffectState(a[0], kFilterState, kFilterBytes);
-        if (state) WriteFilter(state, {F32(R32(a[1] + 4)), F32(R32(a[1] + 8)), F32(R32(a[1] + 12))});
+        return;
+    }
+    uint32_t state = EffectState(a[0], kEffectWords, SettingsBytes(type));
+    if (!state) return;
+    if (type == kPeakFilter) {
+        WriteFilter(state + kEffectWords, a[1] + 4);
     } else {
-        LOGR_FIRST(1, "dsound: effect %u is a distortion, not played", a[0]);
+        W32(state + kEffectWords, Fraction(F32(R32(a[1] + 4))));
+        WriteFilter(state + kEffectWords + 4, a[1] + 8);
+        WriteFilter(state + kEffectWords + 4 + kFilterBytes, a[1] + 8 + sizeof(PeakFilter));
     }
 }
 static const Listed kListSetEffect("SetEffect", SetEffect);
@@ -1995,13 +2004,13 @@ HLE_STDCALL(XAudioSetEffectData, 3) {
     uint32_t raw = a[2];
     uint32_t type = R32(args[1]);
     if (type != kReverb && type != kPeakFilter && type != kDistortion) return kInvalidCall;
-    uint32_t state = EffectState(args[0], kFilterState, kFilterBytes);
+    uint32_t state = EffectState(args[0], kEffectWords, SettingsBytes(type));
     if (!state) return kInvalidCall;
     RecordCall(g_settings, "SetEffect", 0, args, 2);
     SetEffect(args);
-    if (raw && type == kPeakFilter) {
+    if (raw && type != kReverb) {
         W32(raw, type);
-        std::memcpy(HostPtr(raw + 4), HostPtr(state + kFilterState), kFilterBytes);
+        std::memcpy(HostPtr(raw + 4), HostPtr(state + kEffectWords), SettingsBytes(type));
     } else if (raw) {
         LOGR_FIRST(1, "dsound: XAudioSetEffectData gives no raw data for type %u", type);
     }
