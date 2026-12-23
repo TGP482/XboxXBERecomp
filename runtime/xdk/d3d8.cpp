@@ -1223,12 +1223,14 @@ HLE_STDCALL(D3DDevice_CreateVertexShader, 4) {
         for (uint32_t i = 0; i < n * 4; i++) vs->program.push_back(R32(func + 4 + i * 4));
     }
     gpu::ParseDeclaration(*vs);
-    // guest object fields titles read: DOOM 3 sizes its program slots from the instruction count
+    // guest object fields titles read: they size their program slots from the instruction count
     constexpr uint32_t kObjectRefs = 0x0;
     constexpr uint32_t kObjectInstructions = 0x8;
-    uint32_t rec = mem::AllocSystem(16, 16);
+    constexpr uint32_t kObjectInstructions3911 = 0x10;
+    uint32_t rec = mem::AllocSystem(32, 16);
     W32(rec + kObjectRefs, 1);
     W32(rec + kObjectInstructions, uint32_t(vs->program.size() / 4));
+    W32(rec + kObjectInstructions3911, uint32_t(vs->program.size() / 4));
     vs->handle = rec | 1;
     g_vs[vs->handle] = vs;
     W32(out, vs->handle);
