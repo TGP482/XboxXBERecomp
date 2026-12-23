@@ -248,10 +248,11 @@ static_assert(kBins == dsound::kMixBins);
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
 constexpr uint32_t kEarsFlags = 0x200010;  // DSBCAPS_CTRL3D, or XACT's flag for a sound it places itself
 constexpr uint32_t kMaxChannels = 8;
-// rows of a voice's mix: its channels, then a 3D voice's two ears
+// rows of a voice's mix: its channels, then a 3D voice's two ears and its sound through the room filter
 constexpr uint32_t kLeftEar = kMaxChannels;
 constexpr uint32_t kRightEar = kMaxChannels + 1;
-constexpr uint32_t kRows = kMaxChannels + 2;
+constexpr uint32_t kRoom = kMaxChannels + 2;
+constexpr uint32_t kRows = kMaxChannels + 3;
 constexpr uint32_t kEarLength = dsound::EarFilter::kReach;
 constexpr uint32_t kGlide = 32;  // samples, the console's frame: a change is spread over one
 
@@ -281,8 +282,8 @@ struct VoiceData {
     int32_t pitch = 0;           // 1/4096 octaves
     float azimuth = 0;           // degrees, plus to the right
     float elevation = 0;
-    uint32_t direct_filter = 0;  // the crosstalk bins' one pole coefficient
-    uint32_t room_filter = 0;    // the other bins'
+    uint32_t direct_filter = 0;  // one pole coefficients, RouteOf3d has each one's slots
+    uint32_t room_filter = 0;
 };
 static_assert(sizeof(VoiceData) == 14 * 4);
 
@@ -568,7 +569,8 @@ struct Route {
 };
 
 // The chip plays a 3D voice's first channel alone. The first four slots are the ears, on these bins whatever the title
-// listed, the others the sound itself.
+// listed, the others the sound itself. Slots 5 and 7 get the room filter and the rest the direct one, so the usual
+// reverb send in slot 4 is as bright as the sound.
 Route RouteOf3d(uint32_t slot, uint32_t bin) {
     static constexpr Route kEars[4] = {
         {kLeftEar, kCrosstalkFrontLeft},
@@ -576,7 +578,8 @@ Route RouteOf3d(uint32_t slot, uint32_t bin) {
         {kRightEar, kCrosstalkFrontRight},
         {kRightEar, kCrosstalkBackRight},
     };
-    return slot < 4 ? kEars[slot] : Route{0, bin};
+    if (slot < 4) return kEars[slot];
+    return {slot == 5 || slot == 7 ? kRoom : 0, bin};
 }
 
 // each row's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
@@ -748,7 +751,7 @@ void WorkOut(Voice& v) {
     }
     if (v.nbins >= 5 && v.bin[4] == kCentre) {
         ShareCentre(at);
-        at.room_filter = at.direct_filter;  // the centre shares a filter with the reverb send
+        at.room_filter = at.direct_filter;  // the reverb send is in slot 5 then
     }
 }
 
@@ -979,13 +982,14 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             if (v.equalized) row[c] = v.equalizer[c].Run(row[c], part);
         }
         if (ears) {
-            const float* newest = PushEar(v, v.direct_filter.Run(row[0], at.direct_filter));
+            row[kRoom] = v.room_filter.Run(row[0], at.room_filter);
+            row[0] = v.direct_filter.Run(row[0], at.direct_filter);
+            const float* newest = PushEar(v, row[0]);
             for (uint32_t e = 0; e < 2; e++) {
                 float& out = row[kLeftEar + e];
                 out = to[e].Run(newest);
                 if (i < kGlide && v.ear_row[e] != at.ear_row[e]) out += (from[e].Run(newest) - out) * (1 - part);
             }
-            row[0] = v.room_filter.Run(row[0], at.room_filter);
         }
         for (Lane& lane : lanes) {
             frame[lane.bin] += row[lane.row] * lane.gain * level;
