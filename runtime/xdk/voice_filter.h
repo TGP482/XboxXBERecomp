@@ -10,6 +10,7 @@ constexpr float kNoDenormals = 1e-20f;  // added to every sample, silence would 
 
 // Filter for these two coefficients, as XAUDIO2_FILTER_PARAMETERS documents it
 struct LowPass {
+    float octaves = 0;  // the cutoff in 1/4096 below 8000 Hz
     float cutoff = 1;   // 2 sin(pi hz / 48000), 1 from 8000 Hz up
     float damping = 1;  // 1 / Q
     float last = 1;     // the last block's cutoff
@@ -17,10 +18,13 @@ struct LowPass {
     float band = 0;
 
     // a register's 16 bits each: the cutoff in 1/4096 octaves below 8000 Hz, the damping in 1/32768
-    void Set(uint32_t octaves, uint32_t one_over_q) {
-        cutoff = std::exp2(std::min<float>(int16_t(octaves), 0) / 4096);
+    void Set(uint32_t below, uint32_t one_over_q) {
+        octaves = int16_t(below);
         damping = uint16_t(one_over_q) / 32768.0f;
+        Move(0);
     }
+    // the cutoff this many 1/4096 octaves from where it was set
+    void Move(float steps) { cutoff = std::exp2(std::min(octaves + steps, 0.0f) / 4096); }
 
     void Clear() { low = band = 0; }
     void Settle() { last = cutoff; }

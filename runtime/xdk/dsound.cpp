@@ -21,6 +21,7 @@
 #include "xdk/sound_capture.h"
 #include "xdk/voice_envelope.h"
 #include "xdk/voice_filter.h"
+#include "xdk/voice_lfo.h"
 
 using namespace kernel;
 
@@ -343,6 +344,7 @@ struct Voice {
     dsound::LowPass filter[kMaxChannels];
     dsound::Equalizer equalizer[kMaxChannels];
     dsound::Envelope envelope;
+    dsound::Lfo lfo[2];  // the second moves the pitch alone
     Gains gain = {};  // the last block's, the next block glides from them
     double speed = 0;  // as well, in frames a sample
     // each channel's last samples up to the one at pos, once it is read
@@ -448,11 +450,12 @@ int32_t WholeLevel(double mb) { return mb > kSilent && mb < 1e6 ? int32_t(mb) : 
 int32_t LevelOf(float gain, float scale = 2000) { return gain >= 1 ? 0 : WholeLevel(scale * std::log10(double(gain))); }
 
 // the gain of a slot. Its register counts down in 1/64 dB, the chip bends to silence at the end
-float SlotGain(int32_t mb) {
+float SlotGain(int32_t mb, float wave_db) {
     constexpr float kBend = 48, kEnd = 63;  // dB
     if (mb > 0) return XDK_MixBins_Mask ? 1.0f : 0.0f;  // later libraries let it wrap round to silence
     float down = float(uint32_t(-mb) * 64 / 100) / 64;
     if (down >= kEnd) return 0;
+    down = std::clamp(down + wave_db, 0.0f, kEnd);
     float gain = std::pow(10.0f, -std::min(down, kBend) / 20);
     return down > kBend ? gain * (kEnd - down) / (kEnd - kBend) : gain;
 }
@@ -551,6 +554,7 @@ std::span<const uint8_t> BinsOf(const Voice& v) {
 // filters, and on a stereo console the back crosstalk pair is silent.
 struct Place : VoiceData {
     bool on = false;
+    float wave_db = 0;  // what the LFO takes off every slot
     const uint8_t* ear_row[2] = {};  // HRTF rows, left and right ear
 };
 
@@ -603,7 +607,7 @@ Gains SlotGains(const Voice& v, const Place& at) {
     for (uint32_t k = 0; k < heard; k++) {
         for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
             uint32_t b = bin[s];
-            float level = SlotGain(SlotVolume(v, at, b));
+            float level = SlotGain(SlotVolume(v, at, b), at.wave_db);
             Route to = at.on ? RouteOf3d(s, b) : Route{ChannelOfSlot(v, k, s), b};
             g.bin[to.row][to.bin] += std::ldexp(level, -g_bin_headroom[to.bin]);
         }
@@ -866,6 +870,7 @@ void StartSound(Voice& v) {
     WorkOut(v);
     ClearFilters(v);
     v.envelope.Start();
+    for (dsound::Lfo& lfo : v.lfo) lfo.Start();
     v.gain = {};
     v.speed = 0;
     std::memset(v.recent, 0, sizeof(v.recent));
@@ -968,6 +973,9 @@ int32_t PitchOf(const Voice& v, const Place& at) {
 // adds the voice to the bins, frames of kBins interleaved
 void MixVoice(Voice& v, float* bins, uint32_t frames) {
     Place at = Locate(v);
+    float wave = v.lfo[0].Next();
+    float pitch_wave = v.lfo[1].Next();
+    at.wave_db = v.lfo[0].volume * wave / 8;
     Gains target = Levels(v, at);
     std::vector<Lane> lanes = AudibleLanes(v.gain, target);
     if (!v.ear_row[0]) std::copy_n(at.ear_row, 2, v.ear_row);
@@ -975,7 +983,12 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     const dsound::EarFilter from[2] = {dsound::EarFilter(v.ear_row[0]), dsound::EarFilter(v.ear_row[1])};
     const dsound::EarFilter to[2] = {dsound::EarFilter(at.ear_row[0]), dsound::EarFilter(at.ear_row[1])};
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
-    double speed = std::exp2(PitchOf(v, at) / 4096.0);
+    float bent = 32 * (v.lfo[0].pitch * wave + v.lfo[1].pitch * pitch_wave);
+    double speed = std::exp2((PitchOf(v, at) + bent) / 4096.0);
+    for (uint32_t c = 0; c < channels; c++) {
+        v.filter[c].Move(256 * v.lfo[0].cutoff * wave);
+        v.equalizer[c].filter.Move(256 * v.lfo[0].cutoff * wave);
+    }
     if (v.speed == 0) {  // its first block
         v.speed = speed;
         SettleFilters(v);
@@ -1077,9 +1090,12 @@ void Render(float* out, uint32_t frames) {
         surround = !surround;
         ApplyToAll();
     }
-    // a buffer that plays the effects' output hears their pass before this one, so those are kept short
-    bool feeds_back = std::any_of(g_voices.begin(), g_voices.end(), [](const auto& v) { return v.second.effect_bin; });
-    uint32_t pass = feeds_back ? dsp::kFrame : frames;
+    // short passes for a buffer that plays the effects' output, it hears their pass before this one, and for an LFO
+    bool by_frame = std::any_of(g_voices.begin(), g_voices.end(), [](const auto& entry) {
+        const Voice& v = entry.second;
+        return v.effect_bin || v.lfo[0].Moves() || v.lfo[1].Moves();
+    });
+    uint32_t pass = by_frame ? dsp::kFrame : frames;
     for (uint32_t i = 0; i < frames; i += pass) Mix(&bins[size_t(i) * kBins], std::min(pass, frames - i));
     if (g_mix_hook) g_mix_hook(bins.data(), frames);
     // the speaker bins in their order, the output folds them for the device
@@ -1305,7 +1321,7 @@ void CopyPointed(dsound::Call& call) {
 uint32_t PartOf(const dsound::Call& call) {
     if (call.name == "SetMixBinHeadroom") return call.args[1];
     if (call.name == "SetEffect") return call.args[0];
-    if (call.name == "Set3DVoiceData" || call.name == "SetEG") return R32(call.args[1]);
+    if (call.name == "Set3DVoiceData" || call.name == "SetEG" || call.name == "SetLFO") return R32(call.args[1]);
     if (call.name != "SetMixBinVolumes" || !call.args[1]) return 0;
     if (XDK_MixBins_Mask) return call.args[1];
     uint32_t bins = 0;
@@ -2091,9 +2107,12 @@ uint32_t SetEnvelope(Voice& v, uint32_t desc) {
     return 0;
 }
 
-// DSLFODESC: its pitch, cutoff and volume depths
-uint32_t SetLfo(uint32_t desc) {
-    if (R32(desc + 12) || R32(desc + 16) || R32(desc + 20)) LOGR_FIRST(1, "dsound: SetLFO is not played");
+// DSLFODESC: which one, delay, delta, then the depths of pitch, cutoff and volume, the second has its pitch alone
+uint32_t SetLfo(Voice& v, uint32_t desc) {
+    bool second = R32(desc) == 1;
+    dsound::Lfo& lfo = v.lfo[second];
+    lfo.Set(static_cast<const uint32_t*>(HostPtr(desc)));
+    if (second) lfo.cutoff = lfo.volume = 0;
     return 0;
 }
 
@@ -2328,7 +2347,7 @@ BUFFER(SetPitch, 2) {
     v.pitch = int32_t(a[1]);
     return 0;
 }
-BUFFER(SetLFO, 2) { return SetLfo(a[1]); }
+BUFFER(SetLFO, 2) { return SetLfo(v, a[1]); }
 BUFFER(SetFormat, 2) {
     v.playing = false;
     ReadFormat(v, a[1]);
@@ -2530,7 +2549,7 @@ STREAM(SetPitch, 2) {
     v.pitch = int32_t(a[1]);
     return 0;
 }
-STREAM(SetLFO, 2) { return SetLfo(a[1]); }
+STREAM(SetLFO, 2) { return SetLfo(v, a[1]); }
 STREAM_EXPORT(IDirectSoundStream_SetEG, SetEG, 2) { return SetEnvelope(v, a[1]); }
 STREAM(SetHeadroom, 2) {
     v.headroom_mb = int32_t(a[1]);
