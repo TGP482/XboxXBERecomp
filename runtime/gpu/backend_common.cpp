@@ -86,18 +86,31 @@ constexpr float kAlphaTestAlways = 7.0f;
 constexpr uint32_t kFogTableNone = 0;
 constexpr float kFogTableLinear = 3.0f;
 
-constexpr float kGlowBoxTexels = 3.0f;  // console texels across the box each wide tap averages
+constexpr float kShrinkBox = 3.0f;  // keeps the console glow chain's width and brightness
+constexpr float kBlurBox = 1.0f;    // a blur's taps are a console texel apart, their boxes meet
+
+// Upscaled, plain taps skip the host texels between them and small lights come out as several copies
+float TapBox(const State& s, int stage, const TargetBase& t, const TargetBase& rt, uint32_t guest_w) {
+    if (t.gw > rt.gw || t.gh > rt.gh) return kShrinkBox;
+    bool same_size = t.gw == rt.gw && t.gh == rt.gh;
+    if (!same_size || t.gw >= guest_w) return 0;
+    // a blur reads its source through several stages, a copy through one
+    for (int i = 0; i < 4; i++) {
+        if (i != stage && s.textures[size_t(i)] == s.textures[size_t(stage)]) return kBlurBox;
+    }
+    return 0;
+}
 
 void FillTexelConstants(int i, const TextureDesc& d, const StageInfo& stages, DrawConstants& c) {
     c.texsize[i][0] = float(d.width);
     c.texsize[i][1] = float(d.height);
     if (!stages.rt[i]) return;
     float k = stages.k[i];
-    // a 3 console texel box per tap keeps the console chain's glow width and brightness
     if (stages.wide[i] > 0) {
-        float n = std::ceil(kGlowBoxTexels * stages.wide[i] * 0.5f);
-        c.spread[i][0] = kGlowBoxTexels / (n * float(d.width) * k);
-        c.spread[i][1] = kGlowBoxTexels / (n * float(d.height) * k);
+        float box = stages.wide_box[i];
+        float n = std::ceil(box * stages.wide[i] * 0.5f);
+        c.spread[i][0] = box / (n * float(d.width) * k);
+        c.spread[i][1] = box / (n * float(d.height) * k);
         c.spread[i][2] = n;
     }
 }

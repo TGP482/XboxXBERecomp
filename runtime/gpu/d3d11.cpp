@@ -1330,11 +1330,12 @@ ID3D11ShaderResourceView* D3D11Backend::BindTargetTexture(const State& s, int st
         UploadTarget(t, su);
     }
     info.kind = kTex2D;
-    // a pass shrinking it averages each tap over a console texel, else upscaled taps skip texels and ghost
     Target* rt = FindTarget(s.rt, false);
     float k = float(t.w) / (t.gw * stages.k[stage]);
-    if (!t.depth && box && k > kUpscaledMin && rt && rt != &t && (t.gw > rt->gw || t.gh > rt->gh)) {
+    float tap_box = rt && rt != &t ? TapBox(s, stage, t, *rt, guest_w_) : 0.0f;
+    if (!t.depth && box && k > kUpscaledMin && tap_box > 0) {
         stages.wide[stage] = k;
+        stages.wide_box[stage] = tap_box;
         info.flags |= kTexWide;
     }
     if (hooks_) hooks_->Sampled(d, &t, 0, info);

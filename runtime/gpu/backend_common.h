@@ -176,7 +176,8 @@ struct StageInfo {
     TexInfo info[4];
     bool rt[4] = {};            // stage samples a render target
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
-    float wide[4] = {};         // host texels per console texel of a target read into a smaller one, 0 otherwise
+    float wide[4] = {};         // kTexWide: host texels per console texel of the target, 0 otherwise
+    float wide_box[4] = {};     // kTexWide: console texels across the box each tap averages
 };
 
 // a smaller depth surface's console size, above the address bits
@@ -285,6 +286,9 @@ bool AnyStageWraps(const State& s);
 D3D_PRIMITIVE_TOPOLOGY PrimitiveTopology(const Assembled& a);
 bool SpriteOnStage3(const State& s, uint32_t prim);
 State SpriteStageZero(const State& s);
+
+// console texels across the box each tap on target t averages in a pass into rt, 0 for a plain tap
+float TapBox(const State& s, int stage, const TargetBase& t, const TargetBase& rt, uint32_t guest_w);
 
 // draw constants
 void FillSurfaceConstants(const State& s, GuestExtent size, DrawConstants& c);
