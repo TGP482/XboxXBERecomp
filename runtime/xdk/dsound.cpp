@@ -838,6 +838,7 @@ void CutStream(Voice& v, bool stay_silent = false) {
     for (const Packet& pk : v.packets) Complete(v, pk, kFlushed);
     v.packets.clear();
     v.pos = 0;
+    v.has_read = false;
     v.released = stay_silent;
     v.stay_silent = false;
     Deactivate(v);
@@ -881,6 +882,12 @@ std::optional<Cursor> StreamFrame(Voice& v) {
         return std::nullopt;
     }
     return Cursor{v.packets.front().data, f};
+}
+
+// a buffer the title stops, the library keeps its place in whole samples or ADPCM blocks
+void StopBuffer(Voice& v) {
+    v.playing = false;
+    v.pos = FramesOf(v, BytesOf(v, uint32_t(v.pos)));
 }
 
 // a buffer that ran out or faded out, the next Play starts over
@@ -959,8 +966,8 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     }
     double bend = speed == v.speed ? 1 : std::pow(speed / v.speed, 1.0 / kGlide);  // evenly in octaves
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
+    if (!v.mix_in && !v.has_read && !ReadFrame(v)) return;  // a stream without packets, its glides wait for them
     for (uint32_t i = 0; i < frames; i++) {
-        if (!v.mix_in && !v.has_read && !ReadFrame(v)) break;
         float level = v.envelope.Next();
         if (v.envelope.Ended()) {
             if (v.stream) CutStream(v, v.stay_silent);
@@ -2051,7 +2058,7 @@ BUFFER(Play, 4) {
     return 0;
 }
 BUFFER(Stop, 1) {
-    v.playing = false;
+    StopBuffer(v);
     return 0;
 }
 // (this, time low, time high, flags): takes effect now, the timestamp is not honored
@@ -2059,7 +2066,7 @@ BUFFER(StopEx, 4) {
     enum Flag { kFadeOut = 1, kLeaveLoop = 2 };
     if (!v.playing) return 0;
     if (!(a[3] & kFadeOut)) {
-        v.playing = false;
+        StopBuffer(v);
         return 0;
     }
     if (a[3] & kLeaveLoop) v.looping = false;
