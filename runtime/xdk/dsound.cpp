@@ -324,6 +324,7 @@ struct Voice {
     bool stay_silent = false;             // stream: after the release of FlushEx, until its next flush
     bool released = false;                // stream: that release is over
     bool stopped = false;                 // stream: dsound::StopStream, until its next flush
+    bool leaving = false;                 // stopped or run out, the chip lets go of it with its next frame
     bool (*muted)() = nullptr;            // stream: dsound::MuteStream
     double pos = 0;  // frames
     int32_t pitch = 0;  // 1/4096 octaves from 48 kHz
@@ -905,6 +906,7 @@ void CutStream(Voice& v, bool stay_silent = false) {
     v.has_read = false;
     v.released = stay_silent;
     v.stay_silent = false;
+    v.leaving = false;
     Deactivate(v);
 }
 
@@ -914,6 +916,7 @@ void StartSound(Voice& v) {
         if (!IsOn(*group)) StartSound(*group);
         group->playing = true;
     }
+    v.leaving = false;
     if (!v.stream) v.paused = v.sync = false;  // a pause lasts as long as the sound it stopped
     if (v.changed || (g_listener_waits && XDK_Listener_Unsent)) WorkOut(v);
     ClearFilters(v);
@@ -947,7 +950,7 @@ std::optional<Cursor> StreamFrame(Voice& v) {
     }
     if (v.packets.empty()) {
         v.pos = 0;
-        if (v.ending || v.envelope.Released()) CutStream(v, v.stay_silent);
+        if (v.ending || v.envelope.Ended()) CutStream(v, v.stay_silent);
         return std::nullopt;
     }
     return Cursor{v.packets.front().data, f};
@@ -955,13 +958,14 @@ std::optional<Cursor> StreamFrame(Voice& v) {
 
 // a buffer the title stops, the library keeps its place in whole samples or ADPCM blocks
 void StopBuffer(Voice& v) {
-    v.playing = false;
+    v.leaving |= v.playing;
+    v.playing = v.looping = false;
     v.pos = FramesOf(v, BytesOf(v, uint32_t(v.pos)));
 }
 
 // a buffer that ran out or faded out, the next Play starts over
 void EndBuffer(Voice& v) {
-    v.playing = false;
+    v.playing = v.leaving = false;
     v.pos = 0;
 }
 
@@ -973,6 +977,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     if (f >= end) {
         if (!v.looping || end <= start) {
             EndBuffer(v);
+            v.leaving = true;
             return std::nullopt;
         }
         v.pos = start + std::fmod(v.pos - start, double(end - start));
@@ -1540,6 +1545,8 @@ void ListVoices(uint32_t frames) {
 void Mix(float* bins) {
     std::vector<Voice*> sent;
     for (auto& [obj, v] : g_voices) {
+        if (v.leaving && v.stream) CutStream(v, v.stay_silent);
+        v.leaving = false;
         if (v.mix_in || !IsHeard(v)) continue;
         if (v.output) sent.push_back(&v);
         else MixVoice(v, bins);
@@ -2493,7 +2500,7 @@ DEVICE(SetOrientation, 8) {
 HLE_STDCALL(DirectSoundDoWork, 0) {
     std::unique_lock<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
-        if (!v.playing && !kVoiceWithSamples) GiveVoices(v);
+        if (!v.playing && !v.leaving && !kVoiceWithSamples) GiveVoices(v);
     }
     // one at a time, a callback may flush or release another stream
     for (size_t left = g_done.size(); left > 0 && !g_done.empty(); left--) {
@@ -2771,7 +2778,9 @@ BUFFER(StopEx, 4) {
     }
     if (a[3] & kLeaveLoop) v.looping = false;
     v.envelope.Release();
-    if (v.envelope.Ended()) EndBuffer(v);
+    if (!v.envelope.Ended() || IsHeard(v)) return 0;  // a sound that is heard ends with its next frame
+    EndBuffer(v);
+    v.leaving = true;
     return 0;
 }
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
@@ -2806,9 +2815,10 @@ BUFFER(SetLoopRegion, 3) {
 }
 BUFFER(GetStatus, 2) {
     enum Status : uint32_t { kPlaying = 1, kPaused = 2, kLooping = 4 };
-    uint32_t status = v.paused || v.sync ? kPaused : kPlaying;
+    bool on = IsOn(v);
+    uint32_t status = on && (v.paused || v.sync) ? kPaused : kPlaying;
     if (v.looping) status |= kLooping;
-    W32(a[1], IsOn(v) ? status : 0);
+    W32(a[1], on || v.leaving ? status : 0);
     return 0;
 }
 static uint32_t WriteCursor(const Voice& v) {
@@ -3076,7 +3086,7 @@ STREAM(GetStatus, 2) {
     uint32_t status = TakesPacket(v) ? kTakesPacket : 0;
     if (v.released) status |= kReleased;
     if (v.active && !XDK_MixBins_Mask) {  // 3911 tells the first alone
-        if (v.packets.empty()) status |= kPaused | kStarved;
+        if (v.packets.empty() && !v.leaving) status |= kPaused | kStarved;
         else status |= v.paused || v.sync || v.stopped ? kPaused : kPlaying;
     }
     W32(a[1], status);
@@ -3085,6 +3095,7 @@ STREAM(GetStatus, 2) {
 STREAM(Process, 3) {
     uint32_t in = a[1];
     if (!in) return 0;
+    if (v.leaving && !v.envelope.Ended()) CutStream(v);  // this packet starts it anew, after a fade it is dropped
     if (!TakesPacket(v)) return kInvalidCall;
     Packet pk{R32(in), R32(in + 4), R32(in + 8), R32(in + 12), R32(in + 16)};
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
@@ -3099,7 +3110,7 @@ STREAM(Process, 3) {
 STREAM(Discontinuity, 1) {
     if (!v.packets.empty()) v.ending = true;
     else if (v.active && XDK_MixBins_Mask) FlushStream(v);  // 3911 tells its packets at once
-    else if (v.active) CutStream(v);
+    else if (v.active) v.leaving = true;
     return 0;
 }
 STREAM(Flush, 1) {
@@ -3114,11 +3125,13 @@ STREAM(FlushEx, 4) {
         return 0;
     }
     if (!v.active) return 0;
+    v.stay_silent = a[3] & kFadeOutAndStay;
     if (a[3] & (kFadeOut | kFadeOutAndStay)) {
-        v.stay_silent = a[3] & kFadeOutAndStay;
         v.envelope.Release();
+        v.leaving = v.envelope.Ended() && !IsHeard(v);  // nobody mixes a held stream to its end
     } else {
-        CutStream(v);
+        v.paused = v.sync = false;
+        v.leaving = true;
     }
     return 0;
 }
