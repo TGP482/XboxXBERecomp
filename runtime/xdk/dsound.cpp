@@ -582,10 +582,14 @@ struct Place : VoiceData {
     const uint8_t* ear_row[2] = {};  // HRTF rows, left and right ear
 };
 
+bool CentreIsFifth(const Voice& v) { return v.nbins >= 5 && v.bin[4] == kCentre; }
+
 // the 3D part of a slot's level
-int32_t BinLevel(const Place& at, uint32_t bin) {
+int32_t BinLevel(const Voice& v, const Place& at, uint32_t bin) {
     switch (bin) {
-    case kCentre: return ClampLevel(at.distance + at.direct + at.front + at.centre);
+    case kCentre:
+        if (XDK_Centre_Share == 0 || (XDK_Centre_Share < 3 && !CentreIsFifth(v))) return at.distance;
+        return ClampLevel(at.distance + at.direct + at.front + at.centre);
     case kCrosstalkFrontLeft:
     case kCrosstalkFrontRight: return ClampLevel(at.distance + at.direct + at.front + at.front_share);
     case kCrosstalkBackLeft:
@@ -616,7 +620,7 @@ Route RouteOf3d(uint32_t slot, uint32_t bin) {
 }
 
 int32_t SlotVolume(const Voice& v, const Place& at, uint32_t bin) {
-    return v.bin_mb[bin] + v.volume_mb - v.headroom_mb + BinLevel(at, bin);
+    return v.bin_mb[bin] + v.volume_mb - v.headroom_mb + BinLevel(v, at, bin);
 }
 
 // each row's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
@@ -788,11 +792,14 @@ void WorkOut(Voice& v) {
     } else {
         at.back = kSilent;
     }
-    if (v.nbins >= 5 && v.bin[4] == kCentre) {
+    if (XDK_Centre_Share == 0) return;
+    if (CentreIsFifth(v) || XDK_Centre_Share == 4) {
         if (g_centre_shares) ShareCentre(at);
         else at.centre = kSilent;
-        at.room_filter = at.direct_filter;  // the reverb send is in slot 5 then
+    } else if (XDK_Centre_Share < 3) {
+        at.centre = kSilent;
     }
+    if (CentreIsFifth(v) && XDK_Centre_Share > 1) at.room_filter = at.direct_filter;  // the reverb send is in slot 5 then
 }
 
 // A setting made with DS3D_DEFERRED waits for the sound's start, a setting that does not wait or

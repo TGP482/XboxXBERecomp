@@ -217,6 +217,13 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_Voices_Shared
 #define XDK_Voices_Shared 0u
 #endif
+// what a 3D sound's front gives the centre bin when that is its fifth. 0: nothing, the centre plays it at its distance
+// (up to XDK 4531). 1: a share, and a centre listed later is silent until the next 3D setting (4627). 2: the reverb
+// send takes the direct filter then too (up to 5028). 3: a centre listed later plays at once. 4: the front gives its
+// share away without a centre as well (5344)
+#ifndef XDK_Centre_Share
+#define XDK_Centre_Share 3u
+#endif
 // 1 where DirectSound works out only what has changed (from XDK 5344 on): its own I3DL2 listener goes out with the
 // title's first listener call, and a stopped sound knows nothing of a listener that moved
 #ifndef XDK_Listener_Unsent

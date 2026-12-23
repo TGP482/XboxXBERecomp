@@ -45,6 +45,7 @@ PixelShader_Definition    = 0x8    # D3DDevice_SetPixelShader 0x2CBA40 reads the
 # DSOUND
 CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x2F9648 stores the first vtable 0x352D94
 CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x2F9641 stores the second vtable 0x352D88
+Centre_Share              = 4      # the front slots' level, written at 0x301021, is short of the centre's share in every 3D sound
 EffectsImage_Skip0        = 0x804  # 0x2FCF48 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x2FCF42 loads this dword count
 EffectsImage_Desc         = 0x818  # 0x2FCF51: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
