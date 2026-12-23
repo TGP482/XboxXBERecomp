@@ -626,13 +626,16 @@ int32_t SlotVolume(const Voice& v, const Place& at, uint32_t bin) {
     return v.bin_mb[bin] + v.volume_mb - v.headroom_mb + BinLevel(v, at, bin);
 }
 
+// the chip plays two channels with a voice, the bins are dealt out to a wide sound's voices in turn
+uint32_t ChipVoices(const Voice& v) { return (std::min<uint32_t>(v.channels, kMaxChannels) + 1) / 2; }
+uint32_t SlotsAVoice(const Voice& v) { return std::max(uint32_t(BinsOf(v).size()) / ChipVoices(v), 1u); }
+
 // each row's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
 Gains SlotGains(const Voice& v, const Place& at) {
-    uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
-    uint32_t voices = (channels - 1) / 2 + 1;
+    uint32_t voices = ChipVoices(v);
     std::span<const uint8_t> bin = BinsOf(v);
     uint32_t n = uint32_t(bin.size());
-    uint32_t per = std::max<uint32_t>(n / voices, 1);
+    uint32_t per = SlotsAVoice(v);
     uint32_t heard = at.on ? 1 : voices;  // the library gives a 3D sound's first voice alone an HRTF
     Gains g = {};
     for (uint32_t k = 0; k < heard; k++) {
@@ -1739,17 +1742,19 @@ void ReadVoiceData(Voice& v, uint32_t data) {
 void WriteVoiceProps(const Voice& v, uint32_t props) {
     constexpr uint32_t kPairs = 8;
     Place place = Locate(v);
-    // as the slot's register has it, 12 bits in 1/64 dB
-    auto volume = [&](uint32_t bin) {
-        uint32_t down = std::min<uint32_t>(uint32_t(-SlotVolume(v, place, bin)) * 64 / 100, 0xFFF);
+    std::span<const uint8_t> bins = BinsOf(v);
+    // as the slot's register has it, 12 bits in 1/64 dB. The library asks the sound's first voice alone
+    auto volume = [&](uint32_t slot) {
+        constexpr uint32_t kMost = 0xFFF;
+        uint32_t down = kMost;
+        if (slot < SlotsAVoice(v)) down = std::min(uint32_t(-SlotVolume(v, place, bins[slot])) * 64 / 100, kMost);
         return -int32_t(down * 100 / 64);
     };
-    std::span<const uint8_t> bins = BinsOf(v);
     W32(props, uint32_t(bins.size()));
     for (uint32_t i = 0; i < kPairs; i++) {
         bool used = i < bins.size();
         W32(props + 4 + i * 8, used ? bins[i] : 0xFFFFFFFFu);
-        W32(props + 8 + i * 8, uint32_t(used ? volume(bins[i]) : kSilent));
+        W32(props + 8 + i * 8, uint32_t(used ? volume(i) : kSilent));
     }
     VoiceData at = v.use_data ? v.data3d : VoiceData();
     const int32_t values[5] = {at.distance, at.cone, at.pitch, at.direct, at.room};
@@ -2172,13 +2177,13 @@ FreeVoices CountFree() {
 // one for each pair of channels, false when too few are left. A remix has only sounds that got theirs
 bool TakeVoices(Voice& v) {
     if (g_remixing || v.plain_voices || v.ear_voices) return true;
-    int32_t pairs = int32_t((std::min<uint32_t>(v.channels, kMaxChannels) + 1) / 2);
+    int32_t all = int32_t(ChipVoices(v));
     FreeVoices left = CountFree();
-    int32_t plain = v.ears ? 0 : pairs;
+    int32_t plain = v.ears ? 0 : all;
     if (XDK_Voices_Shared) plain = std::min(plain, left.plain);
-    if (plain > left.plain || pairs - plain > left.ears) return false;
+    if (plain > left.plain || all - plain > left.ears) return false;
     v.plain_voices = plain;
-    v.ear_voices = pairs - plain;
+    v.ear_voices = all - plain;
     return true;
 }
 void GiveVoices(Voice& v) {
