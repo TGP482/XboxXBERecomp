@@ -46,6 +46,7 @@ PixelShader_Definition    = 0x8    # D3DDevice_CreatePixelShader 0x196111 stores
 CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x1B06E5 stores the first vtable 0x2092EC
 CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x1B06DE stores the second vtable 0x2092E0
 Centre_Share              = 1      # the centre slot's level, written at 0x1B3F91, takes a share of the front
+Listener_SideLate         = 1      # the listener's commit works the right hand out at 0x1B1236, a sound's own setting does not
 EffectsImage_Skip0        = 0x804  # 0x1B1C04 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x1B1BFE loads this dword count
 EffectsImage_Desc         = 0x818  # 0x1B1C0D: descriptor at image + 0x818 + (Skip0 + Skip1) * 4

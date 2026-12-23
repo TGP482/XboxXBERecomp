@@ -51,6 +51,7 @@ RenderState_ComplexAbsent = 0x400000 # table 0x243B00: 118 to 146 lacks SAMPLEAL
 CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x255B71 stores the first vtable 0x2C95F4
 CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x255B6A stores the second vtable 0x2C95E8
 Centre_Share              = 0      # the centre slot's level, written at 0x2594C5, is the distance alone
+Listener_SideLate         = 1      # not seen here, the libraries before and after have it
 EffectsImage_Skip0        = 0x804  # 0x256EB2 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x256EAC loads this dword count
 EffectsImage_Desc         = 0x818  # 0x256EBB: descriptor at image + 0x818 + (Skip0 + Skip1) * 4

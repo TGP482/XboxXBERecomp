@@ -46,6 +46,7 @@ PixelShader_Definition    = 0x8    # D3DDevice_SetPixelShader 0x1DF680 reads the
 CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x1FFF04 stores the first vtable 0x29F6FC
 CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x1FFEFD stores the second vtable 0x29F6F0
 Centre_Share              = 2      # not seen here, 4831 has 2
+Listener_SideLate         = 1      # not seen here, the libraries before and after have it
 EffectsImage_Skip0        = 0x804  # 0x201CAA adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x201CA4 loads this dword count
 EffectsImage_Desc         = 0x818  # 0x201CB3: descriptor at image + 0x818 + (Skip0 + Skip1) * 4

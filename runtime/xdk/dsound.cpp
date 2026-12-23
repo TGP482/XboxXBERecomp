@@ -393,6 +393,7 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+float g_right[3] = {1, 0, 0};  // from the two above
 float g_velocity[3] = {};
 float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
@@ -750,6 +751,14 @@ void FindEars(Place& at) {
     at.ear_row[!on_the_left] = pair ? pair + dsound::HrtfTables::kRowBytes : nullptr;
 }
 
+void TurnListener() {
+    for (int i = 0; i < 3; i++) {
+        int j = (i + 1) % 3;
+        int k = (i + 2) % 3;
+        g_right[i] = g_top[j] * g_front[k] - g_top[k] * g_front[j];
+    }
+}
+
 // the library's 3D pass, from the sound's settings and the listener's
 void WorkOut(Voice& v) {
     static const float kAhead[3] = {0, 0, 1};
@@ -777,10 +786,9 @@ void WorkOut(Voice& v) {
     at.room = v.room_mb + (scaled > 1 ? WholeLevel(2000 * std::log10(scaled)) : 0);
     at.direct_filter = dsound::OnePoleCoefficient(v.direct_hf, g_hf_reference);
     at.room_filter = dsound::OnePoleCoefficient(v.room_hf, g_hf_reference);
-    float right[3] = {g_top[1] * g_front[2] - g_top[2] * g_front[1], g_top[2] * g_front[0] - g_top[0] * g_front[2],
-                      g_top[0] * g_front[1] - g_top[1] * g_front[0]};
+    if (!XDK_Listener_SideLate) TurnListener();
     const float* front = relative ? kAhead : g_front;
-    const float* side = relative ? kRight : right;
+    const float* side = relative ? kRight : g_right;
     const float* top = relative ? kUp : g_top;
     at.azimuth = Azimuth(d, front, side);
     if (!g_light_hrtf) at.elevation = Elevation(d, front, side, top);  // the light HRTF knows no height
@@ -818,6 +826,7 @@ void ApplyToAll(uint32_t apply = 0) {
     if (g_listener_waits) return;
     if (g_reverb_waits) dsp::SetListener(g_reverb);
     g_reverb_waits = false;
+    TurnListener();
     for (auto& [obj, v] : g_voices) {
         if (IsStarted(v) || !XDK_Listener_Unsent) WorkOut(v);
     }

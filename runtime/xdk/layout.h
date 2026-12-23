@@ -217,6 +217,11 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_Voices_Shared
 #define XDK_Voices_Shared 0u
 #endif
+// 1 where the listener's right hand turns with the commit alone, so a sound's own 3D setting still takes the last one
+// while an orientation waits (up to XDK 5028)
+#ifndef XDK_Listener_SideLate
+#define XDK_Listener_SideLate 0u
+#endif
 // what a 3D sound's front gives the centre bin when that is its fifth. 0: nothing, the centre plays it at its distance
 // (up to XDK 4531). 1: a share, and a centre listed later is silent until the next 3D setting (4627). 2: the reverb
 // send takes the direct filter then too (up to 5028). 3: a centre listed later plays at once. 4: the front gives its

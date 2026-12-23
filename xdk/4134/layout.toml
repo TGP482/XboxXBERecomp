@@ -49,6 +49,7 @@ RenderState_ComplexAbsent = 0x400000 # table 0x199FDC: 117 to 145 lacks SAMPLEAL
 # DSOUND
 Voices_Shared             = 1      # the voice allocator 0x1A1D2D takes what the 2D pool lacks from the 3D pool
 Centre_Share              = 0      # the centre slot's level, written at 0x1A3935, is the distance alone
+Listener_SideLate         = 1      # the listener's commit works the right hand out at 0x1A1058, a sound's own setting does not
 EffectsImage_Skip0        = 0x804  # 0x1A1782 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x1A177C loads this dword count
 EffectsImage_Desc         = 0x818  # 0x1A178B: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
