@@ -584,6 +584,10 @@ Route RouteOf3d(uint32_t slot, uint32_t bin) {
     return {slot == 5 || slot == 7 ? kRoom : 0, bin};
 }
 
+int32_t SlotVolume(const Voice& v, const Place& at, uint32_t bin) {
+    return v.bin_mb[bin] + v.volume_mb - v.headroom_mb + BinLevel(at, bin);
+}
+
 // each row's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
 Gains SlotGains(const Voice& v, const Place& at) {
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
@@ -596,7 +600,7 @@ Gains SlotGains(const Voice& v, const Place& at) {
     for (uint32_t k = 0; k < heard; k++) {
         for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
             uint32_t b = bin[s];
-            float level = SlotGain(v.bin_mb[b] + v.volume_mb - v.headroom_mb + BinLevel(at, b));
+            float level = SlotGain(SlotVolume(v, at, b));
             Route to = at.on ? RouteOf3d(s, b) : Route{ChannelOfSlot(v, k, s), b};
             g.bin[to.row][to.bin] += std::ldexp(level, -g_bin_headroom[to.bin]);
         }
@@ -1176,19 +1180,25 @@ void ReadVoiceData(Voice& v, uint32_t data) {
     }
 }
 
-// DSVOICEPROPS: the mix bins and their volumes (unused pairs bin -1 at -10000), pitch, then the 3D voice data
+// DSVOICEPROPS: the mix bins and their slots' volumes (unused pairs bin -1 at -10000), pitch, the 3D voice data
 void WriteVoiceProps(const Voice& v, uint32_t props) {
     constexpr uint32_t kPairs = 8;
+    Place place = Locate(v);
+    // as the slot's register has it, 12 bits in 1/64 dB
+    auto volume = [&](uint32_t bin) {
+        uint32_t down = std::min<uint32_t>(uint32_t(-SlotVolume(v, place, bin)) * 64 / 100, 0xFFF);
+        return -int32_t(down * 100 / 64);
+    };
     std::span<const uint8_t> bins = BinsOf(v);
     W32(props, uint32_t(bins.size()));
     for (uint32_t i = 0; i < kPairs; i++) {
         bool used = i < bins.size();
         W32(props + 4 + i * 8, used ? bins[i] : 0xFFFFFFFFu);
-        W32(props + 8 + i * 8, uint32_t(used ? v.bin_mb[bins[i]] : kSilent));
+        W32(props + 8 + i * 8, uint32_t(used ? volume(bins[i]) : kSilent));
     }
     VoiceData at = v.use_data ? v.data3d : VoiceData();
     const int32_t values[5] = {at.distance, at.cone, at.pitch, at.direct, at.room};
-    W32(props + 0x44, uint32_t(PitchOf(v, Locate(v))));
+    W32(props + 0x44, uint32_t(PitchOf(v, place)));
     for (uint32_t i = 0; i < 5; i++) W32(props + 0x48 + i * 4, uint32_t(values[i]));
 }
 
@@ -1706,10 +1716,10 @@ HLE_STDCALL(XGetAudioFlags, 0) {
     Start();
     return SpeakerSetting();
 }
-// hardware voices the library's pools start with (XDK 5659 0x1EF5D1, 0x1EF5DA)
-constexpr int32_t kFree2DVoices = 192;
+// hardware voices the library's pools start with (XDK 5659 0x1EF5D1, 0x1EF5DA), without its own
+constexpr int32_t kFree2DVoices = XDK_MixBins_Mask ? 191 : 188;
 constexpr int32_t kFree3DVoices = 64;
-// (this, DSCAPS): free 2D and 3D voices, then buffer SGEs and allocated memory, which the host does not count
+// (this, DSCAPS): free 2D and 3D voices, then buffer SGEs and allocated memory, which the host does not run out of
 HLE_STDCALL(IDirectSound_GetCaps, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     int32_t free2d = kFree2DVoices;
@@ -1721,7 +1731,7 @@ HLE_STDCALL(IDirectSound_GetCaps, 2) {
     }
     W32(a[1], uint32_t(std::max(free2d, 0)));
     W32(a[1] + 4, uint32_t(std::max(free3d, 0)));
-    W32(a[1] + 8, 0);
+    W32(a[1] + 8, 2046);  // all the library has
     W32(a[1] + 12, 0);
     return 0;
 }
@@ -2355,10 +2365,11 @@ STREAM(Release, 1) {
 }
 STREAM(GetInfo, 2) {
     uint32_t info = a[1];
-    W32(info, 0x3);  // fixed sample size, fixed packet alignment
-    W32(info + 4, v.tag == 0x69 ? 36u * v.channels : v.align);
+    uint32_t block = v.tag == 0x69 ? 36u * v.channels : v.align;
+    W32(info, XDK_MixBins_Mask ? 0x15 : 5);
+    W32(info + 4, block);
     W32(info + 8, 0);
-    W32(info + 12, 0);
+    W32(info + 12, v.tag == 0x69 ? 2 * block : 64 * block);  // two of the chip's frames or ADPCM blocks ahead
     return 0;
 }
 STREAM(GetStatus, 2) {
