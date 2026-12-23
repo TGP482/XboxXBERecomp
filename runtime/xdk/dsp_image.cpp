@@ -1,9 +1,8 @@
 // The DSP effects image on the host. The image's code blocks are encrypted, its effect state is plain: each effect's
 // state starts with a header, then its input and output buffer addresses and its gains. The GP DSP runs the effects
 // in image order on 32 sample frames; a mix bin b is X memory 0x1400 + b * 0x20 to read and 0xC00 + b * 0x20 to
-// write, the same storage. Effects are recognised by their decrypted code, the same in every 5849 image seen (HL2,
-// Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others (the sample rate
-// converters that feed DMA outputs) are left out and logged. XDK 3911 has a mixer and a crosstalk of its own.
+// write, the same storage. Effects are recognised by their decrypted code. Chorus, flanger, tremolo, echo and the
+// sample rate converters of voice chat are left out and logged.
 #include "xdk/dsp_image.h"
 
 #include <algorithm>
@@ -29,6 +28,7 @@ namespace dsp {
 namespace {
 
 using Buffer = std::array<float, kFrame>;
+using Coefficients = std::array<float, 5>;  // a biquad's b0, b1, b2, a1, a2
 
 // X memory addresses
 constexpr uint32_t kBinRead = 0x1400;
@@ -337,8 +337,7 @@ struct Crosstalk {
 struct Biquad {
     float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
 
-    // c: b0, b1, b2, a1, a2 as the state holds them
-    float Run(const float c[5], float x) {
+    float Run(const Coefficients& c, float x) {
         float half = c[0] * x + c[1] * x1 + c[2] * x2 + c[3] * y1 + c[4] * y2;
         x2 = x1;
         x1 = x;
@@ -354,9 +353,8 @@ struct Effect {
     Crosstalk crosstalk[2];  // its two pairs
     std::optional<Reverb> reverb;
     Biquad biquad[2];
-    std::vector<float> line;  // the delay's last inputs
-    int32_t at = 0;           // where the next one goes
-    uint32_t first_gain = 0;  // the distortion's until the title sets one
+    std::vector<float> line;  // the delay's last inputs, then a frame's
+    uint32_t at = 0;          // samples since the console's line started over
 };
 
 std::vector<Effect> g_effects;
@@ -406,66 +404,66 @@ void RunMixer(const Effect& e, uint32_t n) {
     }
 }
 
+Coefficients ReadCoefficients(const Effect& e, uint32_t first) {
+    Coefficients c;
+    for (uint32_t k = 0; k < c.size(); k++) c[k] = Frac(Word(e, first + k));
+    return c;
+}
+
 // input and output pointers, then the five coefficients
 void RunFilter(Effect& e, uint32_t n) {
     constexpr uint32_t kCoefficients = 7;
     const Buffer& in = Pointer(e, 0);
     Buffer& out = Pointer(e, 1);
     bool add = Word(e, kFlags) & kAddToOutput;
-    float c[5];
-    for (uint32_t k = 0; k < 5; k++) c[k] = Frac(Word(e, kCoefficients + k));
+    Coefficients c = ReadCoefficients(e, kCoefficients);
     for (uint32_t i = 0; i < n; i++) {
         float y = e.biquad[0].Run(c, in[i]);
         out[i] = Limit((add ? out[i] : 0) + y);
     }
 }
 
-// in, place, out, then the gain and the depth in samples: in + gain * the input from depth * (1 - place) samples ago.
-// The program writes one sample past the line before it starts over but reads as if it did not, kept.
+// in + gain * the input of some samples ago, the place input moves how many between the depth and 1
 void RunDelay(Effect& e, uint32_t n) {
     constexpr uint32_t kGain = 8;
     constexpr uint32_t kDepth = 9;
+    float kMostPlace = Frac(0x7FFFFF);
     const Buffer& in = Pointer(e, 0);
     const Buffer& place = Pointer(e, 1);
     Buffer& out = Pointer(e, 2);
     bool add = Word(e, kFlags) & kAddToOutput;
     float gain = Frac(Word(e, kGain));
     float depth = float(Word(e, kDepth));
-    float top = Frac(0x7FFFFF);  // the most a place can be, so a sample never reads itself
-    int32_t size = int32_t(e.line.size()) - 1;
+    uint32_t length = uint32_t(e.line.size()) - kFrame;
+    float* now = &e.line[length];
+    std::copy_n(in.begin(), n, now);
     for (uint32_t i = 0; i < n; i++) {
-        int32_t from = e.at - int32_t(depth - std::floor(depth * std::min(place[i], top)));
-        if (from < 0) from = std::max(from + size, 0);
-        float y = in[i] + gain * e.line[size_t(from)];
-        e.line[size_t(e.at)] = in[i];
-        e.at = e.at < size ? e.at + 1 : 0;
-        out[i] = Limit((add ? out[i] : 0) + y);
+        uint32_t ago = uint32_t(depth - std::floor(depth * std::min(place[i], kMostPlace)));
+        if (ago > e.at) ago++;  // the console's line reads a sample shorter than it writes
+        float past = now[int32_t(i) - int32_t(std::min(ago, length))];
+        out[i] = Limit((add ? out[i] : 0) + (in[i] + gain * past));
+        e.at = (e.at + 1) % length;
     }
+    std::copy(e.line.begin() + n, e.line.end(), e.line.begin());
 }
 
-// in, out, a gain, then two filters: the first, 16 times louder and cut at full scale, the gain, the second
+// a filter, 16 times louder and cut at full scale, a gain, a second filter
+constexpr uint32_t kDistortionGain = 7;
 void RunDistortion(Effect& e, uint32_t n) {
-    constexpr uint32_t kGain = 7;
     constexpr uint32_t kBefore = 8;
     constexpr uint32_t kAfter = 13;
-    uint32_t flags = Word(e, kFlags);
-    if (!(flags & kStarted)) {
-        W32(e.state + kFlags * 4, flags | kStarted);
-        W32(e.state + kGain * 4, e.first_gain);
-    }
     const Buffer& in = Pointer(e, 0);
     Buffer& out = Pointer(e, 1);
-    float gain = Frac(Word(e, kGain));
-    float before[5], after[5];
-    for (uint32_t k = 0; k < 5; k++) {
-        before[k] = Frac(Word(e, kBefore + k));
-        after[k] = Frac(Word(e, kAfter + k));
-    }
+    bool add = Word(e, kFlags) & kAddToOutput;
+    float gain = Frac(Word(e, kDistortionGain));
+    Coefficients before = ReadCoefficients(e, kBefore);
+    Coefficients after = ReadCoefficients(e, kAfter);
+    Buffer bent;
     for (uint32_t i = 0; i < n; i++) {
         e.biquad[0].Run(before, in[i]);
-        float y = e.biquad[1].Run(after, gain * Limit(16 * e.biquad[0].y1));
-        out[i] = Limit((flags & kAddToOutput ? out[i] : 0) + y);
+        bent[i] = gain * Limit(16 * e.biquad[0].y1);
     }
+    for (uint32_t i = 0; i < n; i++) out[i] = Limit((add ? out[i] : 0) + e.biquad[1].Run(after, bent[i]));
 }
 
 // input pointer 0 (the second is never read), outputs front left, front right, back left, back right
@@ -571,8 +569,12 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
             if (e.kind == Kind::Crosstalk || e.kind == Kind::Crosstalk3911) {
                 for (Crosstalk& pair : e.crosstalk) pair.pole = constant(8), pair.feed = constant(11);
             }
-            if (e.kind == Kind::Delay) e.line.resize(Word(e, kLineSize) + 1);
-            if (e.kind == Kind::Distortion) e.first_gain = U32(code, 8 * 4);
+            if (e.kind == Kind::Delay) e.line.resize(Word(e, kLineSize) + 1 + kFrame);
+            // the program's own gain until the title sets one, a capture's state has run already
+            if (e.kind == Kind::Distortion && !(Word(e, kFlags) & kStarted)) {
+                W32(e.state + kDistortionGain * 4, U32(code, 8 * 4));
+                W32(e.state + kFlags * 4, Word(e, kFlags) | kStarted);
+            }
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);
