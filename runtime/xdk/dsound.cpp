@@ -1681,9 +1681,12 @@ void SetBinMask(Voice& v, uint32_t mask) {
 // XDK 3911 volumes: one per bit of the mask, in bit order
 void SetBinMaskVolumes(Voice& v, uint32_t mask, uint32_t volumes) {
     if (!volumes) return;
-    uint32_t k = 0;
     for (uint32_t bin = 0; bin < 32; bin++) {
-        if (mask >> bin & 1) v.bin_mb[bin] = int32_t(R32(volumes + k++ * 4));
+        if (!(mask >> bin & 1)) continue;
+        // a 3D sound's list is 6 7 8 9, but its ears play it as 6 8 7 9
+        bool swapped = v.ears && (bin == 7 || bin == 8);
+        v.bin_mb[swapped ? 15 - bin : bin] = int32_t(R32(volumes));
+        volumes += 4;
     }
 }
 // a 3D voice with none listed: the crosstalk pairs and the reverb
@@ -2744,7 +2747,7 @@ BUFFER(Play, 4) {
     if (!TakeVoices(v)) return kInvalidCall;
     if (!v.playing) {
         StartSound(v);
-        v.sync = a[3] & 4;
+        v.sync = a[3] & 4 && !XDK_Voices_Shared;  // the oldest libraries do not hold a start
         if (v.sync) v.pos = 0;  // a held start forgets where the sound was stopped
     }
     v.playing = true;
@@ -2790,8 +2793,9 @@ BUFFER(SetPlayRegion, 3) {
 }
 BUFFER(SetLoopRegion, 3) {
     if (a[1] > v.play_len || a[2] > v.play_len - a[1]) return 0x88780032u;
-    v.loop_start = a[1];
-    v.loop_len = a[2] ? a[2] : v.play_len - a[1];
+    bool whole = !a[2] && XDK_MixBins_Mask;  // 3911 forgets the start then
+    v.loop_start = whole ? 0 : a[1];
+    v.loop_len = a[2] ? a[2] : v.play_len - v.loop_start;
     return 0;
 }
 BUFFER(GetStatus, 2) {

@@ -213,7 +213,8 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_MixBins_Mask
 #define XDK_MixBins_Mask 0u
 #endif
-// 1 where a plain sound takes one of the chip's 3D voices when the others are gone (up to XDK 4134)
+// 1 where a plain sound takes one of the chip's 3D voices when the others are gone, and Play holds no sound for
+// SynchPlayback (up to XDK 4134)
 #ifndef XDK_Voices_Shared
 #define XDK_Voices_Shared 0u
 #endif
