@@ -104,6 +104,22 @@ struct ReverbTable {
 };
 std::optional<ReverbTable> g_table;
 
+// DSI3DL2LISTENER as floats: levels in mB, times in seconds, diffusion and density in percent
+struct Room {
+    float level;
+    float high_level;  // at the reference
+    float rolloff;     // the voices' own
+    float decay;
+    float high_ratio;  // of the decay at the reference
+    float early_level;
+    float early_delay;
+    float late_level;
+    float late_delay;
+    float diffusion;
+    float density;
+    float reference;  // Hz
+};
+
 // The XDK's I3DL2 reverb as its DSP program runs it: a 24 kHz core, delays in samples at that rate
 struct Reverb {
     struct Pole {
@@ -140,70 +156,107 @@ struct Reverb {
     float held[4] = {};
     uint32_t tick = 0;
 
-    static float Lin(float mb) { return std::pow(10.0f, mb / 2000.0f); }
-    // y = a * y1 + b * x: mb millibels at 0 Hz, hf more at ref Hz
-    static Pole Design(int mb, int hf, float ref, float rate) {
+    static constexpr bool kOld = XDK_MixBins_Mask;  // XDK 3911 cuts delays where later libraries round them
+    using Real = std::conditional_t<kOld, double, float>;
+
+    static float Gain(float mb) { return std::pow(10.0f, mb / 2000.0f); }
+    // 1.0 is past the DSP's fractions and comes out as -1
+    static float Fraction(Real x) { return x >= 1 ? -1 : float(x); }
+    // mb at 0 Hz, high more at the reference
+    static Pole Filter(int mb, int high, float reference, float rate) {
         Pole p;
         if (mb <= -10000) return p;
-        // 1.0 is past the DSP's fractions and comes out as -1
-        p.b = mb ? Lin(float(mb)) : -1;
-        if (hf >= 0) return p;
-        p.b = Lin(float(mb));
-        p.a = dsound::LowPassPole(float(hf), ref, rate);
-        p.b *= 1 - p.a;
-        if (p.a >= 1) p.a = -1;
+        if (high < 0) p.a = dsound::LowPassPole(float(high), reference, rate);
+        p.b = Fraction(Gain(float(mb)) * (1 - p.a));
+        p.a = Fraction(p.a);
         return p;
     }
-    // DSI3DL2LISTENER as 12 floats, t: the library's table
-    void Set(const float* p, const ReverbTable& t) {
-        auto last = [&](int i) { return int(line[i].s.size()) - 1; };
-        constexpr bool k3911 = XDK_MixBins_Mask;
-        using Real = std::conditional_t<k3911, double, float>;  // 3911 cuts the exact product to samples
-        auto samples = [](Real seconds) { return int(seconds * 24000); };
-        auto round = [](int n) { return (n + 1) & ~3; };
-        auto al = [&](int n) { return k3911 ? n & ~3 : round(n); };
-        // taps are read in blocks of 4 samples, 16 back at least
-        auto tap = [](int n) { return uint32_t(std::max((n + 3) & ~3, 16)); };
-        float decay = std::max(p[3], 0.1f), ratio = std::max(p[4], 0.1f), d = std::clamp(p[9] * 0.01f, 0.0f, 1.0f);
-        Real sc = std::clamp((2 - Real(p[10] * 0.01f)) * (decay - 1) * 5, Real(1), Real(60));
-        Real f = sc >= 2.5f ? Real(1) : (sc - 0.8f) * 0.5882353f;
-        // a loop of n samples loses 60 dB in the decay time, high frequencies sooner by the ratio
-        auto loop = [&](int n) {
-            Real x = n / Real(24000) / decay * -6000;
-            int lf = int(x), hf = int(ratio < 1 ? x / ratio : x);
-            return Design(lf, hf - lf, p[11], 24000);
-        };
-        Params q;
-        q.in_lp = Design(0, int(p[1]), p[11], 48000);
-        int refl = al(samples(p[6])), rev = samples(p[8]), echo = samples(f), prev = 0;
-        if (k3911) rev = al(rev), echo = al(echo);
-        q.delay[kReflections] = tap(refl);
-        q.late = Lin(p[7] + p[0]);
-        for (int k = 0; k < 4; k++) {
-            const auto& of = t.line[k];
-            q.early[k] = Lin(p[5] + p[0]) * of.gain;
-            q.delay[kTaps + k] = tap(refl + round(int(rev * of.tap)));
-            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = tap(refl + al(rev) + int(input[k]));
-            q.delay[kCombs + k] = tap(std::min(round(samples(Real(p[8]) * of.comb + of.comb_base)), last(4 + k)));
-            q.loop_lp[k] = loop(last(8 + k) + 1);
-            // echo times count from the input, a stage of the chain holds 250 ms
-            int a = al(samples(f * t.chain[k])), b = al(samples(f * t.chain[4 + k])), m = std::max(a, b) - prev;
-            int most = last(k) + k3911;
-            float r = m > most ? float(most) / m : 0;
-            q.chain[k * 2] = tap(r ? al(int((a - prev) * r)) : a - prev);
-            q.chain[k * 2 + 1] = tap(r ? al(int((b - prev) * r)) : b - prev);
-            prev = b;
+    // for a loop of n samples that is to be 60 dB down after the decay time
+    static Pole LoopFilter(const Room& r, int n) {
+        Real mb = n / Real(24000) / r.decay * -6000;
+        int low = int(mb);
+        int high = r.high_ratio < 1 ? int(mb / r.high_ratio) : low;
+        return Filter(low, high - low, r.reference, 24000);
+    }
+
+    static int Samples(Real seconds) { return int(seconds * 24000); }
+    // the program moves 4 samples at once
+    static int Round4(int n) { return (n + 1) & ~3; }
+    static int Step4(int n) { return kOld ? n & ~3 : Round4(n); }
+    // reads whole steps, a frame back at least
+    static uint32_t Tap(int n) { return uint32_t(std::max((n + 3) & ~3, 16)); }
+
+    // up to a second, less in a room that is dense or dies away early
+    static Real EchoTime(const Room& r) {
+        Real length = std::clamp((2 - Real(r.density * 0.01f)) * (r.decay - 1) * 5, Real(1), Real(60));
+        return length >= 2.5f ? Real(1) : (length - 0.8f) * 0.5882353f;
+    }
+    static int EchoSamples(const Room& r) {
+        int n = Samples(EchoTime(r));
+        return kOld ? Step4(n) : n;
+    }
+    int Longest(uint32_t of) const { return int(line[of].s.size()) - 1; }
+
+    void SetDelays(const Room& r, const ReverbTable& t) {
+        int early = Step4(Samples(r.early_delay));
+        int late = kOld ? Step4(Samples(r.late_delay)) : Samples(r.late_delay);
+        next.delay[kReflections] = Tap(early);
+        for (uint32_t k = 0; k < 4; k++) {
+            next.delay[kTaps + k] = Tap(early + Round4(int(late * t.line[k].tap)));
+            next.delay[kInputs + k] = Tap(early + Step4(late) + int(input[k]));
+            next.delay[kInputs + 4 + k] = next.delay[kInputs + k];
+            int comb = Round4(Samples(Real(r.late_delay) * t.line[k].comb + t.line[k].comb_base));
+            next.delay[kCombs + k] = Tap(std::min(comb, Longest(4 + k)));
         }
-        q.delay[kEchoes] = q.delay[kEchoes + 1] = tap(std::min(al(echo), last(12)));
-        for (int k = 0; k < 3; k++) q.chain_lp[k] = loop(echo >> 2);
-        q.echo_lp[0] = q.echo_lp[1] = loop(echo);
-        for (int k = 0; k < 8; k++) q.diff[k] = d * t.sign[k];
-        q.rest = d > 0 ? 1 - d : -1;
-        q.cross = 0.2f * d;
+        next.delay[kEchoes] = Tap(std::min(Step4(EchoSamples(r)), Longest(12)));
+        next.delay[kEchoes + 1] = next.delay[kEchoes];
+    }
+
+    // places counted from the input, each line needs them from the line before. Two that don't fit shrink alike
+    void SetChain(const Room& r, const ReverbTable& t) {
+        Real time = EchoTime(r);
+        int before = 0;
+        for (uint32_t k = 0; k < 4; k++) {
+            int first = Step4(Samples(time * t.chain[k]));
+            int second = Step4(Samples(time * t.chain[4 + k]));
+            int far = std::max(first, second) - before;
+            int most = Longest(k) + kOld;
+            float fit = float(most) / far;
+            auto place = [&](int n) { return Tap(far > most ? Step4(int((n - before) * fit)) : n - before); };
+            next.chain[k * 2] = place(first);
+            next.chain[k * 2 + 1] = place(second);
+            before = second;
+        }
+    }
+
+    void SetLevels(const Room& r, const ReverbTable& t) {
+        float diffusion = std::clamp(r.diffusion * 0.01f, 0.0f, 1.0f);
+        for (uint32_t k = 0; k < 4; k++) next.early[k] = Gain(r.early_level + r.level) * t.line[k].gain;
+        for (uint32_t k = 0; k < 8; k++) next.diff[k] = diffusion * t.sign[k];
+        next.late = Gain(r.late_level + r.level);
+        next.rest = Fraction(1 - Real(diffusion));
+        next.cross = 0.2f * diffusion;
+    }
+
+    void SetFilters(const Room& r) {
+        int echo = EchoSamples(r);
+        next.in_lp = Filter(0, int(r.high_level), r.reference, 48000);
+        for (uint32_t k = 0; k < 4; k++) next.loop_lp[k] = LoopFilter(r, Longest(8 + k) + 1);
+        for (Pole& p : next.echo_lp) p = LoopFilter(r, echo);
+        for (Pole& p : next.chain_lp) p = LoopFilter(r, echo / 4);
+    }
+
+    void Set(Room r, const ReverbTable& t) {
+        r.decay = std::max(r.decay, 0.1f);
+        r.high_ratio = std::max(r.high_ratio, 0.1f);
         // a move cut short between the delay's change and its next read leaves it where it was going
         if (change % kMoveFrames == 9) now.delay[moving] = next.delay[moving];
-        // filters, diffusion and chain change at once, gains and the other delays follow in Step
-        next = q;
+        SetDelays(r, t);
+        SetChain(r, t);
+        SetLevels(r, t);
+        SetFilters(r);
+        // the levels and the other delays follow in Step
+        Params q = next;
         std::copy(now.delay, now.delay + kMoved, q.delay);
         std::copy(now.early, now.early + 4, q.early);
         q.late = now.late;
@@ -587,7 +640,10 @@ bool Loaded() { return !g_effects.empty(); }
 void SetReverb(uint32_t effect, const float* p) {
     if (effect >= g_effects.size()) return;
     Effect& e = g_effects[effect];
-    if (e.reverb && g_table) e.reverb->Set(p, *g_table);
+    if (!e.reverb || !g_table) return;
+    Room room;
+    std::memcpy(&room, p, sizeof(room));
+    e.reverb->Set(room, *g_table);
 }
 
 bool HasListener() { return g_reverb_index >= 0; }
