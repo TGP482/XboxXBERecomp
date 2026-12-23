@@ -303,33 +303,31 @@ struct Reverb {
     }
 };
 
-// The crosstalk effect, per pair of channels: each side adds the other side's output 11 samples back through a
-// one pole low pass
+// The crosstalk effect on one pair of speakers: what a side played 11 samples ago leaks to the other ear through a one
+// pole low pass, the other side takes it off
 struct Crosstalk {
     static constexpr uint32_t kDelay = 11;
-    float pole = 0, feed = 0;  // its program's
-    float line[2][kDelay] = {};  // each side's output
-    float lp[2] = {};
-    uint32_t at = 0;
+    struct Side {
+        float played[kDelay + kFrame] = {};  // the end of the last frame, then this one
+        float leak = 0;
+    };
+    float pole = 0;  // its program's
+    float feed = 0;
+    Side side[2];
 
-    // in and out: left then right; cross: flag bit 1, the cross term is kept; once: XDK 3911's loop overwrites the
-    // pole, only a frame's first sample has it
-    void Run(const Buffer* in[2], Buffer* out[2], uint32_t frames, bool cross, bool once) {
-        for (uint32_t i = 0; i < frames; i++) {
-            float keep = once && i ? 0 : pole;
-            lp[0] = keep * lp[0] + feed * line[0][at];
-            lp[1] = keep * lp[1] + feed * line[1][at];
-            float left = Limit((*in[0])[i] + lp[1]);
-            float right = Limit((*in[1])[i] + lp[0]);
-            line[0][at] = left;
-            line[1][at] = right;
-            if (!cross) {
-                left = (*in[0])[i];
-                right = (*in[1])[i];
-            }
-            (*out[0])[i] = Limit((*out[0])[i] + left);
-            (*out[1])[i] = Limit((*out[1])[i] + right);
-            at = (at + 1) % kDelay;
+    // cancel: off for headphones, the sides go out as they came in. brief: XDK 3911's pole counts for the first sample
+    // of a frame alone
+    void Run(const Buffer* in[2], Buffer* out[2], uint32_t n, bool cancel, bool brief) {
+        for (uint32_t i = 0; i < n; i++) {
+            float keep = brief && i ? 0 : pole;
+            for (Side& s : side) s.leak = keep * s.leak + feed * s.played[i];
+            for (uint32_t k = 0; k < 2; k++) side[k].played[kDelay + i] = Limit((*in[k])[i] + side[1 - k].leak);
+        }
+        for (uint32_t k = 0; k < 2; k++) {
+            float* played = side[k].played;
+            const float* heard = cancel ? played + kDelay : in[k]->data();
+            for (uint32_t i = 0; i < n; i++) (*out[k])[i] = Limit((*out[k])[i] + heard[i]);
+            std::copy_n(played + n, kDelay, played);
         }
     }
 };
@@ -479,11 +477,11 @@ void RunReverb(Effect& e, uint32_t n) {
 
 // two pairs: inputs 0, 1 and 2, 3, outputs 4, 5 and 6, 7
 void RunCrosstalk(Effect& e, uint32_t n) {
-    bool cross = Word(e, kFlags) & kAddToOutput;
+    bool cancel = Word(e, kFlags) & kAddToOutput;
     for (uint32_t p = 0; p < 2; p++) {
         const Buffer* in[2] = {&Pointer(e, p * 2), &Pointer(e, p * 2 + 1)};
         Buffer* out[2] = {&Pointer(e, 4 + p * 2), &Pointer(e, 4 + p * 2 + 1)};
-        e.crosstalk[p].Run(in, out, n, cross, e.kind == Kind::Crosstalk3911);
+        e.crosstalk[p].Run(in, out, n, cancel, e.kind == Kind::Crosstalk3911);
     }
 }
 
