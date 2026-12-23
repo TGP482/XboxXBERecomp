@@ -24,6 +24,7 @@ public:
         fade_from_ = level_;
         Enter(rate_[kRelease] ? kRelease : kEnded);
     }
+    bool Released() const { return stage_ >= kRelease; }
     bool Ended() const { return stage_ == kEnded; }
     // skips to the sustain, for a voice that was already playing
     void Settle() {
