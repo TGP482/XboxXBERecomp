@@ -1011,7 +1011,8 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         float part = i < kGlide ? float(i) / kGlide : 1;
         // the silent ones as well, they may be turned up in the next block
         for (uint32_t c = 0; c < channels; c++) {
-            row[c] = samples ? between.Run(v.recent[c]) : effect ? effect[i] : frame[kSubmix];
+            if (samples) row[c] = between.Run(v.recent[c]);
+            else row[c] = effect ? effect[i] : frame[kSubmix];
             if (v.filtered) row[c] = v.filter[c].Run(row[c], part);
             if (v.equalized) row[c] = v.equalizer[c].Run(row[c], part);
         }

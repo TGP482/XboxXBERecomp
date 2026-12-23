@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -36,7 +37,7 @@ constexpr uint32_t kSpeakers = 6;
 
 // effect descriptor entry: {code, code bytes, state, state bytes, Y, Y bytes, scratch, scratch bytes}
 constexpr size_t kEntryBytes = 32;
-constexpr size_t kKeyBytes = 8;
+constexpr size_t kKeyBytes = sizeof(uint64_t);
 
 // state words of every effect
 constexpr uint32_t kLineSize = 3;
@@ -45,41 +46,26 @@ constexpr uint32_t kFirstPointer = 5;
 constexpr uint32_t kStarted = 1;      // flag bit 0: the effect has run
 constexpr uint32_t kAddToOutput = 2;  // flag bit 1: outputs are added to, not overwritten
 
-// Image cipher (DSOUND's key schedule and block routine): a 64 bit LFSR with taps 0, 2, 3 and 63
-struct Lfsr {
-    uint32_t lo = 0;
-    uint32_t hi = 0;
-    void Step() {
-        uint32_t taps = lo ^ (lo << 1) ^ (lo << 3);
-        uint32_t top = (taps << 28) ^ hi;
-        lo = (lo >> 1) | (hi << 31);
-        hi = (top & 0x80000000u) | (hi >> 1);
-    }
-};
+// the image's cipher: a 64 bit shift register gives the master key, then the stream
+uint64_t g_seed = 0;  // its start, the library's
 
-Lfsr g_seed;  // the library's
-
-// the master key, the LFSR after a fixed seed and 81 steps
-std::array<uint8_t, 8> MasterKey() {
-    Lfsr g = g_seed;
-    for (int i = 0; i < 81; i++) g.Step();
-    std::array<uint8_t, 8> k;
-    std::memcpy(k.data(), &g.lo, 4);
-    std::memcpy(k.data() + 4, &g.hi, 4);
-    return k;
+uint64_t Shift(uint64_t bits, int steps) {
+    constexpr uint64_t kTaps = 1ull << 63 | 0b1101;
+    for (; steps > 0; steps--) bits = bits >> 1 | uint64_t(std::popcount(bits & kTaps) & 1) << 63;
+    return bits;
 }
 
-void Decrypt(const uint8_t* key, uint8_t* data, size_t n) {
-    std::array<uint8_t, 8> m = MasterKey();
-    Lfsr g;
-    std::memcpy(&g.lo, m.data(), 4);
-    std::memcpy(&g.hi, m.data() + 4, 4);
-    g.Step();
-    for (size_t i = 0; i < n; i++) {
-        uint8_t mask = m[i & 7];
-        uint8_t c = uint8_t(data[i] - key[i & 7] * mask);
-        g.Step();
-        data[i] = uint8_t(mask ^ (g.lo & 0xFF) ^ c);
+uint64_t MasterKey() { return Shift(g_seed, 81); }
+
+void Decrypt(uint64_t key, std::span<uint8_t> data) {
+    const uint64_t master = MasterKey();
+    uint64_t stream = Shift(master, 2);
+    for (size_t i = 0; i < data.size(); i++) {
+        size_t bit = i % kKeyBytes * 8;
+        uint8_t mask = uint8_t(master >> bit);
+        uint8_t own = uint8_t(key >> bit);
+        data[i] = uint8_t((data[i] - own * mask) ^ mask ^ stream);
+        stream = Shift(stream, 1);
     }
 }
 
@@ -549,8 +535,11 @@ void FindNumbers(std::span<const uint8_t> xbe) {
     for (size_t at = 0; at + kPushBytes * 2 <= xbe.size(); at++) {
         if (xbe[at] != kPush || xbe[at + kPushBytes] != kPush) continue;
         if (dsound::Hash(xbe.subspan(at, kPushBytes * 2)) != 0xED9FF973C9920576) continue;
-        std::memcpy(&g_seed.hi, &xbe[at + 1], 4);
-        std::memcpy(&g_seed.lo, &xbe[at + kPushBytes + 1], 4);
+        uint32_t high;
+        uint32_t low;
+        std::memcpy(&high, &xbe[at + 1], 4);
+        std::memcpy(&low, &xbe[at + kPushBytes + 1], 4);
+        g_seed = uint64_t(high) << 32 | low;
         return;
     }
 }
@@ -562,9 +551,9 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
     uint32_t count = uint32_t(states.size());
     size_t keys_at = table + 8 + count * kEntryBytes;
     if (keys_at + count * kKeyBytes > img.size()) return;
-    std::vector<uint8_t> keys(img.begin() + long(keys_at), img.begin() + long(keys_at + count * kKeyBytes));
-    std::array<uint8_t, 8> master = MasterKey();
-    Decrypt(master.data(), keys.data(), keys.size());
+    std::vector<uint64_t> keys(count);
+    std::memcpy(keys.data(), img.data() + keys_at, count * kKeyBytes);
+    Decrypt(MasterKey(), {reinterpret_cast<uint8_t*>(keys.data()), count * kKeyBytes});
     std::string kinds;
     for (uint32_t i = 0; i < count; i++) {
         size_t entry = table + 8 + i * kEntryBytes;
@@ -574,7 +563,7 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
         e.state = states[i];
         if (code_at <= img.size() && code_bytes <= img.size() - code_at) {
             std::vector<uint8_t> code(img.begin() + code_at, img.begin() + code_at + code_bytes);
-            Decrypt(&keys[i * kKeyBytes], code.data(), code.size());
+            Decrypt(keys[i], code);
             if (code.size() >= 8) std::fill_n(code.begin() + 4, 4, 0);
             e.kind = KindOf(dsound::Hash(code));
             auto constant = [&](size_t word) { return Frac(U32(code, word * 4)); };
