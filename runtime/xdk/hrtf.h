@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <span>
 
+#include "xdk/library_table.h"
+
 namespace dsound {
 
 // rows of 32 bytes in pairs: the ear away from the sound, then the ear towards it
@@ -44,22 +46,6 @@ public:
 private:
     static int Round(float degrees, int step) { return int(degrees + step / 2.0f) / step * step; }
     static int Fold(int azimuth, bool surround) { return surround && azimuth > 90 ? 180 - azimuth : azimuth; }
-
-    // FNV-1a
-    static uint64_t Hash(const uint8_t* data, size_t bytes) {
-        uint64_t h = 0xCBF29CE484222325;
-        for (size_t i = 0; i < bytes; i++) h = (h ^ data[i]) * 0x100000001B3;
-        return h;
-    }
-
-    // by the hash of its first bytes and of all of them
-    static const uint8_t* FindTable(std::span<const uint8_t> xbe, size_t bytes, uint64_t first, uint64_t all) {
-        constexpr size_t kFirstBytes = 32;
-        for (size_t at = 0; at + bytes <= xbe.size(); at += 4) {
-            if (Hash(&xbe[at], kFirstBytes) == first && Hash(&xbe[at], bytes) == all) return &xbe[at];
-        }
-        return nullptr;
-    }
 
     const uint8_t* rows_ = nullptr;
     const uint8_t* index_ = nullptr;

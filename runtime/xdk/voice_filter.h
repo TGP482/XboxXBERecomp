@@ -56,15 +56,18 @@ struct Equalizer {
     }
 };
 
-// the register's 16 bits that take a sound to hf mB at the reference frequency, worked out as the library does
+// a in y = x + a * (y1 - x), so that a tone of hz loses -hf mB, hf below 0. Its power there is
+// (1 - a)^2 / (1 - 2a cos w + a^2), set equal to 10^(hf / 1000) and solved for a
+inline float LowPassPole(float hf, float hz, float rate) {
+    double power = std::pow(10.0, hf / 1000.0);
+    double half = (1 - power * std::cos(6.283185307 * hz / rate)) / (1 - power);
+    return float(half - std::sqrt(half * half - 1));
+}
+
+// the register's 16 bits that take a sound to hf mB at the reference frequency
 inline uint32_t OnePoleCoefficient(int32_t hf, float reference) {
-    hf = std::clamp(hf, -10000, 0);
-    if (hf == 0) return 0;
-    // 10^(hf / 1000) with the library's constants
-    double power = float(std::exp2(3.321928f * double(float(hf * 2 * double(0.0005f)))));
-    double c = std::cos(reference / 48000.0 * 6.28318548f);
-    double root = std::sqrt((1 - c) * power * 2 - (1 - c * c) * power * power);
-    return std::min(uint32_t(float((1 - power * c - root) / (1 - power) * 65536)), 0xFFFFu);
+    if (hf >= 0) return 0;
+    return std::min(uint32_t(LowPassPole(float(std::max(hf, -10000)), reference, 48000) * 65536), 0xFFFFu);
 }
 
 struct OnePole {

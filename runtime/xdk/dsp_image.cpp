@@ -16,6 +16,8 @@
 
 #include "core/log.h"
 #include "kernel/kernel.h"
+#include "xdk/library_table.h"
+#include "xdk/voice_filter.h"
 
 using namespace kernel;
 
@@ -52,9 +54,11 @@ struct Lfsr {
     }
 };
 
+Lfsr g_seed;  // the library's
+
 // the master key, the LFSR after a fixed seed and 81 steps
 std::array<uint8_t, 8> MasterKey() {
-    Lfsr g{0x49DE12BA, 0x7FA49BCA};
+    Lfsr g = g_seed;
     for (int i = 0; i < 81; i++) g.Step();
     std::array<uint8_t, 8> k;
     std::memcpy(k.data(), &g.lo, 4);
@@ -78,16 +82,7 @@ void Decrypt(const uint8_t* key, uint8_t* data, size_t n) {
 
 enum class Kind { None, Gain, Mixer, Mixer3911, Filter, Reverb, Crosstalk, Crosstalk3911 };
 
-// FNV-1a of the decrypted code with word 1, the effect's state address, left out
-uint64_t CodeHash(const std::vector<uint8_t>& code) {
-    uint64_t h = 0xCBF29CE484222325ull;
-    for (size_t i = 0; i < code.size(); i++) {
-        uint8_t b = i >= 4 && i < 8 ? 0 : code[i];
-        h = (h ^ b) * 0x100000001B3ull;
-    }
-    return h;
-}
-
+// by the hash of the decrypted code, with 0 for the effect's state address in word 1
 Kind KindOf(uint64_t hash) {
     switch (hash) {
         case 0xDDD7C789A714E88Bull: return Kind::Gain;           // 36 words
@@ -105,6 +100,15 @@ Kind KindOf(uint64_t hash) {
 float Frac(uint32_t word) { return float(int32_t(word << 8)) / 2147483648.0f; }
 // the DSP's limiter on a write to memory
 float Limit(float x) { return std::clamp(x, -1.0f, 1.0f); }
+
+// the library's table for the reverb, times in seconds
+struct ReverbTable {
+    struct {
+        float gain, feed, tap, comb_base, comb;
+    } line[4];
+    float sign[8], loop[4], chain[8];
+};
+std::optional<ReverbTable> g_table;
 
 // The XDK's I3DL2 reverb as its DSP program runs it: a 24 kHz core, delays in samples at that rate
 struct Reverb {
@@ -129,23 +133,19 @@ struct Reverb {
         float early[4], late, diff[8], rest, cross;
         Pole in_lp, chain_lp[3], loop_lp[4], echo_lp[2];
     };
-    static constexpr int kLen[14] = {6000, 6000, 6000, 6000, 680, 612, 640, 720, 1392, 1684, 2044, 2476, 24000, 24000};
-    static constexpr int kInput[4] = {0, 58, 134, 232};
     static constexpr uint32_t kSamples = 16;  // the program's frame at 24 kHz
     static constexpr uint32_t kMoveFrames = 17;  // a delay moves in: 8 fade it out, 8 bring it back, one rests
-    static constexpr float kGlide = 0.971f;   // 0x7C49BA, of a gain's way to its new value left after a frame
-    Line line[14];
+    Line line[14];       // the chain's, the combs', the loops' and the echoes'
+    float feed[4];       // of the combs
+    uint32_t input[4];   // how far apart the late part's inputs are
+    float glide;         // of a gain's way to its new value left after a frame
     Params now, next;
-    bool on = false;
     uint32_t change = kMoved * kMoveFrames;  // the frame of a change of listener, this one when it is done
     uint32_t moving = 0;
     float fade = 1, slope = 0;  // of the delay that moves
     float held[4] = {};
     uint32_t tick = 0;
 
-    Reverb() {
-        for (int i = 0; i < 14; i++) line[i].s.assign(kLen[i], 0.0f);
-    }
     static float Lin(float mb) { return std::pow(10.0f, mb / 2000.0f); }
     // y = a * y1 + b * x: mb millibels at 0 Hz, hf more at ref Hz
     static Pole Design(int mb, int hf, float ref, float rate) {
@@ -155,19 +155,13 @@ struct Reverb {
         p.b = mb ? Lin(float(mb)) : -1;
         if (hf >= 0) return p;
         p.b = Lin(float(mb));
-        float g = Lin(2.0f * hf), c = std::cos(6.2831853f * ref / rate);
-        p.a = (1 - g * c - std::sqrt(2 * g * (1 - c) - g * g * (1 - c * c))) / (1 - g);
+        p.a = dsound::LowPassPole(float(hf), ref, rate);
         p.b *= 1 - p.a;
         return p;
     }
-    // DSI3DL2LISTENER as 12 floats, the library's own conversion
-    void Set(const float* p) {
-        static const float kGain[4] = {0.57f, 0.52f, 0.54f, 0.6f}, kTap[4] = {0.1052f, 0.0673f, 0.1737f, 0.2404f};
-        static const float kComb[4] = {0.2469f, 0.2209f, 0.2311f, 0.2608f};
-        static const float kCombBase[4] = {0.003651f, 0.003515f, 0.003673f, 0.003946f};
-        static const float kChain[8] = {0.040023f, 0.288186f, 0.603764f, 0.851905f,
-                                        0.021224f, 0.37542f,  0.623583f, 0.759229f};
-        static const float kSign[8] = {1, -1, -1, 1, 1, 1, -1, -1};
+    // DSI3DL2LISTENER as 12 floats, t: the library's table
+    void Set(const float* p, const ReverbTable& t) {
+        auto last = [&](int i) { return int(line[i].s.size()) - 1; };
         auto al = [](int n) { return (n + 1) & ~3; };
         // taps are read in blocks of 4 samples, 16 back at least
         auto tap = [](int n) { return uint32_t(std::max((n + 3) & ~3, 16)); };
@@ -186,40 +180,38 @@ struct Reverb {
         q.delay[kReflections] = tap(refl);
         q.late = Lin(p[7] + p[0]);
         for (int k = 0; k < 4; k++) {
-            q.early[k] = Lin(p[5] + p[0]) * kGain[k];
-            q.delay[kTaps + k] = tap(refl + al(int(rev * kTap[k])));
-            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = tap(refl + al(rev) + kInput[k]);
-            q.delay[kCombs + k] = tap(std::min(al(int((p[8] * kComb[k] + kCombBase[k]) * 24000)), kLen[4 + k] - 1));
-            q.loop_lp[k] = loop(kLen[8 + k]);
+            const auto& of = t.line[k];
+            q.early[k] = Lin(p[5] + p[0]) * of.gain;
+            q.delay[kTaps + k] = tap(refl + al(int(rev * of.tap)));
+            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = tap(refl + al(rev) + int(input[k]));
+            q.delay[kCombs + k] = tap(std::min(al(int((p[8] * of.comb + of.comb_base) * 24000)), last(4 + k)));
+            q.loop_lp[k] = loop(last(8 + k) + 1);
             // echo times count from the input, a stage of the chain holds 250 ms
-            int a = al(int(f * kChain[k] * 24000)), b = al(int(f * kChain[4 + k] * 24000)), m = std::max(a, b) - prev;
-            float r = m > 5999 ? 5999.0f / m : 0;
+            int a = al(int(f * t.chain[k] * 24000)), b = al(int(f * t.chain[4 + k] * 24000)), m = std::max(a, b) - prev;
+            float r = m > last(k) ? float(last(k)) / m : 0;
             q.chain[k * 2] = tap(r ? al(int((a - prev) * r)) : a - prev);
             q.chain[k * 2 + 1] = tap(r ? al(int((b - prev) * r)) : b - prev);
             prev = b;
         }
-        q.delay[kEchoes] = q.delay[kEchoes + 1] = tap(std::min(al(echo), 23999));
+        q.delay[kEchoes] = q.delay[kEchoes + 1] = tap(std::min(al(echo), last(12)));
         for (int k = 0; k < 3; k++) q.chain_lp[k] = loop(echo >> 2);
         q.echo_lp[0] = q.echo_lp[1] = loop(echo);
-        for (int k = 0; k < 8; k++) q.diff[k] = d * kSign[k];
+        for (int k = 0; k < 8; k++) q.diff[k] = d * t.sign[k];
         q.rest = d > 0 ? 1 - d : -1;
         q.cross = 0.2f * d;
         // filters, diffusion and chain change at once, gains and the other delays follow in Step
         next = q;
-        if (on) {
-            std::copy(now.delay, now.delay + kMoved, q.delay);
-            std::copy(now.early, now.early + 4, q.early);
-            q.late = now.late;
-            change = 0;
-        }
+        std::copy(now.delay, now.delay + kMoved, q.delay);
+        std::copy(now.early, now.early + 4, q.early);
+        q.late = now.late;
         now = q;
-        on = true;
+        change = 0;
     }
     // before each frame of a change: the gains glide, the delays move one at a time
     void Step() {
         if (change == kMoved * kMoveFrames) return;
-        for (int k = 0; k < 4; k++) now.early[k] = next.early[k] + kGlide * (now.early[k] - next.early[k]);
-        now.late = next.late + kGlide * (now.late - next.late);
+        for (int k = 0; k < 4; k++) now.early[k] = next.early[k] + glide * (now.early[k] - next.early[k]);
+        now.late = next.late + glide * (now.late - next.late);
         moving = change / kMoveFrames;
         switch (change++ % kMoveFrames) {
             case 0: fade = 127 / 128.0f, slope = -1 / 128.0f; break;
@@ -228,17 +220,23 @@ struct Reverb {
             case 16: fade = 1, slope = 0; break;
         }
     }
-    // The parameter block the library writes from state word 70, which the image ships filled in: delays in samples
-    // times 4, gains as 24 bit fractions, early and late gains as 16 bit fractions, poles as a, b, z
-    void Read(uint32_t state) {
+    // The effect's state as the image ships it: the lines' last words, then from word 70 the parameter block the
+    // library writes. Delays are samples times 4, gains 24 bit fractions, early and late gains 16 bit fractions,
+    // poles a, b, z
+    Reverb(uint32_t state, float gain_glide) : glide(gain_glide) {
         auto word = [&](uint32_t i) { return R32(state + i * 4) & 0xFFFFFF; };
         auto delay = [&](uint32_t i) { return word(i) >> 2; };
         auto pole = [&](uint32_t i) { return Pole{Frac(word(i)), Frac(word(i + 1))}; };
-        Params q;
+        for (uint32_t i = 0; i < 14; i++) line[i].s.assign(delay(43 + i * 2) + 1, 0.0f);
+        for (uint32_t k = 0; k < 4; k++) {
+            feed[k] = Frac(word(143 + k));
+            input[k] = delay(147 + k);
+        }
+        Params& q = now;
         q.delay[kReflections] = delay(70);
         for (int k = 0; k < 4; k++) {
             q.delay[kTaps + k] = delay(71 + k);
-            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = (delay(75) + kInput[k] + 3) & ~3u;
+            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = (delay(75) + input[k] + 3) & ~3u;
             q.delay[kCombs + k] = delay(84 + k);
             q.early[k] = word(99 + k) / 65536.0f;
             q.loop_lp[k] = pole(119 + k * 3);
@@ -255,12 +253,9 @@ struct Reverb {
         for (int k = 0; k < 3; k++) q.chain_lp[k] = pole(110 + k * 3);
         q.echo_lp[0] = pole(131);
         q.echo_lp[1] = pole(134);
-        now = q;
-        on = true;
     }
     // one 24 kHz sample in, front left, front right, back left, back right out
     void Frame(float x, float o[4]) {
-        static const float kFeed[4] = {-0.4f, 0.4f, -0.4f, -0.4f};
         static const uint8_t kLine[kMoved] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 12, 13};  // each delay's
         // limited wherever the program stores a sum
         Params& q = now;
@@ -270,7 +265,7 @@ struct Reverb {
         d[moving] *= fade;
         fade += slope;
         for (int k = 0; k < 4; k++) {
-            e[k] = Limit(Limit(d[kReflections] + d[kTaps + k]) + kFeed[k] * d[kCombs + k]);
+            e[k] = Limit(Limit(d[kReflections] + d[kTaps + k]) + feed[k] * d[kCombs + k]);
             c[k * 2] = l[k].At(q.chain[k * 2]);
             c[k * 2 + 1] = l[k].At(q.chain[k * 2 + 1]);
         }
@@ -295,7 +290,7 @@ struct Reverb {
     }
     // the input at 48 kHz, halved, filtered, every second sample run; each output sample is added twice
     void Run(const Buffer& in, Buffer* out[4], uint32_t n) {
-        for (uint32_t i = 0; on && i < n; i++) {
+        for (uint32_t i = 0; i < n; i++) {
             if (tick % (kSamples * 2) == 0) Step();
             float x = now.in_lp.Run(in[i] * 0.5f);
             if (!(tick & 1)) Frame(x, held);
@@ -306,11 +301,10 @@ struct Reverb {
 };
 
 // The crosstalk effect, per pair of channels: each side adds the other side's output 11 samples back through a
-// one pole low pass (constants the effect sets on its first run)
+// one pole low pass
 struct Crosstalk {
     static constexpr uint32_t kDelay = 11;
-    static constexpr float kPole = 0.924f;    // 0x7645A1
-    static constexpr float kFeed = -0.0585f;  // 0xF88313
+    float pole = 0, feed = 0;  // its program's
     float line[2][kDelay] = {};  // each side's output
     float lp[2] = {};
     uint32_t at = 0;
@@ -319,9 +313,9 @@ struct Crosstalk {
     // pole, only a frame's first sample has it
     void Run(const Buffer* in[2], Buffer* out[2], uint32_t frames, bool cross, bool once) {
         for (uint32_t i = 0; i < frames; i++) {
-            float pole = once && i ? 0 : kPole;
-            lp[0] = pole * lp[0] + kFeed * line[0][at];
-            lp[1] = pole * lp[1] + kFeed * line[1][at];
+            float keep = once && i ? 0 : pole;
+            lp[0] = keep * lp[0] + feed * line[0][at];
+            lp[1] = keep * lp[1] + feed * line[1][at];
             float left = Limit((*in[0])[i] + lp[1]);
             float right = Limit((*in[1])[i] + lp[0]);
             line[0][at] = left;
@@ -474,6 +468,22 @@ uint32_t U32(const std::vector<uint8_t>& img, size_t at) {
 
 }  // namespace
 
+void FindNumbers(std::span<const uint8_t> xbe) {
+    constexpr uint8_t kPush = 0x68;  // the code pushes the seed, high half first
+    constexpr size_t kPushBytes = 5;
+    if (g_table) return;
+    if (const uint8_t* t = dsound::FindTable(xbe, sizeof(ReverbTable), 0xF3FE5C68D63EB333, 0xCE85CC1E19E80F39)) {
+        std::memcpy(&g_table.emplace(), t, sizeof(ReverbTable));
+    }
+    for (size_t at = 0; at + kPushBytes * 2 <= xbe.size(); at++) {
+        if (xbe[at] != kPush || xbe[at + kPushBytes] != kPush) continue;
+        if (dsound::Hash(xbe.subspan(at, kPushBytes * 2)) != 0xED9FF973C9920576) continue;
+        std::memcpy(&g_seed.hi, &xbe[at + 1], 4);
+        std::memcpy(&g_seed.lo, &xbe[at + kPushBytes + 1], 4);
+        return;
+    }
+}
+
 void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint32_t>& states, int32_t reverb) {
     g_effects.clear();
     g_x.clear();
@@ -494,11 +504,13 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
         if (code_at <= img.size() && code_bytes <= img.size() - code_at) {
             std::vector<uint8_t> code(img.begin() + code_at, img.begin() + code_at + code_bytes);
             Decrypt(&keys[i * kKeyBytes], code.data(), code.size());
-            e.kind = KindOf(CodeHash(code));
+            if (code.size() >= 8) std::fill_n(code.begin() + 4, 4, 0);
+            e.kind = KindOf(dsound::Hash(code));
+            auto constant = [&](size_t word) { return Frac(U32(code, word * 4)); };
             // every reverb runs from its state until the title sets a listener
-            if (e.kind == Kind::Reverb) {
-                e.reverb.emplace();
-                e.reverb->Read(e.state);
+            if (e.kind == Kind::Reverb) e.reverb.emplace(e.state, constant(366));
+            if (e.kind == Kind::Crosstalk || e.kind == Kind::Crosstalk3911) {
+                for (Crosstalk& pair : e.crosstalk) pair.pole = constant(8), pair.feed = constant(11);
             }
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
@@ -512,7 +524,7 @@ bool Loaded() { return !g_effects.empty(); }
 void SetListener(const float* p) {
     if (g_reverb_index < 0 || size_t(g_reverb_index) >= g_effects.size()) return;
     Effect& e = g_effects[size_t(g_reverb_index)];
-    if (e.reverb) e.reverb->Set(p);
+    if (e.reverb && g_table) e.reverb->Set(p, *g_table);
 }
 
 void SetHeadphones(bool on) {

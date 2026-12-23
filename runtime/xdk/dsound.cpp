@@ -1419,6 +1419,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
     g_remixing = true;
     g_remix_surround = in.Surround();
     g_hrtf.Find(xbe);
+    dsp::FindNumbers(xbe);
     std::filesystem::path file;
     for (int n = 2; file.empty() || std::filesystem::exists(file); n++) {
         file = capture.parent_path() / ("mix " + std::to_string(n) + ".wav");
@@ -1817,6 +1818,7 @@ static uint32_t EffectsDesc(const std::vector<uint8_t>& img, const char* name, u
         }
     }
     int32_t reverb = loc ? int32_t(R32(loc)) : -1;
+    dsp::FindNumbers(g_image->file);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     LoadEffects(img, uint32_t(t), reverb, std::move(states));
     return desc;

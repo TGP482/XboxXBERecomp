@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <span>
 #include <vector>
 
 // The title's DSP effects image (XAudioDownloadEffectsImage) run on the host: the effects the image chains after the
@@ -8,6 +9,8 @@ namespace dsp {
 
 constexpr uint32_t kBins = 32;  // mix bins, DSMIXBIN 0..31
 
+// the library's own numbers in the title's file, needed before Load
+void FindNumbers(std::span<const uint8_t> xbe);
 // table: offset of the image's effect descriptor table; states: each effect's state segment in guest memory, the
 // image's state copied in; reverb: the I3DL2 reverb's effect index from DSEFFECTIMAGELOC, -1 for none
 void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint32_t>& states, int32_t reverb);
