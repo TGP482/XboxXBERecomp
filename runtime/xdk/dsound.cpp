@@ -345,7 +345,8 @@ struct Voice {
     std::vector<float> curve;  // rolloff
     bool ears = false;  // one of the chip's 3D voices: its first four slots are its HRTF ears
     bool is3d = false;
-    uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
+    uint32_t mode = 0;    // DS3DMODE: 1 head relative, 2 disabled
+    bool changed = true;  // a 3D setting of its own waits to be worked out
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     bool mute_past_max = false;
     float velocity[3] = {};
@@ -393,6 +394,7 @@ float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
 float g_reverb[12] = {};  // all of it, for the reverb effect
 bool g_reverb_waits = false;
+bool g_listener_waits = false;  // for its commit
 bool g_headphones = false;  // the title's choice
 dsound::HrtfTables g_hrtf;
 bool g_light_hrtf = HAS_DirectSoundUseLightHRTF;  // until the title asks for the full one
@@ -431,9 +433,12 @@ Voice* Find(uint32_t obj) {
     return it == g_voices.end() ? nullptr : &it->second;
 }
 
+// paused and starved sounds as well
+bool IsStarted(const Voice& v) { return v.playing || v.active; }
+
 bool HasSounds(const Voice& group) {
     for (const auto& [obj, v] : g_voices) {
-        if (v.output == group.obj && (v.playing || v.active)) return true;
+        if (v.output == group.obj && IsStarted(v)) return true;
     }
     return false;
 }
@@ -743,6 +748,7 @@ void WorkOut(Voice& v) {
     static const float kRight[3] = {1, 0, 0};
     static const float kUp[3] = {0, 1, 0};
     if (!v.is3d) return;
+    v.changed = false;
     VoiceData& at = v.data3d;
     at = {};
     if (v.mode == 2) {  // 3D off: straight ahead at full level, both crosstalk pairs alike
@@ -790,16 +796,20 @@ void WorkOut(Voice& v) {
 bool Waits(uint32_t apply) { return HAS_IDirectSound_CommitDeferredSettings && apply & 1; }
 
 uint32_t Apply(Voice& v, uint32_t apply) {
+    v.changed = true;
     if (!Waits(apply)) WorkOut(v);
     return 0;
 }
 
-// the listener's settings are every sound's
+// later libraries pass the stopped sounds by
 void ApplyToAll(uint32_t apply = 0) {
-    if (Waits(apply)) return;
+    g_listener_waits = Waits(apply);
+    if (g_listener_waits) return;
     if (g_reverb_waits) dsp::SetListener(g_reverb);
     g_reverb_waits = false;
-    for (auto& [obj, v] : g_voices) WorkOut(v);
+    for (auto& [obj, v] : g_voices) {
+        if (IsStarted(v) || !XDK_Listener_Unsent) WorkOut(v);
+    }
 }
 
 Place Locate(const Voice& v) {
@@ -883,7 +893,7 @@ void StartSound(Voice& v) {
         group->playing = true;
     }
     if (!v.stream) v.paused = v.sync = false;  // a pause lasts as long as the sound it stopped
-    WorkOut(v);
+    if (v.changed || (g_listener_waits && XDK_Listener_Unsent)) WorkOut(v);
     ClearFilters(v);
     v.envelope.Start();
     for (dsound::Lfo& lfo : v.lfo) lfo.Start();
@@ -1527,6 +1537,7 @@ void Render(float* out, uint32_t frames) {
     static bool surround = IsSurround();
     if (surround != IsSurround()) {  // the player changed the speakers
         surround = !surround;
+        for (auto& [obj, v] : g_voices) v.changed = true;
         ApplyToAll();
     }
     // short passes for a buffer that plays the effects' output, it hears their pass before this one, and for an LFO
