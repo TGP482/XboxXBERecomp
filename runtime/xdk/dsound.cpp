@@ -282,7 +282,7 @@ struct Voice {
     bool stopped = false;                 // stream: dsound::StopStream, until its next flush
     bool (*muted)() = nullptr;            // stream: dsound::MuteStream
     double pos = 0;  // frames
-    uint32_t freq = 0;
+    int32_t pitch = 0;  // 1/4096 octaves from 48 kHz
     // stream
     uint32_t max_packets = 1, callback = 0, context = 0;
     std::deque<Packet> packets;
@@ -662,12 +662,13 @@ int32_t ConeLevel(const Voice& v, const float d[3], float dist) {
 // the pitch of a voice that moves against the listener; d and dist as in ConeLevel
 float Doppler(const Voice& v, const float d[3], float dist) {
     constexpr float kSound = 342;                      // units a second at factor 1
-    constexpr float kMost = XDK_MixBins_Mask ? 4 : 2;  // 3911 lets it reach two octaves up
+    constexpr float kMost = XDK_MixBins_Mask ? 10 : 2;
     float away = 0;
     for (int i = 0; i < 3 && dist > 0; i++) {
         float listener = v.mode == 1 ? 0 : g_velocity[i];  // a head relative voice moves with it
         away += (v.velocity[i] - listener) * d[i] / dist;
     }
+    if (XDK_MixBins_Mask) away = std::clamp(away, 1 - kSound, kSound - 1);  // 3911 limits the speed too
     away *= v.distance_factor * g_distance_factor * v.doppler_factor * g_doppler_factor;
     return std::isfinite(away) ? std::clamp(1 - away / kSound, 1 / 256.0f, kMost) : 1;
 }
@@ -905,11 +906,12 @@ bool Advance(Voice& v, uint32_t channels) {
 }
 
 // in frames a sample. A mix in buffer's own pitch goes to the sounds in it
-double SpeedOf(const Voice& v, const Place& at) {
-    constexpr double kMostRate = 4;  // the pitch register ends two octaves up
-    double speed = double(v.freq ? v.freq : v.rate) / audio::kRate * std::exp2(at.pitch / 4096.0);
-    if (const Voice* group = Find(v.output)) speed *= SpeedOf(*group, Locate(*group));
-    return std::min(speed, kMostRate);
+// with its 3D part and the output buffer's
+int32_t PitchOf(const Voice& v, const Place& at) {
+    constexpr int32_t kLowest = -0x7FFF, kHighest = 0x1FFF;  // the pitch register's
+    int32_t pitch = v.pitch + at.pitch;
+    if (const Voice* group = Find(v.output)) pitch += group->pitch + Locate(*group).pitch;
+    return std::clamp(pitch, kLowest, kHighest);
 }
 
 // adds the voice to the bins, frames of kBins interleaved
@@ -926,7 +928,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     for (const Lane& lane : lanes) {
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
-    double speed = SpeedOf(v, at);
+    double speed = std::exp2(PitchOf(v, at) / 4096.0);
     if (v.speed == 0) {  // its first block
         v.speed = speed;
         SettleFilters(v);
@@ -1047,12 +1049,17 @@ void Start() {
     audio::StartOutput(Render);
 }
 
+int32_t FrequencyToPitch(uint32_t frequency) {
+    return int32_t(std::lrint(4096 * std::log2(float(frequency / double(audio::kRate)))));
+}
+
 // WAVEFORMATEX
 void ReadFormat(Voice& v, uint32_t wfx) {
     if (!wfx) return;
     v.tag = R16(wfx);
     v.channels = std::max<uint16_t>(R16(wfx + 2), 1);
     v.rate = R32(wfx + 4);
+    v.pitch = FrequencyToPitch(v.rate);
     v.align = std::max<uint16_t>(R16(wfx + 12), 1);
     v.bits = R16(wfx + 14);
     if (v.tag != 1 && v.tag != 0x69) LOG_FIRST(8, "dsound: format tag %X not supported", v.tag);
@@ -1144,13 +1151,8 @@ void WriteVoiceProps(const Voice& v, uint32_t props) {
     }
     VoiceData at = v.use_data ? v.data3d : VoiceData();
     const int32_t values[5] = {at.distance, at.cone, at.pitch, at.direct, at.room};
-    W32(props + 0x44, 0);
+    W32(props + 0x44, uint32_t(PitchOf(v, Locate(v))));
     for (uint32_t i = 0; i < 5; i++) W32(props + 0x48 + i * 4, uint32_t(values[i]));
-}
-
-// lPitch is 1/4096 octaves from 48 kHz
-uint32_t PitchToFrequency(uint32_t pitch) {
-    return uint32_t(std::lround(audio::kRate * std::exp2(int32_t(pitch) / 4096.0)));
 }
 
 // mB, none for a 3D voice and a mix in or effect in buffer
@@ -2031,7 +2033,7 @@ BUFFER(SetVolume, 2) {
     return 0;
 }
 BUFFER(SetFrequency, 2) {
-    v.freq = a[1];
+    v.pitch = FrequencyToPitch(a[1] ? a[1] : v.rate);
     return 0;
 }
 BUFFER(SetFilter, 2) { return SetFilter(v, a[1]); }
@@ -2116,7 +2118,7 @@ BUFFER(Use3DVoiceData, 2) {
     return 0;
 }
 BUFFER(SetPitch, 2) {
-    v.freq = PitchToFrequency(a[1]);
+    v.pitch = int32_t(a[1]);
     return 0;
 }
 BUFFER(SetLFO, 2) { return SetLfo(a[1]); }
@@ -2124,7 +2126,6 @@ BUFFER(SetFormat, 2) {
     v.playing = false;
     ReadFormat(v, a[1]);
     AddSubmix(v);
-    v.freq = 0;
     ForgetBlocks(v);
     return 0;
 }
@@ -2207,7 +2208,6 @@ STREAM(SetFormat, 2) {
     FlushStream(v);
     ReadFormat(v, a[1]);
     AddSubmix(v);
-    v.freq = 0;  // the XDK sets the pitch back to the new format's own rate
     ForgetBlocks(v);
     return 0;
 }
@@ -2298,7 +2298,7 @@ STREAM(SetVolume, 2) {
     return 0;
 }
 STREAM(SetFrequency, 2) {
-    v.freq = a[1];
+    v.pitch = FrequencyToPitch(a[1] ? a[1] : v.rate);
     return 0;
 }
 STREAM(SetFilter, 2) { return SetFilter(v, a[1]); }
@@ -2319,7 +2319,7 @@ STREAM(Use3DVoiceData, 2) {
     return 0;
 }
 STREAM(SetPitch, 2) {
-    v.freq = PitchToFrequency(a[1]);
+    v.pitch = int32_t(a[1]);
     return 0;
 }
 STREAM(SetLFO, 2) { return SetLfo(a[1]); }
