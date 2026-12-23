@@ -377,6 +377,11 @@ void ClearFilters(Voice& v) {
     std::fill(std::begin(v.ear), std::end(v.ear), 0.0f);
 }
 
+void SettleFilters(Voice& v) {
+    for (dsound::LowPass& f : v.filter) f.Settle();
+    for (dsound::Equalizer& e : v.equalizer) e.Settle();
+}
+
 // levels in mB, cut to whole ones where the library cuts them
 constexpr int32_t kSilent = -10000;
 
@@ -899,7 +904,10 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
     double speed = SpeedOf(v, at);
-    if (v.speed == 0) v.speed = speed;
+    if (v.speed == 0) {  // its first block
+        v.speed = speed;
+        SettleFilters(v);
+    }
     double bend = speed == v.speed ? 1 : std::pow(speed / v.speed, 1.0 / kGlide);  // evenly in octaves
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
@@ -912,18 +920,19 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         dsound::Resampler between(float(v.pos - std::floor(v.pos)));
         float* frame = bins + size_t(i) * kBins;
         float row[kRows] = {};
+        float part = i < kGlide ? float(i) / kGlide : 1;
         for (uint32_t c = 0; c < channels; c++) {
             if (!(read >> c & 1)) continue;
             row[c] = v.mix_in ? frame[kSubmix] : between.Run(v.recent[c]);
-            if (v.filtered) row[c] = v.filter[c].Run(row[c]);
-            if (v.equalized) row[c] = v.equalizer[c].Run(row[c]);
+            if (v.filtered) row[c] = v.filter[c].Run(row[c], part);
+            if (v.equalized) row[c] = v.equalizer[c].Run(row[c], part);
         }
         if (ears) {
             const float* newest = PushEar(v, v.direct_filter.Run(row[0], at.direct_filter));
             for (uint32_t e = 0; e < 2; e++) {
                 float& out = row[kLeftEar + e];
                 out = to[e].Run(newest);
-                if (i < kGlide && v.ear_row[e] != at.ear_row[e]) out += (from[e].Run(newest) - out) * (1 - float(i) / kGlide);
+                if (i < kGlide && v.ear_row[e] != at.ear_row[e]) out += (from[e].Run(newest) - out) * (1 - part);
             }
             row[0] = v.room_filter.Run(row[0], at.room_filter);
         }
@@ -934,6 +943,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         if (!v.mix_in && !Advance(v, read)) break;
         if (i < kGlide) v.speed *= bend;
     }
+    SettleFilters(v);
     v.gain = target;
     v.speed = speed;
     std::copy_n(at.ear_row, 2, v.ear_row);

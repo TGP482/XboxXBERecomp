@@ -12,22 +12,26 @@ constexpr float kNoDenormals = 1e-20f;  // added to every sample, silence would 
 struct LowPass {
     float cutoff = 1;   // 2 sin(pi hz / 48000), 1 from 8000 Hz up
     float damping = 1;  // 1 / Q
+    float last = 1;     // the last block's cutoff
     float low = 0;
     float band = 0;
 
     // a register's 16 bits each: the cutoff in 1/4096 octaves below 8000 Hz, the damping in 1/32768
     void Set(uint32_t octaves, uint32_t one_over_q) {
         cutoff = std::exp2(std::min<float>(int16_t(octaves), 0) / 4096);
-        // titles send twice the damping with an open cutoff, unlimited that blows up
-        damping = std::min(uint16_t(one_over_q) / 32768.0f, 1 / cutoff);
+        damping = uint16_t(one_over_q) / 32768.0f;
     }
 
     void Clear() { low = band = 0; }
+    void Settle() { last = cutoff; }
 
-    float Run(float x) {
+    // part: how far the cutoff is on its way from the last block's
+    float Run(float x, float part) {
         x += kNoDenormals;
-        band += cutoff * (x - low - damping * band);
-        low += cutoff * band;
+        float f = last + (cutoff - last) * part;
+        // titles send twice the damping with an open cutoff, unlimited that blows up
+        band += f * (x - low) - std::min(f * damping, 1.0f) * band;
+        low += f * band;
         return low;
     }
 };
@@ -44,9 +48,10 @@ struct Equalizer {
     }
 
     void Clear() { filter.Clear(); }
+    void Settle() { filter.Settle(); }
 
-    float Run(float x) {
-        filter.Run(x);
+    float Run(float x, float part) {
+        filter.Run(x, part);
         return x + gain * filter.damping * filter.band;
     }
 };
