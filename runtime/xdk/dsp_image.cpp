@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <string>
@@ -120,41 +121,44 @@ struct Room {
     float reference;  // Hz
 };
 
-// The XDK's I3DL2 reverb as its DSP program runs it: a 24 kHz core, delays in samples at that rate
+// The I3DL2 reverb at 24 kHz. Four lines in a chain spread the input, four combs make the reflections, four loops that
+// feed one another and two echoes make the tail
 struct Reverb {
     struct Pole {
         float a = 0, b = 0, z = 0;
         float Run(float x) { return z = Limit(a * z + b * x + 1e-20f); }  // the offset keeps silence out of denormals
     };
     struct Line {
-        std::vector<float> s;
-        uint32_t w = 0;
-        // a delay of the whole line reads its oldest sample
-        float At(uint32_t delay) const { return s[(w + s.size() - delay % s.size()) % s.size()]; }
+        std::vector<float> samples;
+        uint32_t oldest = 0;
+        // 0 and the whole line are its oldest, more goes round
+        float Ago(uint32_t n) const {
+            size_t size = samples.size();
+            return samples[(oldest + size - n % size) % size];
+        }
         void Put(float x) {
-            s[w] = x;
-            w = (w + 1) % uint32_t(s.size());
+            samples[oldest] = x;
+            oldest = (oldest + 1) % uint32_t(samples.size());
         }
     };
-    // the delays a new listener moves, in the program's order: reflections, taps, the late part's inputs, combs, echoes
+    // the delays a new listener moves one after the other
     enum { kReflections = 0, kTaps = 1, kInputs = 5, kCombs = 13, kEchoes = 17, kMoved = 19 };
     struct Params {
         uint32_t delay[kMoved], chain[8];
         float early[4], late, diff[8], rest, cross;
         Pole in_lp, chain_lp[3], loop_lp[4], echo_lp[2];
     };
-    static constexpr uint32_t kSamples = 16;  // the program's frame at 24 kHz
-    static constexpr uint32_t kMoveFrames = 17;  // a delay moves in: 8 fade it out, 8 bring it back, one rests
-    Line line[14];       // the chain's, the combs', the loops' and the echoes'
-    float feed[4];       // of the combs
-    uint32_t input[4];   // how far apart the late part's inputs are
-    float glide;         // of a gain's way to its new value left after a frame
+    static constexpr uint32_t kGlideSamples = 16;  // the levels take a step this often
+    static constexpr uint32_t kMoveSamples = 272;  // a delay fades out and in over 256, then rests
+    static constexpr uint32_t kJumpSample = 144;   // of its move
+    static constexpr uint32_t kAllMoved = kMoved * kMoveSamples;
+
+    Line chain[4], comb[4], loop[4], echo[2];
+    float feed[4];      // of the combs
+    uint32_t input[4];  // how far apart the late part's inputs are
+    float glide;        // of a level's way to its new value left after a step
     Params now, next;
-    uint32_t change = kMoved * kMoveFrames;  // the frame of a change of listener, this one when it is done
-    uint32_t moving = 0;
-    float fade = 1, slope = 0;  // of the delay that moves
-    float held[4] = {};
-    uint32_t tick = 0;
+    uint32_t age = kAllMoved;  // samples since the listener changed
 
     static constexpr bool kOld = XDK_MixBins_Mask;  // XDK 3911 cuts delays where later libraries round them
     using Real = std::conditional_t<kOld, double, float>;
@@ -195,7 +199,7 @@ struct Reverb {
         int n = Samples(EchoTime(r));
         return kOld ? Step4(n) : n;
     }
-    int Longest(uint32_t of) const { return int(line[of].s.size()) - 1; }
+    static int Longest(const Line& l) { return int(l.samples.size()) - 1; }
 
     void SetDelays(const Room& r, const ReverbTable& t) {
         int early = Step4(Samples(r.early_delay));
@@ -205,10 +209,10 @@ struct Reverb {
             next.delay[kTaps + k] = Tap(early + Round4(int(late * t.line[k].tap)));
             next.delay[kInputs + k] = Tap(early + Step4(late) + int(input[k]));
             next.delay[kInputs + 4 + k] = next.delay[kInputs + k];
-            int comb = Round4(Samples(Real(r.late_delay) * t.line[k].comb + t.line[k].comb_base));
-            next.delay[kCombs + k] = Tap(std::min(comb, Longest(4 + k)));
+            int length = Round4(Samples(Real(r.late_delay) * t.line[k].comb + t.line[k].comb_base));
+            next.delay[kCombs + k] = Tap(std::min(length, Longest(comb[k])));
         }
-        next.delay[kEchoes] = Tap(std::min(Step4(EchoSamples(r)), Longest(12)));
+        next.delay[kEchoes] = Tap(std::min(Step4(EchoSamples(r)), Longest(echo[0])));
         next.delay[kEchoes + 1] = next.delay[kEchoes];
     }
 
@@ -220,7 +224,7 @@ struct Reverb {
             int first = Step4(Samples(time * t.chain[k]));
             int second = Step4(Samples(time * t.chain[4 + k]));
             int far = std::max(first, second) - before;
-            int most = Longest(k) + kOld;
+            int most = Longest(chain[k]) + kOld;
             float fit = float(most) / far;
             auto place = [&](int n) { return Tap(far > most ? Step4(int((n - before) * fit)) : n - before); };
             next.chain[k * 2] = place(first);
@@ -239,119 +243,137 @@ struct Reverb {
     }
 
     void SetFilters(const Room& r) {
-        int echo = EchoSamples(r);
+        int length = EchoSamples(r);
         next.in_lp = Filter(0, int(r.high_level), r.reference, 48000);
-        for (uint32_t k = 0; k < 4; k++) next.loop_lp[k] = LoopFilter(r, Longest(8 + k) + 1);
-        for (Pole& p : next.echo_lp) p = LoopFilter(r, echo);
-        for (Pole& p : next.chain_lp) p = LoopFilter(r, echo / 4);
+        for (uint32_t k = 0; k < 4; k++) next.loop_lp[k] = LoopFilter(r, Longest(loop[k]) + 1);
+        for (Pole& p : next.echo_lp) p = LoopFilter(r, length);
+        for (Pole& p : next.chain_lp) p = LoopFilter(r, length / 4);
     }
 
     void Set(Room r, const ReverbTable& t) {
         r.decay = std::max(r.decay, 0.1f);
         r.high_ratio = std::max(r.high_ratio, 0.1f);
-        // a move cut short between the delay's change and its next read leaves it where it was going
-        if (change % kMoveFrames == 9) now.delay[moving] = next.delay[moving];
+        if (age % kMoveSamples == kJumpSample) Jump();  // a move cut short at its jump has made it
         SetDelays(r, t);
         SetChain(r, t);
         SetLevels(r, t);
         SetFilters(r);
-        // the levels and the other delays follow in Step
+        // the levels and the other delays follow in Move
         Params q = next;
         std::copy(now.delay, now.delay + kMoved, q.delay);
         std::copy(now.early, now.early + 4, q.early);
         q.late = now.late;
         now = q;
-        change = 0;
+        age = 0;
     }
-    // before each frame of a change: the gains glide, the delays move one at a time
-    void Step() {
-        if (change == kMoved * kMoveFrames) return;
-        for (int k = 0; k < 4; k++) now.early[k] = next.early[k] + glide * (now.early[k] - next.early[k]);
-        now.late = next.late + glide * (now.late - next.late);
-        moving = change / kMoveFrames;
-        switch (change++ % kMoveFrames) {
-            case 0: fade = 127 / 128.0f, slope = -1 / 128.0f; break;
-            case 8: slope = 1 / 128.0f; break;
-            case 9: now.delay[moving] = next.delay[moving]; break;
-            case 16: fade = 1, slope = 0; break;
+    uint32_t Moving() const { return std::min(age / kMoveSamples, kMoved - 1u); }
+    void Jump() { now.delay[Moving()] = next.delay[Moving()]; }
+    // of the delay that moves
+    float Fade() const {
+        float t = float(age % kMoveSamples);
+        return age < kAllMoved && t < 256 ? (std::fabs(t - 128) - 1) / 128 : 1;
+    }
+    void Move() {
+        if (age % kGlideSamples == 0) {
+            for (uint32_t k = 0; k < 4; k++) now.early[k] = next.early[k] + glide * (now.early[k] - next.early[k]);
+            now.late = next.late + glide * (now.late - next.late);
         }
+        if (age % kMoveSamples == kJumpSample) Jump();
     }
+
     // The effect's state as the image ships it: the lines' last words, then from word 70 the parameter block the
     // library writes. Delays are samples times 4, gains 24 bit fractions, early and late gains 16 bit fractions,
     // poles a, b, z
-    Reverb(uint32_t state, float gain_glide) : glide(gain_glide) {
+    Reverb(uint32_t state, float level_glide) : glide(level_glide) {
         auto word = [&](uint32_t i) { return R32(state + i * 4) & 0xFFFFFF; };
         auto delay = [&](uint32_t i) { return word(i) >> 2; };
         auto pole = [&](uint32_t i) { return Pole{Frac(word(i)), Frac(word(i + 1))}; };
-        for (uint32_t i = 0; i < 14; i++) line[i].s.assign(delay(43 + i * 2) + 1, 0.0f);
+        uint32_t last_word = 43;
+        for (std::span<Line> lines : {std::span<Line>(chain), std::span<Line>(comb), std::span<Line>(loop),
+                                      std::span<Line>(echo)}) {
+            for (Line& l : lines) {
+                l.samples.assign(delay(last_word) + 1, 0.0f);
+                last_word += 2;
+            }
+        }
+        now.delay[kReflections] = delay(70);
         for (uint32_t k = 0; k < 4; k++) {
             feed[k] = Frac(word(143 + k));
             input[k] = delay(147 + k);
+            now.delay[kTaps + k] = delay(71 + k);
+            now.delay[kInputs + k] = now.delay[kInputs + 4 + k] = (delay(75) + input[k] + 3) & ~3u;
+            now.delay[kCombs + k] = delay(84 + k);
+            now.early[k] = word(99 + k) / 65536.0f;
+            now.loop_lp[k] = pole(119 + k * 3);
         }
-        Params& q = now;
-        q.delay[kReflections] = delay(70);
-        for (int k = 0; k < 4; k++) {
-            q.delay[kTaps + k] = delay(71 + k);
-            q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = (delay(75) + input[k] + 3) & ~3u;
-            q.delay[kCombs + k] = delay(84 + k);
-            q.early[k] = word(99 + k) / 65536.0f;
-            q.loop_lp[k] = pole(119 + k * 3);
+        for (uint32_t k = 0; k < 8; k++) {
+            now.chain[k] = delay(76 + k);
+            now.diff[k] = Frac(word(89 + k));
         }
-        for (int k = 0; k < 8; k++) {
-            q.chain[k] = delay(76 + k);
-            q.diff[k] = Frac(word(89 + k));
-        }
-        q.delay[kEchoes] = q.delay[kEchoes + 1] = delay(88);
-        q.rest = Frac(word(97));
-        q.cross = Frac(word(98));
-        q.late = word(103) / 65536.0f;
-        q.in_lp = pole(107);
-        for (int k = 0; k < 3; k++) q.chain_lp[k] = pole(110 + k * 3);
-        q.echo_lp[0] = pole(131);
-        q.echo_lp[1] = pole(134);
+        now.delay[kEchoes] = now.delay[kEchoes + 1] = delay(88);
+        now.rest = Frac(word(97));
+        now.cross = Frac(word(98));
+        now.late = word(103) / 65536.0f;
+        now.in_lp = pole(107);
+        for (uint32_t k = 0; k < 3; k++) now.chain_lp[k] = pole(110 + k * 3);
+        for (uint32_t k = 0; k < 2; k++) now.echo_lp[k] = pole(131 + k * 3);
     }
-    // one 24 kHz sample in, front left, front right, back left, back right out
-    void Frame(float x, float o[4]) {
-        static const uint8_t kLine[kMoved] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 12, 13};  // each delay's
-        // limited wherever the program stores a sum
-        Params& q = now;
-        Line* l = line;
-        float d[kMoved], e[4], c[8], u[4], sum = 0;
-        for (uint32_t k = 0; k < kMoved; k++) d[k] = l[kLine[k]].At(q.delay[k]);
-        d[moving] *= fade;
-        fade += slope;
-        for (int k = 0; k < 4; k++) {
-            e[k] = Limit(Limit(d[kReflections] + d[kTaps + k]) + feed[k] * d[kCombs + k]);
-            c[k * 2] = l[k].At(q.chain[k * 2]);
-            c[k * 2 + 1] = l[k].At(q.chain[k * 2 + 1]);
-        }
-        // the echoes, front and back
-        float sa = Limit(Limit(Limit(c[1] + c[2]) + c[4]) + c[7]), sb = Limit(Limit(Limit(c[0] + c[3]) + c[5]) + c[6]);
-        float ea = Limit(q.rest * sa + d[kEchoes]), eb = Limit(q.rest * sb + d[kEchoes + 1]);
-        float across = q.cross * Limit(sa + sb);
-        for (int j = 0; j < 4; j++) {
-            u[j] = Limit(l[8 + j].At(0) + q.diff[j * 2] * d[kInputs + j * 2]);
-            u[j] = Limit(u[j] + q.diff[j * 2 + 1] * d[kInputs + j * 2 + 1]);
-            sum += u[j];
-        }
-        for (int j = 0; j < 4; j++) {
-            o[j] = Limit(q.early[j] * e[j] + q.late * u[j] + q.late * 0.5f * (j < 2 ? ea : eb));
-            l[4 + j].Put(e[j]);
-            l[8 + j].Put(q.loop_lp[j].Run(Limit(Limit(u[j] - 0.5f * sum) + across)));
-        }
-        l[0].Put(x);
-        for (int k = 0; k < 3; k++) l[k + 1].Put(q.chain_lp[k].Run(c[k * 2 + 1]));
-        l[12].Put(q.echo_lp[0].Run(ea));
-        l[13].Put(q.echo_lp[1].Run(eb));
+
+    // the DSP cuts at full scale each time it stores
+    static float Sum(std::initializer_list<float> terms) {
+        float sum = *terms.begin();
+        for (const float* t = terms.begin() + 1; t != terms.end(); t++) sum = Limit(sum + *t);
+        return sum;
     }
-    // the input at 48 kHz, halved, filtered, every second sample run; each output sample is added twice
+
+    // front left, front right, back left, back right
+    std::array<float, 4> Sample(float x) {
+        if (age < kAllMoved) Move();
+        Params& q = now;
+        const uint32_t moving = Moving();
+        const float fade = Fade();
+        auto read = [&](const Line& from, uint32_t which) {
+            float sample = from.Ago(q.delay[which]);
+            return which == moving ? sample * fade : sample;
+        };
+        float spread[8];
+        for (uint32_t k = 0; k < 8; k++) spread[k] = chain[k / 2].Ago(q.chain[k]);
+        float reflection = read(chain[0], kReflections);
+        float early[4], late[4];
+        float mixed = 0;
+        for (uint32_t k = 0; k < 4; k++) {
+            early[k] = Sum({reflection, read(chain[0], kTaps + k), feed[k] * read(comb[k], kCombs + k)});
+            late[k] = Sum({loop[k].Ago(0), q.diff[k * 2] * read(chain[0], kInputs + k * 2),
+                           q.diff[k * 2 + 1] * read(chain[0], kInputs + k * 2 + 1)});
+            mixed += late[k];
+        }
+        float front = Sum({spread[1], spread[2], spread[4], spread[7]});
+        float back = Sum({spread[0], spread[3], spread[5], spread[6]});
+        float across = q.cross * Sum({front, back});
+        const float echoed[2] = {Sum({q.rest * front, read(echo[0], kEchoes)}),
+                                 Sum({q.rest * back, read(echo[1], kEchoes + 1)})};
+        std::array<float, 4> out;
+        for (uint32_t k = 0; k < 4; k++) {
+            out[k] = Limit(q.early[k] * early[k] + q.late * late[k] + q.late * 0.5f * echoed[k / 2]);
+            comb[k].Put(early[k]);
+            loop[k].Put(q.loop_lp[k].Run(Sum({late[k], -0.5f * mixed, across})));
+        }
+        chain[0].Put(x);
+        for (uint32_t k = 0; k < 3; k++) chain[k + 1].Put(q.chain_lp[k].Run(spread[k * 2 + 1]));
+        for (uint32_t k = 0; k < 2; k++) echo[k].Put(q.echo_lp[k].Run(echoed[k]));
+        if (age < kAllMoved) age++;
+        return out;
+    }
+
+    // the input at 48 kHz: halved, filtered, every second sample taken and each result played twice
     void Run(const Buffer& in, Buffer* out[4], uint32_t n) {
-        for (uint32_t i = 0; i < n; i++) {
-            if (tick % (kSamples * 2) == 0) Step();
+        for (uint32_t i = 0; i + 1 < n; i += 2) {
             float x = now.in_lp.Run(in[i] * 0.5f);
-            if (!(tick & 1)) Frame(x, held);
-            tick++;
-            for (int k = 0; k < 4; k++) (*out[k])[i] = Limit((*out[k])[i] + held[k]);
+            now.in_lp.Run(in[i + 1] * 0.5f);
+            std::array<float, 4> y = Sample(x);
+            for (uint32_t k = 0; k < 4; k++) {
+                for (uint32_t twice : {i, i + 1}) (*out[k])[twice] = Limit((*out[k])[twice] + y[k]);
+            }
         }
     }
 };
