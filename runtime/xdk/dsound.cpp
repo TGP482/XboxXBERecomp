@@ -476,13 +476,11 @@ int32_t LevelOf(float gain, float scale = 2000) { return gain >= 1 ? 0 : WholeLe
 
 // the gain of a slot. Its register counts down in 1/64 dB, the chip bends to silence at the end
 float SlotGain(int32_t mb, float wave_db) {
-    constexpr float kBend = 48, kEnd = 63;  // dB
+    static const dsound::GainTable table;
     if (mb > 0) return XDK_MixBins_Mask ? 1.0f : 0.0f;  // later libraries let it wrap round to silence
     float down = float(uint32_t(-mb) * 64 / 100) / 64;
-    if (down >= kEnd) return 0;
-    down = std::clamp(down + wave_db, 0.0f, kEnd);
-    float gain = std::pow(10.0f, -std::min(down, kBend) / 20);
-    return down > kBend ? gain * (kEnd - down) / (kEnd - kBend) : gain;
+    if (down >= table.kEnd) return 0;
+    return table.At(std::max(down + wave_db, 0.0f));
 }
 
 uint32_t FramesOf(const Voice& v, uint32_t bytes) {
@@ -580,6 +578,7 @@ std::span<const uint8_t> BinsOf(const Voice& v) {
 struct Place : VoiceData {
     bool on = false;
     float wave_db = 0;  // what the LFO takes off every slot
+    float envelope = 1;
     const uint8_t* ear_row[2] = {};  // HRTF rows, left and right ear
 };
 
@@ -632,7 +631,7 @@ Gains SlotGains(const Voice& v, const Place& at) {
     for (uint32_t k = 0; k < heard; k++) {
         for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
             uint32_t b = bin[s];
-            float level = SlotGain(SlotVolume(v, at, b), at.wave_db);
+            float level = SlotGain(SlotVolume(v, at, b), at.wave_db) * at.envelope;
             Route to = at.on ? RouteOf3d(s, b) : Route{ChannelOfSlot(v, k, s), b};
             g.bin[to.row][to.bin] += std::ldexp(level, -g_bin_headroom[to.bin]);
             g.used[to.row] |= 1u << to.bin;
@@ -1012,15 +1011,14 @@ void MixVoice(Voice& v, float* bins) {
     float wave = v.lfo[0].Next();
     float pitch_wave = v.lfo[1].Next();
     at.wave_db = v.lfo[0].volume * wave / 8;
-    Gains target = Levels(v, at);
-    std::vector<Lane> lanes = AudibleLanes(v.gain, target);
     if (!v.ear_row[0]) std::copy_n(at.ear_row, 2, v.ear_row);
     bool ears = at.on;
     const dsound::EarFilter from[2] = {dsound::EarFilter(v.ear_row[0]), dsound::EarFilter(v.ear_row[1])};
     const dsound::EarFilter to[2] = {dsound::EarFilter(at.ear_row[0]), dsound::EarFilter(at.ear_row[1])};
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     float bent = 32 * (v.lfo[0].pitch * wave + v.lfo[1].pitch * pitch_wave);
-    double speed = std::exp2((PitchOf(v, at) + bent) / 4096.0);
+    // the chip cuts it to 16 bits
+    double speed = std::floor(std::exp2((PitchOf(v, at) + bent) / 4096.0) * 65536) / 65536;
     for (uint32_t c = 0; c < channels; c++) {
         v.filter[c].Move(256 * v.lfo[0].cutoff * wave);
         v.equalizer[c].filter.Move(256 * v.lfo[0].cutoff * wave);
@@ -1034,13 +1032,15 @@ void MixVoice(Voice& v, float* bins) {
     const float* effect = v.effect_bin ? dsp::LastFrame(v.effect_bin) : nullptr;
     bool samples = !v.mix_in && !effect;
     if (samples && !v.has_read && !ReadFrame(v)) return;  // a stream without packets, its glides wait for them
+    at.envelope = v.envelope.Next();
+    if (v.envelope.Ended()) {
+        if (v.stream) CutStream(v, v.stay_silent);
+        else EndBuffer(v);
+        return;
+    }
+    Gains target = Levels(v, at);
+    std::vector<Lane> lanes = AudibleLanes(v.gain, target);
     for (uint32_t i = 0; i < kFrame; i++) {
-        float level = v.envelope.Next();
-        if (v.envelope.Ended()) {
-            if (v.stream) CutStream(v, v.stay_silent);
-            else EndBuffer(v);
-            break;
-        }
         dsound::Resampler between(float(v.pos - std::floor(v.pos)));
         float* frame = bins + size_t(i) * kBins;
         float row[kRows] = {};
@@ -1063,7 +1063,7 @@ void MixVoice(Voice& v, float* bins) {
             }
         }
         for (Lane& lane : lanes) {
-            frame[lane.bin] += row[lane.row] * lane.gain * level;
+            frame[lane.bin] += row[lane.row] * lane.gain;
             lane.gain += lane.step;
         }
         if (samples && !Advance(v)) break;

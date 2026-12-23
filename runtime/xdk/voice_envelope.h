@@ -1,12 +1,38 @@
 #pragma once
-// a voice's volume envelope, SetEG's DSENVELOPEDESC
+// a voice's levels: the chip's gain table and SetEG's volume envelope, a DSENVELOPEDESC
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 namespace dsound {
 
-// steps once a frame of 32 samples and goes there in a straight line, its curves are those measured on a console
+// Attenuation to level, as measured on a console: 12 bits at whole dB with straight lines between, from 48 dB on one
+// line to silence at 63
+class GainTable {
+public:
+    static constexpr float kEnd = 63;
+
+    GainTable() {
+        for (uint32_t db = 0; db <= kBend; db++) whole_[db] = float(std::round(4095 * std::pow(10.0, db / -20.0)));
+    }
+
+    float At(float down) const {
+        if (down <= 0) return 1;
+        if (down >= kEnd) return 0;
+        float level = whole_[kBend] * (kEnd - down) / (kEnd - kBend);
+        if (down < kBend) {
+            uint32_t db = uint32_t(down);
+            level = whole_[db] + (whole_[db + 1] - whole_[db]) * (down - float(db));
+        }
+        return std::floor(level * 4) / 16384;
+    }
+
+private:
+    static constexpr uint32_t kBend = 48;
+    float whole_[kBend + 1];  // in 1/4096
+};
+
+// steps once a frame of 32 samples, its curves are those measured on a console
 class Envelope {
 public:
     void Set(const uint32_t* desc) {
@@ -18,7 +44,6 @@ public:
     void Start() {
         Enter(start_);
         level_ = Level();
-        sample_ = 0;
     }
     void Release() {
         fade_from_ = level_;
@@ -35,23 +60,17 @@ public:
         level_ = Level();
     }
 
-    // the level of the next sample
+    // the level the next frame ends with
     float Next() {
-        if (sample_ == 0) {
-            last_level_ = level_;
-            frame_++;
-            while (frame_ > Frames()) Enter(stage_ + 1, 1);
-            level_ = Level();
-        }
-        float level = last_level_ + (level_ - last_level_) * float(sample_) / kFrameSamples;
-        sample_ = (sample_ + 1) % kFrameSamples;
-        return level;
+        frame_++;
+        while (frame_ > Frames()) Enter(stage_ + 1, 1);
+        level_ = Level();
+        return level_;
     }
 
 private:
     // in the order of DSENVELOPEDESC. The decay stays at the sustain
     enum Stage : uint32_t { kOff, kDelay, kAttack, kHold, kDecay, kRelease, kEnded };
-    static constexpr uint32_t kFrameSamples = 32;
 
     void Enter(uint32_t stage, uint32_t frame = 0) {
         stage_ = stage;
@@ -90,9 +109,7 @@ private:
     uint32_t rate_[kEnded + 1] = {};  // by stage, in 16 frames
     float sustain_ = 1;
     uint32_t stage_ = kOff;
-    uint32_t frame_ = 0;   // of this stage
-    uint32_t sample_ = 0;  // of this frame
-    float last_level_ = 1;
+    uint32_t frame_ = 0;  // of this stage
     float level_ = 1;
     float fade_from_ = 1;
 };
