@@ -103,6 +103,11 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* 
     return hash;
 }
 
+bool ShaderBuilds::Ready(uint64_t hash) {
+    std::lock_guard lock(lock_);
+    return shaders_[hash].state == State::Done;
+}
+
 ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
     std::unique_lock lock(lock_);
     Shader& s = shaders_[hash];

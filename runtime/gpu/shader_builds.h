@@ -10,6 +10,7 @@
 #include <d3dcommon.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -18,6 +19,9 @@
 #include <unordered_map>
 
 namespace gpu {
+
+// longest a frame missing draws keeps the last whole frame on screen
+constexpr auto kHoldMax = std::chrono::milliseconds(200);
 
 // runs job on a build thread
 void PostBuild(std::function<void()> job);
@@ -29,6 +33,7 @@ class ShaderBuilds {
 public:
     uint64_t Register(std::string src, const char* entry, const char* profile);
     ID3DBlob* Code(uint64_t hash);  // null when it does not compile, the errors logged once
+    bool Ready(uint64_t hash);      // Code returns at once
 
 private:
     enum class State { Source, Compiling, Done };

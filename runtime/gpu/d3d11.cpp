@@ -7,7 +7,6 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -23,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <imgui.h>
@@ -35,6 +35,7 @@
 #include "gpu/backend_common.h"
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
+#include "gpu/shader_builds.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -361,9 +362,9 @@ private:
     void CreatePackTexture(Tex& r, const texturedumper::Image& img);
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
-    const Program* EnsureProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
+    const Program* EnsureProgram(const PsoKey& k, bool wait);
     const States& EnsureStates(const PsoKey& k);
-    bool BindProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
+    bool BindProgram(const PsoKey& k, bool wait);
     void ApplyStates(const State& s, const PsoKey& k, uint32_t stencil_ref);
     void UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                          GuestExtent size, DrawConstants& c);
@@ -474,12 +475,16 @@ private:
     ComPtr<ID3D11SamplerState> blit_samplers_[4];  // linear at slot 0, point at 1 to 3
     std::unordered_map<uint64_t, Pass> passes_;
 
-    std::unordered_map<uint64_t, ComPtr<ID3DBlob>> blobs_;
+    ShaderBuilds shaders_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;  // vertex and pixel program keys to source hash
     std::unordered_map<uint64_t, ComPtr<ID3D11VertexShader>> vs_;  // by source hash
     std::unordered_map<uint64_t, ComPtr<ID3D11PixelShader>> ps_;
     ComPtr<ID3D11GeometryShader> point_gs_[2];  // PointHlsl, SpriteHlsl
     std::unordered_map<uint64_t, Program> programs_;  // by shaders, vertex layout and points
+    // async shaders: a draw whose shaders are on the build threads is skipped until they are back
+    std::unordered_set<uint64_t> building_;  // by programs_' key
+    bool unfinished_ = false;                // this frame skipped a draw
+    std::chrono::steady_clock::time_point shown_t_{};  // the last frame shown
     std::unordered_map<uint64_t, States> states_;     // by StateKey
     std::unordered_map<uint64_t, Samplers> samplers_;
 
@@ -550,7 +555,6 @@ private:
         const State* state = nullptr;
         const Assembled* geometry = nullptr;
         const PsoKey* key = nullptr;
-        ID3DBlob* vs = nullptr;
     } last_draw_;
     CaptureLog cap_;
     struct CapTex {
@@ -598,6 +602,7 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
 
 // another renderer may take the window next: the swap chain goes before the context lets go of it
 D3D11Backend::~D3D11Backend() {
+    DropBuilds();
     if (ready_) {
         std::lock_guard lock(app::UiLock());
         ImGui_ImplDX11_Shutdown();
@@ -837,8 +842,8 @@ bool D3D11Backend::Redraw(const std::string& pixel_hlsl, Picture& out) {
     const Target* bound = bound_rt_ ? bound_rt_ : bound_ds_;
     if (!last_draw_.key || !bound || !to.rtv || to.w != bound->w || to.h != bound->h) return false;
     PsoKey k = RedrawKey(*last_draw_.key, to.fmt);
-    ID3DBlob* ps = Compile(pixel_hlsl, "main", "ps_5_0", k.ps);
-    if (!ps || !BindProgram(k, last_draw_.vs, ps)) return false;
+    k.ps = shaders_.Register(pixel_hlsl, "main", "ps_5_0");
+    if (!BindProgram(k, true)) return false;
     ApplyStates(*last_draw_.state, k, 0);
     ID3D11RenderTargetView* rtv = to.rtv.Get();
     ctx_->OMSetRenderTargets(1, &rtv, nullptr);
@@ -918,27 +923,10 @@ void D3D11Backend::WriteConstants(ID3D11Buffer* b, const void* p, size_t n) {
     ctx_->Unmap(b, 0);
 }
 
+// on this thread
 ID3DBlob* D3D11Backend::Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash) {
-    // one source can hold several entry points
-    uint64_t profile_seed = Hash(profile, std::strlen(profile));
-    uint64_t entry_seed = Hash(entry, std::strlen(entry), profile_seed);
-    hash = Hash(src.data(), src.size(), entry_seed);
-    auto it = blobs_.find(hash);
-    if (it != blobs_.end()) return it->second.Get();
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> err;
-    PerfScope perf_compile{g_perf.compile};
-    g_perf.shaders++;
-    HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry, profile,
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
-    if (FAILED(hr)) {
-        LOGE("d3d11: %s compile failed: %s", profile, err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
-        LOGE("%s", src.c_str());
-        blobs_[hash] = nullptr;
-        return nullptr;
-    }
-    blobs_[hash] = code;
-    return code.Get();
+    hash = shaders_.Register(src, entry, profile);
+    return shaders_.Code(hash);
 }
 
 // the pass's shaders, kept under key; null when they can't be made
@@ -1280,16 +1268,17 @@ bool D3D11Backend::BindTargets(const State& s) {
     return true;
 }
 
-// sets sh.vh and sh.vs_code, compiling the shader on a cache miss
+// sets sh.vh, EnsureProgram compiles it
 void D3D11Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh) {
     auto vit = shader_src_.find(sh.vkey);
     if (vit != shader_src_.end()) {
-        sh.vs_code = blobs_[vit->second].Get();
         sh.vh = vit->second;
         return;
     }
     std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
-    sh.vs_code = Compile(sh.quad ? QuadHlsl(std::move(src)) : src, "main", "vs_5_0", sh.vh);
+    if (sh.quad) src = QuadHlsl(std::move(src));
+    g_perf.shaders++;
+    sh.vh = shaders_.Register(std::move(src), "main", "vs_5_0");
     shader_src_[sh.vkey] = sh.vh;
 }
 
@@ -1537,16 +1526,16 @@ void D3D11Backend::CreatePackTexture(Tex& r, const texturedumper::Image& img) {
     dev_->CreateShaderResourceView(r.res.Get(), nullptr, &r.srv);
 }
 
-// sets sh.ph and sh.ps_code, compiling the shader on a cache miss
+// sets sh.ph, EnsureProgram compiles it
 void D3D11Backend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
     // pixel shaders share the map with vertex shaders, the salt keeps their keys apart
     auto pit = shader_src_.find(sh.pkey ^ kPixelKeySalt);
     if (pit != shader_src_.end()) {
-        sh.ps_code = blobs_[pit->second].Get();
         sh.ph = pit->second;
         return;
     }
-    sh.ps_code = Compile(PixelHlsl(pk), "main", "ps_5_0", sh.ph);
+    g_perf.shaders++;
+    sh.ph = shaders_.Register(PixelHlsl(pk), "main", "ps_5_0");
     shader_src_[sh.pkey ^ kPixelKeySalt] = sh.ph;
 }
 
@@ -1570,15 +1559,29 @@ void D3D11Backend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t
     KeyRasterizer(s, a, k);
 }
 
-// the program for the key's shaders, vertex layout and points, made once
-const Program* D3D11Backend::EnsureProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
+// the program for the key's shaders, vertex layout and points, made once; null while the build threads compile it
+const Program* D3D11Backend::EnsureProgram(const PsoKey& k, bool wait) {
     bool points = k.topo == uint32_t(Topology::Points);
     uint64_t shaders[3] = {k.vs, k.ps, points ? 1 + uint64_t(k.sprite) : 0};
     uint64_t key = Hash(k.elements, sizeof(k.elements), Hash(shaders, sizeof(shaders), k.regs));
     auto it = programs_.find(key);
     if (it != programs_.end()) return &it->second;
+    bool async = app::Get().async_shaders && !wait && !cap_.file;
+    if (async && (!shaders_.Ready(k.vs) || !shaders_.Ready(k.ps))) {
+        unfinished_ = true;
+        if (!building_.insert(key).second) return nullptr;
+        PostBuild([this, vh = k.vs, ph = k.ps] {
+            shaders_.Code(vh);
+            shaders_.Code(ph);
+        });
+        return nullptr;
+    }
+    PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
     Program& p = programs_[key];
+    ID3DBlob* vs = shaders_.Code(k.vs);
+    ID3DBlob* ps = shaders_.Code(k.ps);
+    if (!vs || !ps) return &p;
     ComPtr<ID3D11VertexShader>& v = vs_[k.vs];
     if (!v) dev_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &v);
     ComPtr<ID3D11PixelShader>& f = ps_[k.ps];
@@ -1651,9 +1654,9 @@ const States& D3D11Backend::EnsureStates(const PsoKey& k) {
 }
 
 // the key's states with the blend factor and stencil reference
-bool D3D11Backend::BindProgram(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
-    const Program* prog = EnsureProgram(k, vs, ps);
-    if (!prog->vs) return false;
+bool D3D11Backend::BindProgram(const PsoKey& k, bool wait) {
+    const Program* prog = EnsureProgram(k, wait);
+    if (!prog || !prog->vs) return false;
     ctx_->VSSetShader(prog->vs.Get(), nullptr, 0);
     ctx_->GSSetShader(prog->gs.Get(), nullptr, 0);
     ctx_->PSSetShader(prog->ps.Get(), nullptr, 0);
@@ -1877,7 +1880,6 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return skip("shader failed");
 
     // shaders and states
     PsoKey k;
@@ -1885,7 +1887,8 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     k.sprite = sh.sprite;
     uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
     if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
-    if (!BindProgram(k, sh.vs_code, sh.ps_code)) return skip("shader failed");
+    // a quad is a picture or a pass over the screen: left out it shows what lies under it, so it waits
+    if (!BindProgram(k, count <= kQuadVertices)) return skip("shader failed");
     ApplyStates(s, k, stencil_ref);
 
     // constants, texture views and samplers, viewport and scissor
@@ -1909,7 +1912,7 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     DrawGeometry(a);
     EndCountedDraw(s, query);
     if (!hooks_) return;
-    last_draw_ = {&s, &a, &k, sh.vs_code};
+    last_draw_ = {&s, &a, &k};
     hooks_->Drawn(*this, s, pk);
     last_draw_ = {};
 }
@@ -2423,10 +2426,17 @@ void D3D11Backend::Present(const Surface& front) {
     Pic* shown = ShownPicture(t);
     if (ramp_dirty_) UploadGammaRamp();
     DrawFrame(shown);
-    bool vsync = app::Get().vsync;
-    auto perf_swap = PerfClock::now();
-    swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
-    g_perf.swap += PerfMs(perf_swap);
+    // a frame missing draws is not shown, the last whole one stays up
+    auto now = std::chrono::steady_clock::now();
+    bool hold = unfinished_ && now - shown_t_ < kHoldMax;
+    unfinished_ = false;
+    if (!hold) {
+        bool vsync = app::Get().vsync;
+        auto perf_swap = PerfClock::now();
+        swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        g_perf.swap += PerfMs(perf_swap);
+        shown_t_ = now;
+    }
     // a flip model present unbinds the back buffer
     bound_rt_ = bound_ds_ = nullptr;
 

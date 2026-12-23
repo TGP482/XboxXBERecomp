@@ -8,7 +8,6 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
-#include <d3dcompiler.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -62,8 +61,6 @@ constexpr uint32_t kOutRtv = kRtvCount + 3;  // past the back buffers: HDR OUTPU
 constexpr uint32_t kDsvCount = 256;
 constexpr uint32_t kQueries = 8192;  // occlusion queries in flight, several frames of counted draws
 constexpr uint32_t kNoQuery = ~0u;
-// longest a frame missing draws keeps the last whole frame on screen
-constexpr auto kHoldMax = std::chrono::milliseconds(200);
 
 D3D12_BLEND Blend(uint32_t v, bool alpha) {
     switch (v) {
