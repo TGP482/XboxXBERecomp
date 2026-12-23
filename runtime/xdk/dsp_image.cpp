@@ -13,9 +13,11 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 #include "core/log.h"
 #include "kernel/kernel.h"
+#include "xdk/layout.h"
 #include "xdk/library_table.h"
 #include "xdk/voice_filter.h"
 
@@ -157,38 +159,45 @@ struct Reverb {
         p.b = Lin(float(mb));
         p.a = dsound::LowPassPole(float(hf), ref, rate);
         p.b *= 1 - p.a;
+        if (p.a >= 1) p.a = -1;
         return p;
     }
     // DSI3DL2LISTENER as 12 floats, t: the library's table
     void Set(const float* p, const ReverbTable& t) {
         auto last = [&](int i) { return int(line[i].s.size()) - 1; };
-        auto al = [](int n) { return (n + 1) & ~3; };
+        constexpr bool k3911 = XDK_MixBins_Mask;
+        using Real = std::conditional_t<k3911, double, float>;  // 3911 cuts the exact product to samples
+        auto samples = [](Real seconds) { return int(seconds * 24000); };
+        auto round = [](int n) { return (n + 1) & ~3; };
+        auto al = [&](int n) { return k3911 ? n & ~3 : round(n); };
         // taps are read in blocks of 4 samples, 16 back at least
         auto tap = [](int n) { return uint32_t(std::max((n + 3) & ~3, 16)); };
         float decay = std::max(p[3], 0.1f), ratio = std::max(p[4], 0.1f), d = std::clamp(p[9] * 0.01f, 0.0f, 1.0f);
-        float sc = std::clamp((2 - p[10] * 0.01f) * (decay - 1) * 5, 1.0f, 60.0f);
-        float f = sc >= 2.5f ? 1.0f : (sc - 0.8f) * 0.5882353f;
+        Real sc = std::clamp((2 - Real(p[10] * 0.01f)) * (decay - 1) * 5, Real(1), Real(60));
+        Real f = sc >= 2.5f ? Real(1) : (sc - 0.8f) * 0.5882353f;
         // a loop of n samples loses 60 dB in the decay time, high frequencies sooner by the ratio
         auto loop = [&](int n) {
-            float x = n / 24000.0f / decay * -6000.0f;
+            Real x = n / Real(24000) / decay * -6000;
             int lf = int(x), hf = int(ratio < 1 ? x / ratio : x);
             return Design(lf, hf - lf, p[11], 24000);
         };
         Params q;
         q.in_lp = Design(0, int(p[1]), p[11], 48000);
-        int refl = al(int(p[6] * 24000)), rev = int(p[8] * 24000), echo = int(f * 24000), prev = 0;
+        int refl = al(samples(p[6])), rev = samples(p[8]), echo = samples(f), prev = 0;
+        if (k3911) rev = al(rev), echo = al(echo);
         q.delay[kReflections] = tap(refl);
         q.late = Lin(p[7] + p[0]);
         for (int k = 0; k < 4; k++) {
             const auto& of = t.line[k];
             q.early[k] = Lin(p[5] + p[0]) * of.gain;
-            q.delay[kTaps + k] = tap(refl + al(int(rev * of.tap)));
+            q.delay[kTaps + k] = tap(refl + round(int(rev * of.tap)));
             q.delay[kInputs + k] = q.delay[kInputs + 4 + k] = tap(refl + al(rev) + int(input[k]));
-            q.delay[kCombs + k] = tap(std::min(al(int((p[8] * of.comb + of.comb_base) * 24000)), last(4 + k)));
+            q.delay[kCombs + k] = tap(std::min(round(samples(Real(p[8]) * of.comb + of.comb_base)), last(4 + k)));
             q.loop_lp[k] = loop(last(8 + k) + 1);
             // echo times count from the input, a stage of the chain holds 250 ms
-            int a = al(int(f * t.chain[k] * 24000)), b = al(int(f * t.chain[4 + k] * 24000)), m = std::max(a, b) - prev;
-            float r = m > last(k) ? float(last(k)) / m : 0;
+            int a = al(samples(f * t.chain[k])), b = al(samples(f * t.chain[4 + k])), m = std::max(a, b) - prev;
+            int most = last(k) + k3911;
+            float r = m > most ? float(most) / m : 0;
             q.chain[k * 2] = tap(r ? al(int((a - prev) * r)) : a - prev);
             q.chain[k * 2 + 1] = tap(r ? al(int((b - prev) * r)) : b - prev);
             prev = b;
@@ -199,6 +208,8 @@ struct Reverb {
         for (int k = 0; k < 8; k++) q.diff[k] = d * t.sign[k];
         q.rest = d > 0 ? 1 - d : -1;
         q.cross = 0.2f * d;
+        // a move cut short between the delay's change and its next read leaves it where it was going
+        if (change % kMoveFrames == 9) now.delay[moving] = next.delay[moving];
         // filters, diffusion and chain change at once, gains and the other delays follow in Step
         next = q;
         std::copy(now.delay, now.delay + kMoved, q.delay);
