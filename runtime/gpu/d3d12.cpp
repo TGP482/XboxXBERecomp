@@ -410,6 +410,7 @@ private:
     void SetViewportScissor(const State& s, uint32_t gw);
     void SetBlendFactorStencilRef(const State& s, uint32_t ref);
     void UpdateTargetUsed(uint32_t data);
+    void LatchDepthWrite(Target& t);
     void DrawGeometry(const Assembled& a);
     void UploadVertexBuffers(const Assembled& a);
     // visibility tests
@@ -1071,6 +1072,12 @@ void D3D12Backend::UpdateTargetUsed(uint32_t data) {
     recent_used_[recent_used_next_++ % recent_used_.size()] = {data, frame_};
 }
 
+// the memory holds the GPU's depth until the next lock of it
+void D3D12Backend::LatchDepthWrite(Target& t) {
+    t.written = ++writes_;
+    t.epoch = DirtyMarks();
+}
+
 bool D3D12Backend::BindTargets(const State& s) {
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
@@ -1085,7 +1092,6 @@ bool D3D12Backend::BindTargets(const State& s) {
     if (ds) {
         Transition(ds->res.Get(), ds->state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         ds->drawn = true;
-        ds->written = ++writes_;
     }
     if (rt != bound_rt_ || ds != bound_ds_) {
         D3D12_CPU_DESCRIPTOR_HANDLE rh = rt ? Cpu(rtv_heap_.Get(), rt->view, rtv_inc_) : D3D12_CPU_DESCRIPTOR_HANDLE{};
@@ -1165,6 +1171,7 @@ bool D3D12Backend::DepthCopy(const State& s) {
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = Cpu(dsv_heap_.Get(), dst.view, dsv_inc_);
     if (!DepthPass(from.res, false, dsv, dst.w, dst.h, dst.samples)) return false;
     dst.drawn = true;
+    LatchDepthWrite(dst);
     return true;
 }
 
@@ -2122,7 +2129,9 @@ ID3D12Resource* D3D12Backend::BindTexture(const State& s, int stage, DrawTexture
     Target* z = nullptr;
     if (!fi.depth && !fi.swizzled && fi.bits == 32 && flat) {
         for (auto& [key, t] : targets_) {
-            if (t.depth && t.data == d.data && (!z || t.written > z->written)) z = &t;
+            if (!t.depth || t.data != d.data || !t.written || (z && z->written > t.written)) continue;
+            // locked since: titles load pictures over a depth buffer they have done with
+            if (DirtyEpoch(t.data) <= t.epoch) z = &t;
         }
     }
     // the memory holds whichever was written last
@@ -2558,6 +2567,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
     if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
     if (bound_ds_ && k.zwrite && !sh.prog) bound_ds_->program_depth = false;
+    if (bound_ds_ && (k.zwrite || k.sten)) LatchDepthWrite(*bound_ds_);
 
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
@@ -2680,7 +2690,11 @@ void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
     for (Target* t : {rt, ds}) {
         if (!t) continue;
         ClearTarget(*t, s, c, rs);
-        t->written = ++writes_;
+        if (t->depth) {
+            LatchDepthWrite(*t);
+        } else {
+            t->written = ++writes_;
+        }
     }
 }
 
