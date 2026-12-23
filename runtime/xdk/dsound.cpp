@@ -474,31 +474,6 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
 // a mix in buffer plays while a sound is in it
 bool IsOn(const Voice& buffer) { return buffer.playing && (!buffer.mix_in || HasSounds(buffer)); }
 
-// something plays the crosstalk bins and effect sends
-bool HasEffects() { return g_own_effects || dsp::Loaded(); }
-
-// A voice with no speaker bin and no effects image plays its loudest bin on the front pair; with speaker bins the
-// crosstalk bins join their speakers and effect sends are dropped. Without the title's image nothing reads them.
-void RouteWithoutImage(const Voice& v, Gains& g) {
-    bool speakers = false;
-    for (uint32_t s = 0; s < v.nbins; s++) speakers |= v.bin[s] < kFirstSend && v.bin[s] != kSub;
-    if (!v.nbins) speakers = true;
-    for (auto& row : g.bin) {
-        if (!speakers) {
-            float loudest = *std::max_element(row, row + kBins);
-            std::fill(row, row + kBins, 0.0f);
-            row[kFrontLeft] = loudest;
-            row[kFrontRight] = loudest;
-            continue;
-        }
-        row[kFrontLeft] += row[kCrosstalkFrontLeft];
-        row[kFrontRight] += row[kCrosstalkFrontRight];
-        row[kBackLeft] += row[kCrosstalkBackLeft];
-        row[kBackRight] += row[kCrosstalkBackRight];
-        std::fill(row + kCrosstalkFrontLeft, row + kBins, 0.0f);
-    }
-}
-
 // The library gives every hardware voice (two channels) a run of n / voices slots. A stereo voice plays its left
 // channel on even slots and its right on odd ones.
 uint32_t ChannelOfSlot(const Voice& v, uint32_t voice, uint32_t slot) {
@@ -558,14 +533,12 @@ Gains SlotGains(const Voice& v, const Place& at) {
     std::span<const uint8_t> bin = BinsOf(v);
     uint32_t n = uint32_t(bin.size());
     uint32_t per = std::max<uint32_t>(n / voices, 1);
-    bool effects = HasEffects();
     Gains g = {};
     for (uint32_t k = 0; k < voices; k++) {
         for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
             uint32_t b = bin[s];
             float level = SlotGain(v.bin_mb[b] + v.volume_mb - v.headroom_mb + BinLevel(at, b));
-            if (effects) level = std::ldexp(level, -g_bin_headroom[b]);
-            g.bin[ChannelOfSlot(v, k, s)][b] += level;
+            g.bin[ChannelOfSlot(v, k, s)][b] += std::ldexp(level, -g_bin_headroom[b]);
         }
     }
     return g;
@@ -773,7 +746,6 @@ Gains Levels(const Voice& v, const Place& at) {
     if (v.muted && v.muted()) return {};
     Gains g = SlotGains(v, at);
     if (at.on && v.channels == 1) SplitEars(g);
-    if (!HasEffects() && !v.output) RouteWithoutImage(v, g);
     return g;
 }
 
