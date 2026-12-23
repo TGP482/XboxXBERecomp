@@ -7,7 +7,8 @@
 // voice processor, recognised by their code. Called under DirectSound's lock.
 namespace dsp {
 
-constexpr uint32_t kBins = 32;  // mix bins, DSMIXBIN 0..31
+constexpr uint32_t kBins = 32;   // mix bins, DSMIXBIN 0..31
+constexpr uint32_t kFrame = 32;  // samples the DSP runs each effect on at once
 
 // the library's own numbers in the title's file, needed before Load
 void FindNumbers(std::span<const uint8_t> xbe);
@@ -22,5 +23,7 @@ void SetListener(const float* p);
 void SetHeadphones(bool on);
 // frames of kBins interleaved: the voice processor's mix in, the speaker bins 0..5 out
 void Run(float* bins, uint32_t frames);
+// a bin's kFrame samples as the effects last left them
+const float* LastFrame(uint32_t bin);
 
 }  // namespace dsp

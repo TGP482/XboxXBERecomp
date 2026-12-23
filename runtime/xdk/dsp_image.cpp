@@ -26,7 +26,6 @@ using namespace kernel;
 namespace dsp {
 namespace {
 
-constexpr uint32_t kFrame = 32;  // samples the DSP runs each effect on at once
 using Buffer = std::array<float, kFrame>;
 
 // X memory addresses
@@ -628,6 +627,12 @@ void Run(float* bins, uint32_t frames) {
             for (uint32_t i = 0; i < n; i++) frame[i * kBins + b] = bin[i];
         }
     }
+}
+
+const float* LastFrame(uint32_t bin) {
+    constexpr uint32_t kFirst = 11, kLast = 30;  // the ones the library copies out of the DSP
+    static const Buffer silent = {};
+    return bin < kFirst || bin > kLast ? silent.data() : At(kBinRead + bin * kBinStride).data();
 }
 
 }  // namespace dsp

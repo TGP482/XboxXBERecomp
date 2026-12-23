@@ -302,6 +302,7 @@ struct Voice {
     bool playing = false, looping = false, paused = false;
     bool sync = false;  // held until IDirectSound_SynchPlayback
     bool mix_in = false;  // DSBCAPS_MIXIN: plays the sounds sent into it
+    uint32_t effect_bin = 0;  // DSBCAPS_FXIN: plays this bin as the effects left it, 0 for none
     uint32_t output = 0;  // the mix in buffer this sound is sent into
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
     bool stay_silent = false;             // stream: after the release of FlushEx, until its next flush
@@ -980,7 +981,9 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     }
     double bend = speed == v.speed ? 1 : std::pow(speed / v.speed, 1.0 / kGlide);  // evenly in octaves
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
-    if (!v.mix_in && !v.has_read && !ReadFrame(v)) return;  // a stream without packets, its glides wait for them
+    const float* effect = v.effect_bin ? dsp::LastFrame(v.effect_bin) : nullptr;
+    bool samples = !v.mix_in && !effect;
+    if (samples && !v.has_read && !ReadFrame(v)) return;  // a stream without packets, its glides wait for them
     for (uint32_t i = 0; i < frames; i++) {
         float level = v.envelope.Next();
         if (v.envelope.Ended()) {
@@ -994,7 +997,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         float part = i < kGlide ? float(i) / kGlide : 1;
         // the silent ones as well, they may be turned up in the next block
         for (uint32_t c = 0; c < channels; c++) {
-            row[c] = v.mix_in ? frame[kSubmix] : between.Run(v.recent[c]);
+            row[c] = samples ? between.Run(v.recent[c]) : effect ? effect[i] : frame[kSubmix];
             if (v.filtered) row[c] = v.filter[c].Run(row[c], part);
             if (v.equalized) row[c] = v.equalizer[c].Run(row[c], part);
         }
@@ -1012,7 +1015,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             frame[lane.bin] += row[lane.row] * lane.gain * level;
             if (i < kGlide) lane.gain += lane.step;
         }
-        if (!v.mix_in && !Advance(v)) break;
+        if (samples && !Advance(v)) break;
         if (i < kGlide) v.speed *= bend;
     }
     SettleFilters(v);
@@ -1049,6 +1052,20 @@ void CaptureSources() {
     }
 }
 
+// one pass of the voices, then the effects
+void Mix(float* bins, uint32_t frames) {
+    std::vector<Voice*> sent;
+    for (auto& [obj, v] : g_voices) {
+        if (v.mix_in || !IsHeard(v)) continue;
+        if (v.output) sent.push_back(&v);
+        else MixVoice(v, bins, frames);
+    }
+    for (auto& [obj, v] : g_voices) {
+        if (v.mix_in) MixGroup(v, sent, bins, frames);
+    }
+    if (dsp::Loaded() && !g_own_effects) dsp::Run(bins, frames);
+}
+
 void Render(float* out, uint32_t frames) {
     static std::vector<float> bins;  // the output thread alone renders
     bins.assign(size_t(frames) * kBins, 0.0f);
@@ -1059,16 +1076,10 @@ void Render(float* out, uint32_t frames) {
         surround = !surround;
         ApplyToAll();
     }
-    std::vector<Voice*> sent;
-    for (auto& [obj, v] : g_voices) {
-        if (v.mix_in || !IsHeard(v)) continue;
-        if (v.output) sent.push_back(&v);
-        else MixVoice(v, bins.data(), frames);
-    }
-    for (auto& [obj, v] : g_voices) {
-        if (v.mix_in) MixGroup(v, sent, bins.data(), frames);
-    }
-    if (dsp::Loaded() && !g_own_effects) dsp::Run(bins.data(), frames);
+    // a buffer that plays the effects' output hears their pass before this one, so those are kept short
+    bool feeds_back = std::any_of(g_voices.begin(), g_voices.end(), [](const auto& v) { return v.second.effect_bin; });
+    uint32_t pass = feeds_back ? dsp::kFrame : frames;
+    for (uint32_t i = 0; i < frames; i += pass) Mix(&bins[size_t(i) * kBins], std::min(pass, frames - i));
     if (g_mix_hook) g_mix_hook(bins.data(), frames);
     // the speaker bins in their order, the output folds them for the device
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
@@ -1266,7 +1277,7 @@ void CopyPointed(dsound::Call& call) {
     static constexpr Structure kSecondArgument[] = {
         {"SetFilter", 24}, {"SetEG", 40}, {"SetLFO", 24}, {"SetFormat", 20}, {"SetI3DL2Source", 36},
         {"SetI3DL2Listener", 48}, {"SetEffect", 52}, {"Set3DVoiceData", 56}, {"Process", 20},
-        {"CreateBuffer", 20}, {"CreateStream", 24},
+        {"CreateBuffer", 24}, {"CreateStream", 24},
     };
     constexpr uint32_t kFormatBytes = 20;  // WAVEFORMATEX and the ADPCM block length
     uint32_t at = call.args[1];
@@ -1584,7 +1595,8 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     uint32_t flags = R32(desc + 4);
     uint32_t bytes = R32(desc + 8);
     v.mix_in = flags & 0x2000;  // DSBCAPS_MIXIN
-    if (!v.mix_in) ReadFormat(v, R32(desc + 12));
+    if (flags & 0x180000) v.effect_bin = R32(desc + 20);  // DSBCAPS_FXIN, DSBCAPS_FXIN2
+    if (!v.mix_in && !v.effect_bin) ReadFormat(v, R32(desc + 12));
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.ears = flags & kEarsFlags;
     v.has_data = v.use_data = flags & kDataFlags;
@@ -2113,7 +2125,7 @@ BUFFER(Play, 4) {
         if (v.sync) v.pos = 0;  // a held start forgets where the sound was stopped
     }
     v.playing = true;
-    v.looping = a[3] & 1;
+    v.looping = a[3] & 1 || v.effect_bin;
     if (a[3] & 2) v.pos = 0;
     return 0;
 }
