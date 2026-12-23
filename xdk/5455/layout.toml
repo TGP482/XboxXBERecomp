@@ -48,6 +48,7 @@ CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x39B234 stores the 
 EffectsImage_Skip0        = 0x804  # 0x39CE12 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x39CE0C loads this dword count
 EffectsImage_Desc         = 0x818  # 0x39CE1B: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
+Listener_Unsent           = 1      # the DirectSound constructor 0x39B59B marks all 12 I3DL2 listener settings as not sent
 # XAPI XPP device type record
 XPP_Current               = 0x0    # XGetDeviceChanges 0x3B7FB3 reads it
 XPP_Changed               = 0x4    # XGetDeviceChanges 0x3B7F92 tests it, 0x3B7FD3 clears it

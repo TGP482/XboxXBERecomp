@@ -372,8 +372,9 @@ float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
 float g_velocity[3] = {};
 float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
-float g_reverb[12] = {};  // all of it, for the reverb effect
-bool g_reverb_waits = false;
+// all of it, for the reverb effect; the library's is a generic room
+float g_reverb[12] = {-1000, -100, 0, 1.49f, 0.83f, -2602, 0.007f, 200, 0.011f, 100, 100, 5000};
+bool g_reverb_waits = XDK_Listener_Unsent;
 bool g_headphones = false;  // the title's choice
 dsound::HrtfTables g_hrtf;
 bool g_light_hrtf = HAS_DirectSoundUseLightHRTF;  // until the title asks for the full one
@@ -1468,6 +1469,9 @@ void ToggleCapture() {
     dsound::g_capture.Start(audio::IsSurround());
     if (!dsound::g_capture) return;
     CaptureEffects();
+    dsound::Call commit;
+    commit.name = "CommitDeferredSettings";
+    if (!g_reverb_waits) dsound::g_capture.Add(commit);  // the library's own listener went out before
     for (const Setting& s : g_settings) dsound::g_capture.Add(s.call);
     for (const auto& [obj, v] : g_voices) {
         for (const Setting& s : v.settings) dsound::g_capture.Add(s.call);
@@ -1843,6 +1847,7 @@ static void ReadReverb(uint32_t listener, float* p) {
 }
 // (this, DSI3DL2LISTENER, apply)
 DEVICE(SetI3DL2Listener, 3) {
+    if (!dsp::HasListener()) return;  // the library keeps nothing of it then
     ReadReverb(a[1], g_reverb);
     g_reverb_waits = true;
     g_room_rolloff = g_reverb[2];

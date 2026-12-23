@@ -600,8 +600,10 @@ void SetReverb(uint32_t effect, const float* p) {
     if (e.reverb && g_table) e.reverb->Set(p, *g_table);
 }
 
+bool HasListener() { return g_reverb_index >= 0; }
+
 void SetListener(const float* p) {
-    if (g_reverb_index >= 0) SetReverb(uint32_t(g_reverb_index), p);
+    if (HasListener()) SetReverb(uint32_t(g_reverb_index), p);
 }
 
 void SetHeadphones(bool on) {

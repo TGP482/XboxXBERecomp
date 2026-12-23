@@ -19,6 +19,7 @@ bool Loaded();
 // DSI3DL2LISTENER as 12 floats, for one of the image's reverbs or for the listener's
 void SetReverb(uint32_t effect, const float* p);
 void SetListener(const float* p);
+bool HasListener();
 // headphones need no cancelling between the speakers
 void SetHeadphones(bool on);
 // frames of kBins interleaved: the voice processor's mix in, the speaker bins 0..5 out
