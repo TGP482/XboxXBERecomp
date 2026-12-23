@@ -1106,7 +1106,7 @@ void ReadFormat(Voice& v, uint32_t wfx) {
     v.pitch = FrequencyToPitch(v.rate);
     v.align = std::max<uint16_t>(R16(wfx + 12), 1);
     v.bits = R16(wfx + 14);
-    if (v.tag != 1 && v.tag != 0x69) LOG_FIRST(8, "dsound: format tag %X not supported", v.tag);
+    if (v.tag != 1 && v.tag != 0x69) LOGR_FIRST(8, "dsound: format tag %X not supported", v.tag);
 }
 
 // DSMIXBINS: the voice's bins and their volumes
@@ -1953,7 +1953,7 @@ static void SetEffect(const uint32_t* a) {
         uint32_t state = EffectState(a[0], kFilterState, kFilterBytes);
         if (state) WriteFilter(state, {F32(R32(a[1] + 4)), F32(R32(a[1] + 8)), F32(R32(a[1] + 12))});
     } else {
-        LOG_FIRST(1, "dsound: effect %u is a distortion, not played", a[0]);
+        LOGR_FIRST(1, "dsound: effect %u is a distortion, not played", a[0]);
     }
 }
 static const Listed kListSetEffect("SetEffect", SetEffect);
@@ -1973,12 +1973,13 @@ HLE_STDCALL(XAudioSetEffectData, 3) {
         W32(raw, type);
         std::memcpy(HostPtr(raw + 4), HostPtr(state + kFilterState), kFilterBytes);
     } else if (raw) {
-        LOG_FIRST(1, "dsound: XAudioSetEffectData gives no raw data for type %u", type);
+        LOGR_FIRST(1, "dsound: XAudioSetEffectData gives no raw data for type %u", type);
     }
     return 0;
 }
 // (this, DSOUTPUTLEVELS out, reset peaks): 16 dwords of meters, silent
 HLE_STDCALL(IDirectSound_GetOutputLevels, 3) {
+    LOGR_FIRST(1, "dsound: GetOutputLevels has no meters");
     if (a[1]) std::memset(HostPtr(a[1]), 0, 64);
     return 0;
 }
@@ -2030,13 +2031,13 @@ static uint32_t SetFilter(Voice& v, uint32_t desc) {
 // DSENVELOPEDESC: 1 the volume envelope, 0 the one for pitch and filter cutoff
 uint32_t SetEnvelope(Voice& v, uint32_t desc) {
     if (R32(desc) == 1) v.envelope.Set(static_cast<const uint32_t*>(HostPtr(desc)));
-    else if (R32(desc + 32) || R32(desc + 36)) LOG_FIRST(1, "dsound: SetEG's pitch and filter envelope is not played");
+    else if (R32(desc + 32) || R32(desc + 36)) LOGR_FIRST(1, "dsound: SetEG's pitch and filter envelope is not played");
     return 0;
 }
 
 // DSLFODESC: its pitch, cutoff and volume depths
 uint32_t SetLfo(uint32_t desc) {
-    if (R32(desc + 12) || R32(desc + 16) || R32(desc + 20)) LOG_FIRST(1, "dsound: SetLFO is not played");
+    if (R32(desc + 12) || R32(desc + 16) || R32(desc + 20)) LOGR_FIRST(1, "dsound: SetLFO is not played");
     return 0;
 }
 
