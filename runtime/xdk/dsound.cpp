@@ -714,8 +714,14 @@ Place Locate(const Voice& v) {
     static const float kUp[3] = {0, 1, 0};
     if (v.use_data) return DataPlace(v);
     Place at;
-    if (!v.is3d || v.mode == 2) return at;
+    if (!v.is3d) return at;
     at.on = true;
+    if (v.mode == 2) {  // 3D off: straight ahead at full level, both crosstalk pairs alike
+        at.back = 0;
+        if (XDK_MixBins_Mask) at.room = kSilent;  // 3911 gives it no reverb
+        FindEars(at);
+        return at;
+    }
     bool relative = v.mode == 1;  // the position is already in listener space
     float d[3] = {v.p[0], v.p[1], v.p[2]};
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
