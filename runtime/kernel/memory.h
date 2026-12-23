@@ -55,5 +55,7 @@ struct Stats {
     uint32_t total_pages, available_pages, virtual_committed, contiguous_used, system_used;
 };
 Stats Query();
+// guest memory only this runtime uses; Query leaves it out, or a full game sees less free than on the console
+void LeaveOut(uint32_t size);
 
 }  // namespace mem

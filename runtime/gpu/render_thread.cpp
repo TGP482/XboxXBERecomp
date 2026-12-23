@@ -106,6 +106,7 @@ public:
     Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
         : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()) {
         ring_ = mem::AllocSystem(kHeaderRing, 64);
+        mem::LeaveOut(kHeaderRing);
         cur_ = NewBatch();
         std::thread([this] { Run(); }).detach();
     }

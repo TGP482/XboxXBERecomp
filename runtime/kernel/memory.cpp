@@ -410,6 +410,13 @@ uint32_t VirtualFromPhysical(uint32_t pa) {
     return pa;
 }
 
+static uint32_t g_left_out = 0;  // pages
+
+void LeaveOut(uint32_t size) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_left_out += size / kPage;
+}
+
 Stats Query() {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Stats s{};
@@ -420,7 +427,7 @@ Stats Query() {
     s.virtual_committed = uint32_t(vc);
     s.contiguous_used = uint32_t(g_contig.Used() / kPage);
     s.system_used = uint32_t(g_system.Used() / kPage);
-    uint64_t used = vc + s.contiguous_used + s.system_used;
+    uint64_t used = vc + s.contiguous_used + s.system_used - g_left_out;
     s.available_pages = used >= s.total_pages ? 0 : uint32_t(s.total_pages - used);
     return s;
 }
