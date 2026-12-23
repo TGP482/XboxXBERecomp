@@ -164,6 +164,8 @@ struct Reverb {
     using Real = std::conditional_t<kOld, double, float>;
 
     static float Gain(float mb) { return std::pow(10.0f, mb / 2000.0f); }
+    // of the levels, the library writes them in 16 bits
+    static float Cut(float gain) { return std::floor(gain * 65536) / 65536; }
     // 1.0 is past the DSP's fractions and comes out as -1
     static float Fraction(Real x) { return x >= 1 ? -1 : float(x); }
     // mb at 0 Hz, high more at the reference
@@ -177,7 +179,8 @@ struct Reverb {
     }
     // for a loop of n samples that is to be 60 dB down after the decay time
     static Pole LoopFilter(const Room& r, int n) {
-        Real mb = n / Real(24000) / r.decay * -6000;
+        // whole mB are kept, so the order of the maths counts
+        Real mb = kOld ? n * Real(1 / 24000.0f) / r.decay * -6000 : -6000 / r.decay * (n / 24000.0f);
         int low = int(mb);
         int high = r.high_ratio < 1 ? int(mb / r.high_ratio) : low;
         return Filter(low, high - low, r.reference, 24000);
@@ -235,9 +238,9 @@ struct Reverb {
 
     void SetLevels(const Room& r, const ReverbTable& t) {
         float diffusion = std::clamp(r.diffusion * 0.01f, 0.0f, 1.0f);
-        for (uint32_t k = 0; k < 4; k++) next.early[k] = Gain(r.early_level + r.level) * t.line[k].gain;
+        for (uint32_t k = 0; k < 4; k++) next.early[k] = Cut(Gain(r.early_level + r.level) * t.line[k].gain);
         for (uint32_t k = 0; k < 8; k++) next.diff[k] = diffusion * t.sign[k];
-        next.late = Gain(r.late_level + r.level);
+        next.late = Cut(Gain(r.late_level + r.level));
         next.rest = Fraction(1 - Real(diffusion));
         next.cross = 0.2f * diffusion;
     }
