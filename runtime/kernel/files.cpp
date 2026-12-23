@@ -430,6 +430,11 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
     return kSuccess;
 }
 
+static FILE* OpenExisting(const fs::path& host) {
+    FILE* fp = std::fopen(host.string().c_str(), "r+b");
+    return fp ? fp : std::fopen(host.string().c_str(), "rb");
+}
+
 KERNEL_EXPORT(202, NtOpenFile, 6) {
     // same as create with FILE_OPEN
     uint32_t handle_out = a[0], access = a[1], attrs = a[2], iosb = a[3], options = a[5];
@@ -450,8 +455,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     f->dir = fs::is_directory(host, ec);
     f->writable = access & kWriteAccess;
     if (!f->dir) {
-        f->fp = std::fopen(host.c_str(), "r+b");
-        if (!f->fp) f->fp = std::fopen(host.c_str(), "rb");
+        f->fp = OpenExisting(host);
         if (!f->fp) return kAccessDenied;
     }
     (void)options;
@@ -580,10 +584,17 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             std::string target = ReadAnsiString(in + 8);
             std::string host = ResolvePath(target, root);
             if (host.empty()) return kObjectPathNotFound;
-            if (f->fp) std::fflush(f->fp);
+            std::lock_guard<std::mutex> lock(f->io);
+            // Windows won't rename a file while we hold it open
+            bool open = f->fp;
+            if (open) std::fclose(f->fp);
             fs::rename(f->host, host, ec);
-            if (ec) return kAccessDenied;
-            f->host = host;
+            if (!ec) f->host = host;
+            if (open) f->fp = OpenExisting(f->host);
+            if (ec) {
+                LOGW("NtSetInformationFile: cannot rename %s to %s", f->xbox.c_str(), target.c_str());
+                return kAccessDenied;
+            }
             break;
         }
         case 4:  // basic, times and attributes are not kept
