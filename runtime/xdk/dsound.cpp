@@ -926,11 +926,15 @@ bool ReadFrame(Voice& v) {
     std::optional<Cursor> at = v.stream ? StreamFrame(v) : BufferFrame(v);
     v.has_read = at.has_value();
     if (!at) return false;
+    // a title may free samples while they play
+    uint32_t first = at->data + BytesOf(v, at->frame);
+    uint32_t last = first + (v.tag == 0x69 ? 36u * v.channels : v.align) - 1;
+    bool there = mem::IsCommitted(first) && mem::IsCommitted(last);
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     for (uint32_t c = 0; c < channels; c++) {
         float* recent = v.recent[c];
         std::copy(recent + 1, recent + dsound::Resampler::kPoints, recent);
-        recent[dsound::Resampler::kPoints - 1] = Sample(v, at->data, at->frame, int(c));
+        recent[dsound::Resampler::kPoints - 1] = there ? Sample(v, at->data, at->frame, int(c)) : 0;
     }
     return true;
 }
