@@ -901,6 +901,12 @@ bool TakesPacket(const Voice& v) {
     return v.packets.size() + size_t(untold) < v.max_packets;
 }
 
+// the last of its sounds takes a group with it
+void StopGroup(const Voice& v) {
+    Voice* group = Find(v.output);
+    if (group && !HasSounds(*group)) group->playing = false;
+}
+
 // what a stream has left is dropped
 void CutStream(Voice& v, bool stay_silent = false) {
     for (const Packet& pk : v.packets) Complete(v, pk, kFlushed);
@@ -911,12 +917,13 @@ void CutStream(Voice& v, bool stay_silent = false) {
     v.stay_silent = false;
     v.leaving = false;
     Deactivate(v);
+    StopGroup(v);
 }
 
 // a new sound: nothing of the last one is left, its levels rise from silence
 void StartSound(Voice& v) {
     if (Voice* group = Find(v.output)) {  // its first sound starts it, whether the title plays it or not
-        if (!IsOn(*group)) StartSound(*group);
+        if (!group->playing) StartSound(*group);
         group->playing = true;
     }
     v.leaving = false;
@@ -961,14 +968,16 @@ std::optional<Cursor> StreamFrame(Voice& v) {
 
 // a buffer the title stops, the library keeps its place in whole samples or ADPCM blocks
 void StopBuffer(Voice& v) {
-    v.leaving |= v.playing;
+    v.leaving |= IsOn(v);
     v.playing = v.looping = false;
+    StopGroup(v);
     v.pos = FramesOf(v, BytesOf(v, uint32_t(v.pos)));
 }
 
 // a buffer that ran out or faded out, the next Play starts over
 void EndBuffer(Voice& v) {
     v.playing = v.leaving = false;
+    StopGroup(v);
     v.pos = 0;
 }
 
@@ -1105,7 +1114,7 @@ bool IsHeard(const Voice& v) {
     return v.stream ? !v.released : v.playing;
 }
 
-// a mix in buffer: its sounds first, then it plays what they left in the submix bin
+// a mix in buffer: its sounds first, then it plays what is on the submix bin, a sound that has left its group too
 void MixGroup(Voice& group, const std::vector<Voice*>& sent, float* bins) {
     bool any = false;
     for (Voice* v : sent) {
@@ -1113,8 +1122,8 @@ void MixGroup(Voice& group, const std::vector<Voice*>& sent, float* bins) {
         MixVoice(*v, bins);
         any = true;
     }
-    if (!any) return;
     if (IsHeard(group)) MixVoice(group, bins);
+    else if (!any) return;
     for (uint32_t i = 0; i < kFrame; i++) bins[size_t(i) * kBins + kSubmix] = 0;
 }
 
@@ -2209,8 +2218,14 @@ uint32_t SetOutput(Voice& v, uint32_t to) {
     Voice* group = Find(to);
     if (to == v.output || (group && !group->mix_in)) return 0;
     if (group) group->refs++;
-    if (v.playing) EndBuffer(v);
-    uint32_t last = std::exchange(v.output, to);
+    uint32_t last = v.output;
+    if (!last) v.output = to;  // a playing sound stops as one of its first group already
+    if (v.playing) {
+        EndBuffer(v);
+        v.looping = false;
+        v.leaving = true;
+    }
+    v.output = to;
     if (to) {
         v.nbins = 0;
         AddSubmix(v);
