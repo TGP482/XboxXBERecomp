@@ -191,6 +191,26 @@ X86Func* Find(uint32_t guest);
 #define SYM_XGetAudioFlags FFFFFF27
 #define HAS_XGetAudioFlags 0
 #endif
+#ifndef SYM_IDirectSoundBuffer_SetConeAngles
+#define SYM_IDirectSoundBuffer_SetConeAngles FFFFFF28
+#define HAS_IDirectSoundBuffer_SetConeAngles 0
+#endif
+#ifndef SYM_IDirectSoundBuffer_SetConeOrientation
+#define SYM_IDirectSoundBuffer_SetConeOrientation FFFFFF29
+#define HAS_IDirectSoundBuffer_SetConeOrientation 0
+#endif
+#ifndef SYM_IDirectSoundBuffer_SetConeOutsideVolume
+#define SYM_IDirectSoundBuffer_SetConeOutsideVolume FFFFFF2A
+#define HAS_IDirectSoundBuffer_SetConeOutsideVolume 0
+#endif
+#ifndef SYM_IDirectSoundBuffer_SetDistanceFactor
+#define SYM_IDirectSoundBuffer_SetDistanceFactor FFFFFF2B
+#define HAS_IDirectSoundBuffer_SetDistanceFactor 0
+#endif
+#ifndef SYM_IDirectSoundBuffer_SetRolloffFactor
+#define SYM_IDirectSoundBuffer_SetRolloffFactor FFFFFF2C
+#define HAS_IDirectSoundBuffer_SetRolloffFactor 0
+#endif
 
 namespace {
 
@@ -1555,7 +1575,9 @@ static void AuditExports() {
     static const uint32_t handled[] = {
         SYM(DirectSoundCreate), SYM(IDirectSound_Release), SYM(DirectSoundUseFullHRTF), SYM(DirectSoundUseLightHRTF),
         SYM(IDirectSound_GetSpeakerConfig), SYM(IDirectSound_GetCaps), SYM(IDirectSoundBuffer_SetMode),
-        SYM(IDirectSoundBuffer_SetDopplerFactor),
+        SYM(IDirectSoundBuffer_SetDopplerFactor), SYM(IDirectSoundBuffer_SetRolloffFactor),
+        SYM(IDirectSoundBuffer_SetDistanceFactor), SYM(IDirectSoundBuffer_SetConeAngles),
+        SYM(IDirectSoundBuffer_SetConeOrientation), SYM(IDirectSoundBuffer_SetConeOutsideVolume),
         SYM(IDirectSound_SetEffectData), SYM(IDirectSound_EnableHeadphones), SYM(IDirectSound_SetMixBinHeadroom),
         SYM(IDirectSound_CommitDeferredSettings), SYM(IDirectSound_SetDopplerFactor), SYM(IDirectSound_SetRolloffFactor),
         SYM(IDirectSound_SetDistanceFactor), SYM(IDirectSound_SetVelocity), SYM(IDirectSound_SetI3DL2Listener),
@@ -2079,6 +2101,28 @@ BUFFER(SetMode, 3) {
 }
 BUFFER(SetDopplerFactor, 3) {
     v.doppler_factor = F32(a[1]);
+    return Apply(v, a[2]);
+}
+BUFFER(SetRolloffFactor, 3) {
+    v.rolloff_factor = F32(a[1]);
+    return Apply(v, a[2]);
+}
+BUFFER(SetDistanceFactor, 3) {
+    v.distance_factor = F32(a[1]);
+    return Apply(v, a[2]);
+}
+// (this, inner, outer, apply)
+BUFFER(SetConeAngles, 4) {
+    v.cone_inner = a[1];
+    v.cone_outer = a[2];
+    return Apply(v, a[3]);
+}
+BUFFER(SetConeOrientation, 5) {
+    for (int i = 0; i < 3; i++) v.cone[i] = F32(a[1 + i]);
+    return Apply(v, a[4]);
+}
+BUFFER(SetConeOutsideVolume, 3) {
+    v.cone_mb = int32_t(a[1]);
     return Apply(v, a[2]);
 }
 // (this, DS3DBUFFER, apply): position at +4, velocity, the cone at +0x1C, distances, mode and factors at +0x34
