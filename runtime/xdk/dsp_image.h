@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 // The title's DSP effects image (XAudioDownloadEffectsImage) run on the host: the effects the image chains after the
@@ -26,5 +27,7 @@ void SetHeadphones(bool on);
 void Run(float* bins, uint32_t frames);
 // a bin's kFrame samples as the effects last left them
 const float* LastFrame(uint32_t bin);
+// an effect for voices.txt: its kind, the bins it reads and writes and its numbers. bytes: of its state
+std::string Describe(uint32_t effect, uint32_t bytes);
 
 }  // namespace dsp

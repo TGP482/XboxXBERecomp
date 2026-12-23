@@ -124,11 +124,28 @@ bool WavFile::Open(const std::filesystem::path& file, bool surround) {
     return out_ != nullptr;
 }
 
+bool WavFile::OpenBin(const std::filesystem::path& file, uint32_t silence) {
+    out_ = _wfopen(file.c_str(), L"wb");
+    channels_ = 1;
+    frames_ = silence;
+    if (!out_) return false;
+    WriteHeader();
+    std::fseek(out_, long(silence * sizeof(float)), SEEK_CUR);
+    return true;
+}
+
+void WavFile::AddBin(const float* samples, uint32_t frames) {
+    if (!out_) return;
+    frames_ += frames;
+    std::fwrite(samples, sizeof(float), frames, out_);
+}
+
 void WavFile::WriteHeader() {
     constexpr uint32_t kStereoSpeakers = 0x3;
     constexpr uint32_t kSurroundSpeakers = 0x3F;
     WavHead h = HeadOf(channels_, audio::kRate, 32, frames_ * channels_ * uint32_t(sizeof(float)));
-    h.speakers = channels_ == 2 ? kStereoSpeakers : kSurroundSpeakers;
+    if (channels_ == 2) h.speakers = kStereoSpeakers;
+    if (channels_ == audio::kChannels) h.speakers = kSurroundSpeakers;
     std::fwrite(&h, sizeof(h), 1, out_);
 }
 

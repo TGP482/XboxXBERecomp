@@ -371,7 +371,7 @@ struct Voice {
     int16_t decoded[2][65 * 8];
     std::vector<Setting> settings;
     Shown shown;
-    bool changed = true;  // the title called it since
+    bool called = true;   // by the title, since its last line
     bool started = false;  // and its samples are not saved yet
     std::string file;      // a stream's samples
 };
@@ -1092,7 +1092,16 @@ struct {
     uint64_t frames = 0;   // of the WAV it goes with
     std::string listener;  // as last written
     std::string text;      // being put together
+    std::string states;    // the effects' first words, as last written
+    std::vector<std::string> effects;
 } g_voice_list;
+
+// each mix bin before the effects, a file once it has sound
+struct {
+    std::filesystem::path folder;
+    uint32_t frames = 0;
+    std::map<uint32_t, dsound::WavFile> files;
+} g_bin_files;
 
 // samples as the title had them
 struct SavedSound {
@@ -1103,6 +1112,36 @@ struct SavedSound {
 using SavedSounds = std::map<std::string, SavedSound>;  // by file
 SavedSounds g_saved;
 std::map<std::pair<uint64_t, uint32_t>, std::string> g_saved_buffers;  // the file by a hash of the samples and the rate
+
+void OpenBins(const std::filesystem::path& folder) {
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    g_bin_files.folder = folder;
+    g_bin_files.frames = 0;
+    g_bin_files.files.clear();
+}
+
+std::string BinFile(uint32_t bin) {
+    static constexpr const char* kNames[] = {
+        "front left", "front right", "centre", "sub", "back left", "back right", "crosstalk front left",
+        "crosstalk front right", "crosstalk back left", "crosstalk back right", "reverb",
+    };
+    std::string number = (bin < 10 ? "0" : "") + std::to_string(bin);
+    return number + " " + (bin < std::size(kNames) ? kNames[bin] : "send") + ".wav";
+}
+
+void AddToBins(const float* bins, uint32_t frames) {
+    std::vector<float> samples(frames);
+    for (uint32_t bin = 0; bin < kSubmix; bin++) {
+        for (uint32_t i = 0; i < frames; i++) samples[i] = bins[size_t(i) * kBins + bin];
+        bool sound = std::any_of(samples.begin(), samples.end(), [](float x) { return x != 0; });
+        if (!sound && !g_bin_files.files.contains(bin)) continue;
+        auto [file, added] = g_bin_files.files.try_emplace(bin);
+        if (added) file->second.OpenBin(g_bin_files.folder / BinFile(bin), g_bin_files.frames);
+        file->second.AddBin(samples.data(), frames);
+    }
+    g_bin_files.frames += frames;
+}
 
 void OpenVoiceList(const std::filesystem::path& file) {
     constexpr size_t kBuffer = 1 << 20;  // the output thread writes it
@@ -1118,7 +1157,7 @@ void OpenVoiceList(const std::filesystem::path& file) {
     g_saved_buffers.clear();
     for (auto& [obj, v] : g_voices) {
         v.shown = {};
-        v.changed = true;
+        v.called = true;
         v.started = v.playing;
         v.file.clear();
     }
@@ -1263,6 +1302,24 @@ void ListVoice(const Voice& v) {
     if (v.ears) List3d(v);
 }
 
+// the title and its library set an effect by its state words
+void ListEffects(double seconds) {
+    constexpr uint32_t kFirstBytes = 256;
+    std::string states;
+    for (const Segment& s : g_effect_states) {
+        states.append(static_cast<const char*>(HostPtr(s.at)), std::min(s.bytes, kFirstBytes));
+    }
+    if (states == g_voice_list.states) return;
+    g_voice_list.states = std::move(states);
+    g_voice_list.effects.resize(g_effect_states.size());
+    for (uint32_t i = 0; i < g_effect_states.size(); i++) {
+        std::string text = dsp::Describe(i, g_effect_states[i].bytes);
+        if (text == g_voice_list.effects[i]) continue;
+        std::fprintf(g_voice_list.out, "%10.4f effect %u %s\n", seconds, i, text.c_str());
+        g_voice_list.effects[i] = std::move(text);
+    }
+}
+
 // whether a sound plays another way than voices.txt last said. What the title sets on a stopped one waits for its start
 bool HasNews(Voice& v) {
     Shown now = {StateOf(v), v.packets.empty() ? 0 : v.packets.front().data, v.envelope.StageNow(), v.data3d};
@@ -1270,7 +1327,7 @@ bool HasNews(Voice& v) {
     if (now.state != last.state) return true;
     if (IsIdle(v)) return false;
     bool moved = std::memcmp(&now.data3d, &last.data3d, sizeof(VoiceData)) != 0;
-    return v.changed || moved || now.packet != last.packet || now.stage != last.stage;
+    return v.called || moved || now.packet != last.packet || now.stage != last.stage;
 }
 
 // pages that are gone read as zeros
@@ -1360,10 +1417,11 @@ void ListVoices(uint32_t frames) {
         std::fprintf(g_voice_list.out, "%10.4f listener%s\n", seconds, text.c_str());
         g_voice_list.listener = text;
     }
+    ListEffects(seconds);
     for (auto& [obj, v] : g_voices) {
         if (std::exchange(v.started, false)) SaveBuffer(v);
         if (!HasNews(v)) continue;
-        v.changed = false;
+        v.called = false;
         text.clear();
         ListVoice(v);
         std::fprintf(g_voice_list.out, "%10.4f %08X%s\n", seconds, obj, text.c_str());
@@ -1382,6 +1440,7 @@ void Mix(float* bins, uint32_t frames) {
     for (auto& [obj, v] : g_voices) {
         if (v.mix_in) MixGroup(v, sent, bins, frames);
     }
+    if (g_voice_list.out) AddToBins(bins, frames);
     if (dsp::Loaded() && !g_own_effects) dsp::Run(bins, frames);
 }
 
@@ -1736,7 +1795,7 @@ uint32_t CallVoice(std::string_view name, VoiceCall run, const uint32_t* a, uint
     Voice* v = Find(a[0]);
     if (!v) return Answer(name, a, count, 0x80004005u, a[0]);
     std::optional<dsound::Call> call = RecordCall(v->settings, name, a[0], a, count);
-    if (!IsQuery(name)) v->changed = true;
+    if (!IsQuery(name)) v->called = true;
     uint32_t result = run(*v, a);
     return Answer(std::move(call), result);
 }
@@ -1843,14 +1902,17 @@ void ToggleCapture() {
         dsound::g_capture.Stop();
         CloseVoiceList();
         SavedSounds sounds = std::exchange(g_saved, {});
+        auto bins = std::exchange(g_bin_files.files, {});
         std::filesystem::path folder = dsound::g_capture.Folder() / "sounds";
         lock.unlock();  // the mix goes on while they are written
+        bins.clear();
         WriteSounds(sounds, folder);
         return;
     }
     dsound::g_capture.Start(audio::IsSurround());
     if (!dsound::g_capture) return;
     OpenVoiceList(dsound::g_capture.Folder() / "voices.txt");
+    OpenBins(dsound::g_capture.Folder() / "bins");
     CaptureEffects();
     auto add = [](const dsound::Call& call) {
         dsound::g_capture.Add(call);
@@ -1876,7 +1938,7 @@ void RemixCall(const dsound::Call& call) {
     Voice& v = g_voices[call.object];
     v.obj = call.object;
     v.stream |= call.name == "CreateStream";
-    v.changed = true;
+    v.called = true;
     for (const VoiceCallEntry& e : VoiceCalls()) {
         if (e.name == call.name && e.stream == v.stream) e.run(v, call.args.data());
     }
@@ -1910,6 +1972,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
     dsound::WavFile wav;
     if (!wav.Open(file, g_remix_surround)) return {};
     OpenVoiceList(std::filesystem::path(file).replace_extension(".txt"));
+    OpenBins(file.parent_path() / (file.stem().string() + " bins"));
     std::vector<float> mix;
     for (dsound::Record r; in.Next(r);) {
         uint32_t at = r.head.at;
@@ -1930,6 +1993,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
         }
     }
     CloseVoiceList();
+    g_bin_files.files.clear();
     std::filesystem::path sounds = capture.parent_path() / "sounds";
     if (!std::filesystem::exists(sounds)) WriteSounds(g_saved, sounds);
     LOGR("sound capture: mixed again to %s", file.string().c_str());

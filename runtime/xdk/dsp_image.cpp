@@ -10,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -624,6 +625,64 @@ const float* LastFrame(uint32_t bin) {
     constexpr uint32_t kFirst = 11, kLast = 30;  // the ones the library copies out of the DSP
     static const Buffer silent = {};
     return bin < kFirst || bin > kLast ? silent.data() : At(kBinRead + bin * kBinStride).data();
+}
+
+static std::string BufferName(uint32_t address) {
+    if (address >= kBinWrite && address < kBinRead) address += kBinRead - kBinWrite;
+    uint32_t bin = (address - kBinRead) / kBinStride;
+    if (address >= kBinRead && bin < kBins && address % kBinStride == 0) return " bin " + std::to_string(bin);
+    char name[16];
+    std::snprintf(name, sizeof(name), " X:%X", address);
+    return name;
+}
+
+std::string Describe(uint32_t effect, uint32_t bytes) {
+    // where each kind's state has its settings
+    struct Settings {
+        Kind kind;
+        uint32_t inputs, outputs;
+        uint32_t numbers_at, numbers;  // 24 bit fractions
+    };
+    static constexpr Settings kSettings[] = {
+        {Kind::Gain, 1, 8, 15, 8},
+        {Kind::Mixer, 2, 1, 8, 2},
+        {Kind::Mixer3911, 2, 1, 8, 2},
+        {Kind::Filter, 1, 1, 7, 5},
+        {Kind::Reverb, 2, 4, 0, 0},
+        {Kind::Crosstalk, 4, 4, 0, 0},
+        {Kind::Crosstalk3911, 4, 4, 0, 0},
+        {Kind::Delay, 2, 1, 8, 1},
+        {Kind::Distortion, 1, 1, 7, 11},
+    };
+    constexpr uint32_t kGainOutputs = 14;
+    constexpr uint32_t kDelayDepth = 9;
+    constexpr uint32_t kMostWords = 32;
+    if (effect >= g_effects.size()) return {};
+    const Effect& e = g_effects[effect];
+    std::string out = KindName(e.kind);
+    if (int32_t(effect) == g_reverb_index) out += ", the listener's room";
+    char part[32];
+    auto add = [&](const char* format, auto value) {
+        std::snprintf(part, sizeof(part), format, value);
+        out += part;
+    };
+    if (e.kind == Kind::None) {
+        out += ", state";
+        for (uint32_t i = 0; i < std::min(bytes / 4, kMostWords); i++) add(" %06X", Word(e, i));
+        return out;
+    }
+    auto same = [&](const Settings& row) { return row.kind == e.kind; };
+    Settings s = *std::find_if(std::begin(kSettings), std::end(kSettings), same);
+    if (e.kind == Kind::Gain) s.outputs = s.numbers = std::min(Word(e, kGainOutputs), s.outputs);
+    add(" flags %X from", Word(e, kFlags));
+    for (uint32_t i = 0; i < s.inputs + s.outputs; i++) {
+        if (i == s.inputs) out += " to";
+        out += BufferName(Word(e, kFirstPointer + i));
+    }
+    if (s.numbers) out += " numbers";
+    for (uint32_t i = 0; i < s.numbers; i++) add(" %g", double(Frac(Word(e, s.numbers_at + i))));
+    if (e.kind == Kind::Delay) add(" depth %u", Word(e, kDelayDepth));
+    return out;
 }
 
 }  // namespace dsp
