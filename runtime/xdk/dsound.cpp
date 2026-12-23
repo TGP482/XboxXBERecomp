@@ -225,8 +225,9 @@ constexpr uint32_t kI3dl2 = kFirstSend;  // the I3DL2 reverb's send
 constexpr uint32_t kBins = dsp::kBins;
 static_assert(kBins == dsound::kMixBins);
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
+constexpr uint32_t kEarsFlags = 0x200010;  // DSBCAPS_CTRL3D, or XACT's flag for a sound it places itself
 constexpr uint32_t kMaxChannels = 8;
-// rows of a voice's mix: its channels, then a mono 3D voice's two ears
+// rows of a voice's mix: its channels, then a 3D voice's two ears
 constexpr uint32_t kLeftEar = kMaxChannels;
 constexpr uint32_t kRightEar = kMaxChannels + 1;
 constexpr uint32_t kRows = kMaxChannels + 2;
@@ -281,6 +282,7 @@ struct Voice {
     float room_rolloff = 0;
     dsound::OnePole direct_filter, room_filter;
     std::vector<float> curve;  // rolloff
+    bool ears = false;  // one of the chip's 3D voices: its first four slots are its HRTF ears
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
@@ -299,7 +301,7 @@ struct Voice {
     // each channel's last samples up to the one at pos, once it is read
     float recent[kMaxChannels][dsound::Resampler::kPoints] = {};
     bool has_read = false;
-    // a mono 3D voice's HRTF rows, left and right ear, and its recent samples, kept twice to be read in one piece
+    // a 3D voice's HRTF rows, left and right ear, and its recent samples, kept twice to be read in one piece
     const uint8_t* ear_row[2] = {};
     float ear[kEarLength * 2] = {};
     uint32_t ear_pos = 0;
@@ -499,8 +501,8 @@ std::span<const uint8_t> BinsOf(const Voice& v) {
     return std::span(kSix).first(2);
 }
 
-// A 3D voice as the library's 3D pass sees it. Its levels have no left/right term: a mono voice's two ears differ
-// by their HRTF filters, and on a stereo console the back crosstalk pair is silent.
+// A 3D voice as the library's 3D pass sees it. Its levels have no left/right term: its two ears differ by their HRTF
+// filters, and on a stereo console the back crosstalk pair is silent.
 struct Place {
     bool on = false;
     // mB
@@ -533,19 +535,39 @@ int32_t BinLevel(const Place& at, uint32_t bin) {
     }
 }
 
-// each channel's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
+// the row a slot plays and the bin it plays on
+struct Route {
+    uint32_t row;
+    uint32_t bin;
+};
+
+// The chip plays a 3D voice's first channel alone. The first four slots are the ears, on these bins whatever the title
+// listed, the others the sound itself.
+Route RouteOf3d(uint32_t slot, uint32_t bin) {
+    static constexpr Route kEars[4] = {
+        {kLeftEar, kCrosstalkFrontLeft},
+        {kLeftEar, kCrosstalkBackLeft},
+        {kRightEar, kCrosstalkFrontRight},
+        {kRightEar, kCrosstalkBackRight},
+    };
+    return slot < 4 ? kEars[slot] : Route{0, bin};
+}
+
+// each row's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
 Gains SlotGains(const Voice& v, const Place& at) {
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     uint32_t voices = (channels - 1) / 2 + 1;
     std::span<const uint8_t> bin = BinsOf(v);
     uint32_t n = uint32_t(bin.size());
     uint32_t per = std::max<uint32_t>(n / voices, 1);
+    uint32_t heard = at.on ? 1 : voices;  // the library gives a 3D sound's first voice alone an HRTF
     Gains g = {};
-    for (uint32_t k = 0; k < voices; k++) {
+    for (uint32_t k = 0; k < heard; k++) {
         for (uint32_t s = k * per; s < (k + 1) * per && s < n; s++) {
             uint32_t b = bin[s];
             float level = SlotGain(v.bin_mb[b] + v.volume_mb - v.headroom_mb + BinLevel(at, b));
-            g.bin[ChannelOfSlot(v, k, s)][b] += std::ldexp(level, -g_bin_headroom[b]);
+            Route to = at.on ? RouteOf3d(s, b) : Route{ChannelOfSlot(v, k, s), b};
+            g.bin[to.row][to.bin] += std::ldexp(level, -g_bin_headroom[to.bin]);
         }
     }
     return g;
@@ -695,11 +717,11 @@ Place Locate(const Voice& v) {
     static const float kAhead[3] = {0, 0, 1};
     static const float kRight[3] = {1, 0, 0};
     static const float kUp[3] = {0, 1, 0};
-    if (v.use_data) return DataPlace(v);
     Place at;
-    if (!v.is3d) return at;
+    if (!v.ears) return at;
+    if (v.use_data) return DataPlace(v);
     at.on = true;
-    if (v.mode == 2) {  // 3D off: straight ahead at full level, both crosstalk pairs alike
+    if (!v.is3d || v.mode == 2) {  // 3D off: straight ahead at full level, both crosstalk pairs alike
         at.back = 0;
         if (XDK_MixBins_Mask) at.room = kSilent;  // 3911 gives it no reverb
         FindEars(at);
@@ -739,21 +761,9 @@ Place Locate(const Voice& v) {
     return at;
 }
 
-// a mono 3D voice's crosstalk bins play its ears: the left bins the left ear, the right bins the right one
-void SplitEars(Gains& g) {
-    static const uint32_t kLeft[2] = {kCrosstalkFrontLeft, kCrosstalkBackLeft};
-    static const uint32_t kRight[2] = {kCrosstalkFrontRight, kCrosstalkBackRight};
-    for (int k = 0; k < 2; k++) {
-        std::swap(g.bin[0][kLeft[k]], g.bin[kLeftEar][kLeft[k]]);
-        std::swap(g.bin[0][kRight[k]], g.bin[kRightEar][kRight[k]]);
-    }
-}
-
 Gains Levels(const Voice& v, const Place& at) {
     if (v.muted && v.muted()) return {};
-    Gains g = SlotGains(v, at);
-    if (at.on && v.channels == 1) SplitEars(g);
-    return g;
+    return SlotGains(v, at);
 }
 
 // a row's level on one bin
@@ -895,7 +905,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     Gains target = Levels(v, at);
     std::vector<Lane> lanes = AudibleLanes(v.gain, target);
     if (!v.ear_row[0]) std::copy_n(at.ear_row, 2, v.ear_row);
-    bool ears = at.on && v.channels == 1;
+    bool ears = at.on;
     const dsound::EarFilter from[2] = {dsound::EarFilter(v.ear_row[0]), dsound::EarFilter(v.ear_row[1])};
     const dsound::EarFilter to[2] = {dsound::EarFilter(at.ear_row[0]), dsound::EarFilter(at.ear_row[1])};
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
@@ -1096,7 +1106,7 @@ void AddSubmix(Voice& v) {
 }
 // the mix bins argument as this library passes it
 void SetBinsArg(Voice& v, uint32_t mixbins) {
-    if (v.is3d && !mixbins) Set3dBins(v);
+    if (v.ears && (!mixbins || XDK_MixBins_Mask)) Set3dBins(v);  // 3911 gives a 3D voice no choice
     else if (XDK_MixBins_Mask) SetBinMask(v, mixbins);
     else SetBins(v, mixbins);
     AddSubmix(v);
@@ -1482,6 +1492,7 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     v.mix_in = flags & 0x2000;  // DSBCAPS_MIXIN
     if (!v.mix_in) ReadFormat(v, R32(desc + 12));
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
+    v.ears = flags & kEarsFlags;
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 16));
     v.headroom_mb = DefaultHeadroom(flags);
@@ -1648,7 +1659,7 @@ HLE_STDCALL(IDirectSound_GetCaps, 2) {
     int32_t free3d = kFree3DVoices;
     for (auto& [obj, v] : g_voices) {
         uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
-        if (v.is3d) free3d--;
+        if (v.ears) free3d--;
         else free2d -= int32_t((channels - 1) / 2 + 1);
     }
     W32(a[1], uint32_t(std::max(free2d, 0)));
@@ -1842,7 +1853,7 @@ static uint32_t SetFilter(Voice& v, uint32_t desc) {
     if (!desc) return 0;  // null sends the last one again
     enum Mode { kLowPass = 1, kEqualizer = 2, kBoth = 3 };  // on a 3D voice 3 is its I3DL2 filters alone
     uint32_t mode = R32(desc) & 3;
-    bool mono = v.channels == 1 && !v.is3d;  // its equalizer has the right channel's numbers
+    bool mono = v.channels == 1 && !v.ears;  // its equalizer has the right channel's numbers
     bool both = mode == kBoth && mono;
     v.filtered = mode == kLowPass || both;
     v.equalized = mode == kEqualizer || both;
@@ -2099,6 +2110,7 @@ static uint32_t CreateStream(Voice& v, const uint32_t* a) {
     v.callback = R32(desc + 12);
     v.context = R32(desc + 16);
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
+    v.ears = flags & kEarsFlags;
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 20));
     v.headroom_mb = DefaultHeadroom(flags);
