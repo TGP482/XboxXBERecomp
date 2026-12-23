@@ -1682,7 +1682,8 @@ void D3D11Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     FillCombinerConstants(s, c);
     FillDepthConstants(s, sh, k, c);
     bool reads_target = stages.rt[0] || stages.rt[1] || stages.rt[2] || stages.rt[3];
-    float rt_shift = reads_target ? RenderTargetShift(s, sh, TargetScale()) : 0.0f;
+    float offset = PixelOffset(bound_rt_ ? *bound_rt_ : *bound_ds_, guest_w_, guest_h_);
+    float rt_shift = reads_target ? RenderTargetShift(s, sh, TargetScale()) + offset : 0.0f;
     FillTextureConstants(s, stages, rt_shift, c);
     if (sh.fixed_transform) {
         FillTransformConstants(s, size, c);
@@ -1775,7 +1776,8 @@ void D3D11Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a
 void D3D11Backend::SetViewportScissor(const State& s, uint32_t gw) {
     float W = float(bound_rt_ ? bound_rt_->w : bound_ds_->w);
     float H = float(bound_rt_ ? bound_rt_->h : bound_ds_->h);
-    float view[4] = {0, 0, W, H};
+    float offset = PixelOffset(bound_rt_ ? *bound_rt_ : *bound_ds_, guest_w_, guest_h_);
+    float view[4] = {offset, offset, W, H};
     D3D11_RECT rect = ViewportScissorRect(s, gw, W, H);
     if (hooks_) hooks_->Viewport(s, bound_rt_ ? *bound_rt_ : *bound_ds_, view, rect);
     D3D11_VIEWPORT vp{view[0], view[1], view[2], view[3], 0, 1};

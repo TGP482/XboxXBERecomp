@@ -293,6 +293,8 @@ void FillCombinerConstants(const State& s, DrawConstants& c);
 void FillDepthConstants(const State& s, const DrawShaders& sh, const PsoKey& k, DrawConstants& c);
 // target_scale: host pixels per console pixel of the bound target
 float RenderTargetShift(const State& s, const DrawShaders& sh, float target_scale);
+// host pixels a draw into the target moves right and down
+float PixelOffset(const TargetBase& target, uint32_t guest_w, uint32_t guest_h);
 // rt_shift: RenderTargetShift, for the stages that read a target
 void FillTextureConstants(const State& s, const StageInfo& stages, float rt_shift, DrawConstants& c);
 void FillTransformConstants(const State& s, GuestExtent size, DrawConstants& c);

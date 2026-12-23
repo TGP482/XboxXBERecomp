@@ -825,6 +825,13 @@ float RenderTargetShift(const State&, const DrawShaders&, float target_scale) {
     return -0.5f * target_scale;
 }
 
+// At 640x480 a host pixel is a console pixel: without the console's half pixel, text would be read between its texels.
+// Upscaled it would only leave a gap at the left and top.
+float PixelOffset(const TargetBase& target, uint32_t guest_w, uint32_t guest_h) {
+    bool screen = target.gw == guest_w && target.gh == guest_h;
+    return screen && target.w == target.gw ? 0.5f : 0.0f;
+}
+
 // viewport covers the target, the guest viewport is in the shader; the scissor clips to it in w x h host pixels
 RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h) {
     float sc = w / gw;
