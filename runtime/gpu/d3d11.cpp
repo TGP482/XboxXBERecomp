@@ -1224,20 +1224,23 @@ bool D3D11Backend::DepthCopy(const State& s) {
         d.depth != 1) {
         return false;
     }
+    auto si = targets_.find(SizedTargetKey(d.data, true, d.width, d.height));
+    if (si == targets_.end()) return false;
+    Target& src = si->second;
     uint32_t gw;
     uint32_t gh;
     SurfaceSize(s.rt, gw, gh);
-    auto di = targets_.find(SizedTargetKey(mem::VirtualFromPhysical(s.rt.data), true, gw, gh));
-    auto si = targets_.find(SizedTargetKey(d.data, true, d.width, d.height));
-    if (di == targets_.end() || si == targets_.end() || di == si) return false;
-    Target& dst = di->second;
-    Target& src = si->second;
+    // titles shrink a shadow map this way for their light shafts: kept as depth and drawn as colour
+    bool shrunk = PlainCopy(s) && (gw != guest_w_ || gh != guest_h_);
+    Target* made = shrunk ? EnsureTarget(s.rt, true) : FindTarget(s.rt, true);
+    if (!made || made == &src) return false;
+    Target& dst = *made;
     ID3D11ShaderResourceView* from = Flat(src);
     if (!from) return false;
     if (cap_.file) fprintf(cap_.file, "%04u depth copy %08X to %08X\n", cap_.i++, src.data, dst.data);
     if (!DepthPass(from, false, dst.dsv.Get(), dst.w, dst.h)) return false;
     MarkDrawn(dst);
-    return true;
+    return !shrunk;
 }
 
 // src's depth, multisampled when ms, drawn over the whole depth view dsv

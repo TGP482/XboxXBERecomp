@@ -455,6 +455,11 @@ void KeyBlend(const State& s, PsoKey& k) {
     k.wmask = ((cw >> 16) & 1) | ((cw >> 8) & 1) << 1 | (cw & 1) << 2 | ((cw >> 24) & 1) << 3;
 }
 
+bool PlainCopy(const State& s) {
+    bool tests_depth = s.zs.header && s.rs[kRsZEnable];
+    return !s.ps && !SimpleState(s, kMBlendEnable) && !tests_depth;
+}
+
 void LatchDepthPath(TargetBase& ds, bool program, const Assembled& a) {
     if (program) {
         ds.program_meshes.insert(a.mesh);
