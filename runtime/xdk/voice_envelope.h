@@ -26,6 +26,8 @@ public:
     }
     bool Released() const { return stage_ >= kRelease; }
     bool Ended() const { return stage_ == kEnded; }
+    uint32_t StageNow() const { return stage_; }
+    float LevelNow() const { return level_; }
     // skips to the sustain, for a voice that was already playing
     void Settle() {
         Enter(start_ == kOff ? kOff : kDecay);

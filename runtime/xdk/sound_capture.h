@@ -1,6 +1,7 @@
 #pragma once
-// F4's sound capture, a folder in captures: calls.txt lists every DirectSound call with its values, mix.wav is the mix
-// as it was heard, and sound.capture dropped on the executable is mixed again by that build
+// F4's sound capture, a folder in captures: calls.txt lists every DirectSound call with its values, voices.txt how each
+// sound was played, mix.wav is the mix as it was heard, and sound.capture dropped on the executable is mixed again by
+// that build
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -72,6 +73,7 @@ class Capture {
 public:
     using Bytes = std::span<const std::byte>;
     explicit operator bool() const { return file_ != nullptr; }
+    const std::filesystem::path& Folder() const { return dir_; }
     void Start(bool surround);
     void Stop();
     void Add(const Call& call);

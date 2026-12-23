@@ -2,10 +2,13 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <deque>
 #include <map>
 #include <numbers>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -289,6 +292,14 @@ struct VoiceData {
 };
 static_assert(sizeof(VoiceData) == 14 * 4);
 
+// what voices.txt last said of a sound, a new line follows when any of it changes
+struct Shown {
+    std::string_view state;
+    uint32_t packet = 0;
+    uint32_t stage = 0;
+    VoiceData data3d;
+};
+
 struct Voice {
     uint32_t obj = 0;
     bool stream = false;
@@ -359,6 +370,8 @@ struct Voice {
     uint8_t last = 0;  // decoded[last] holds block[last]
     int16_t decoded[2][65 * 8];
     std::vector<Setting> settings;
+    Shown shown;
+    bool changed = true;  // the title called it since
 };
 
 // a packet that is over and the title has yet to hear of
@@ -1067,6 +1080,199 @@ void CaptureSources() {
     }
 }
 
+// a capture's voices.txt, or the text beside a WAV mixed from one
+struct {
+    std::FILE* out = nullptr;
+    uint64_t frames = 0;   // of the WAV it goes with
+    std::string listener;  // as last written
+    std::string text;      // being put together
+} g_voice_list;
+
+void OpenVoiceList(const std::filesystem::path& file) {
+    constexpr size_t kBuffer = 1 << 20;  // the output thread writes it
+    std::FILE* out = _wfopen(file.c_str(), L"w");
+    g_voice_list = {};
+    g_voice_list.out = out;
+    if (!out) return;
+    std::setvbuf(out, nullptr, _IOFBF, kBuffer);
+    std::fputs("seconds into the WAV, voice, how it plays, again when that changes. Levels are mB unless marked dB\n", out);
+    std::fputs("bins: 0 1 front, 2 centre, 3 sub, 4 5 back, 6 7 crosstalk front, 8 9 crosstalk back, 10 reverb, ", out);
+    std::fputs("11 to 30 effect sends, 31 submix\n", out);
+    for (auto& [obj, v] : g_voices) {
+        v.shown = {};
+        v.changed = true;
+    }
+}
+
+void CloseVoiceList() {
+    if (g_voice_list.out) std::fclose(std::exchange(g_voice_list.out, nullptr));
+}
+
+bool IsIdle(const Voice& v) { return v.stream ? !v.active : !v.playing; }
+
+bool HasSamples(const Voice& v) {
+    if (v.mix_in || v.effect_bin) return true;
+    if (v.stream) return mem::IsCommitted(v.packets.front().data);
+    return v.data && mem::IsCommitted(v.data + v.play_start + BytesOf(v, uint32_t(v.pos)));
+}
+
+// whether a sound is heard, and why not
+std::string_view StateOf(const Voice& v) {
+    if (IsIdle(v)) return v.released ? "released" : "stopped";
+    if (v.paused) return "paused";
+    if (v.sync) return "waits for SynchPlayback";
+    if (v.stopped) return "stopped by a hook";
+    if (v.stream && v.packets.empty()) return "out of packets";
+    if (v.mix_in && !HasSounds(v)) return "waits for a sound sent into it";
+    if (v.muted && v.muted()) return "muted by a hook";
+    if (!HasSamples(v)) return "samples are not in memory";
+    const float* gains = &v.gain.bin[0][0];
+    bool silent = std::all_of(gains, gains + kRows * kBins, [](float gain) { return gain == 0; });
+    return silent ? "playing, silent on every bin" : "playing";
+}
+
+const char* KindOf(const Voice& v) {
+    if (v.mix_in) return "mix in buffer";
+    if (v.effect_bin) return "effect in buffer";
+    return v.stream ? "stream" : "buffer";
+}
+
+__attribute__((format(printf, 1, 2))) void List(const char* fmt, ...) {
+    char part[256];
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(part, sizeof(part), fmt, args);
+    va_end(args);
+    g_voice_list.text += part;
+}
+
+void ListNumbers(const char* name, std::span<const float> numbers) {
+    List(" %s", name);
+    for (float number : numbers) List(" %g", double(number));
+}
+
+void ListListener() {
+    ListNumbers("position", g_listener);
+    ListNumbers("front", g_front);
+    ListNumbers("top", g_top);
+    ListNumbers("velocity", g_velocity);
+    List(" distance factor %g rolloff %g doppler %g", double(g_distance_factor), double(g_rolloff_factor),
+         double(g_doppler_factor));
+    List("\n     surround %d headphones %d light hrtf %d", IsSurround(), g_headphones, g_light_hrtf);
+    ListNumbers("room", g_reverb);
+}
+
+// where its samples are and how far it is in them
+void ListSource(const Voice& v) {
+    if (v.effect_bin) List(" of bin %u", v.effect_bin);
+    if (v.mix_in || v.effect_bin) return;
+    const char* format = v.bits == 8 ? "8 bit" : "16 bit";
+    if (v.tag == 0x69) format = "adpcm";
+    List(" %s channels %u rate %u frame %.2f", format, v.channels, v.rate, v.pos);
+    if (v.stream) {
+        List(" packets %u of %u", uint32_t(v.packets.size()), v.max_packets);
+        if (!v.packets.empty()) List(" first %08X bytes %u", v.packets[0].data, v.packets[0].size);
+        return;
+    }
+    List(" memory %08X bytes %u region %u %u", v.data, v.bytes, v.play_start, v.play_len);
+    if (v.looping) List(" loop %u %u", v.loop_start, v.loop_len);
+}
+
+void ListFilters(const Voice& v) {
+    auto hz = [](const dsound::LowPass& f) { return 8000 * std::exp2(double(f.octaves) / 4096); };
+    const dsound::LowPass& low_pass = v.filter[0];
+    const dsound::Equalizer& equalizer = v.equalizer[0];
+    if (v.filtered) List(" low pass %.0f Hz damping %g", hz(low_pass), double(low_pass.damping));
+    if (v.equalized) List(" equalizer %.0f Hz gain %g", hz(equalizer.filter), double(equalizer.gain));
+    for (const dsound::Lfo& lfo : v.lfo) {
+        if (!lfo.Moves()) continue;
+        List(" lfo delay %u delta %u", lfo.delay, lfo.delta);
+        List(" pitch %d cutoff %d volume %d", lfo.pitch, lfo.cutoff, lfo.volume);
+    }
+}
+
+std::string RowName(uint32_t row) {
+    if (row == kLeftEar) return "left ear";
+    if (row == kRightEar) return "right ear";
+    if (row == kRoom) return "room";
+    return "channel " + std::to_string(row);
+}
+
+// the volume the title gave each bin, then what reaches them once everything is counted in
+void ListLevels(const Voice& v) {
+    List("\n     bins");
+    for (uint8_t bin : BinsOf(v)) List(" %u at %d", bin, v.bin_mb[bin]);
+    List("\n     heard");
+    for (uint32_t row = 0; row < kRows; row++) {
+        for (uint32_t bin = 0; bin < kBins; bin++) {
+            float gain = v.gain.bin[row][bin];
+            if (gain != 0) List(" %s to %u %.1f dB", RowName(row).c_str(), bin, 20 * std::log10(double(gain)));
+        }
+    }
+}
+
+void List3d(const Voice& v) {
+    const VoiceData& at = v.data3d;
+    List("\n     3d mode %u", v.mode);
+    ListNumbers("position", v.p);
+    ListNumbers("velocity", v.velocity);
+    List(" distances %g %g curve points %u", double(v.min_dist), double(v.max_dist), uint32_t(v.curve.size()));
+    List(" distance factor %g rolloff %g doppler %g", double(v.distance_factor), double(v.rolloff_factor),
+         double(v.doppler_factor));
+    List("\n    ");
+    ListNumbers("cone", v.cone);
+    List(" angles %u %u outside %d", v.cone_inner, v.cone_outer, v.cone_mb);
+    List(" i3dl2 direct %d hf %d room %d hf %d", v.direct_mb, v.direct_hf, v.room_mb, v.room_hf);
+    List(" rolloff %g", double(v.room_rolloff));
+    List("\n     worked out azimuth %g elevation %g", double(at.azimuth), double(at.elevation));
+    List(" distance %d cone %d front %d back %d", at.distance, at.cone, at.front, at.back);
+    List(" centre %d front share %d direct %d room %d", at.centre, at.front_share, at.direct, at.room);
+    List(" pitch %d filters %u %u", at.pitch, at.direct_filter, at.room_filter);
+    if (!v.use_data) List(" levels and pitch not used");
+}
+
+void ListVoice(const Voice& v) {
+    List(" %s, %s,", KindOf(v), v.shown.state.data());
+    ListSource(v);
+    List("\n     volume %d headroom %d pitch %d", v.volume_mb, v.headroom_mb, v.pitch);
+    List(" played at %.0f Hz", v.speed * audio::kRate);
+    List(" envelope stage %u level %.3f", v.envelope.StageNow(), double(v.envelope.LevelNow()));
+    if (v.output) List(" sent into %08X", v.output);
+    ListFilters(v);
+    ListLevels(v);
+    if (v.ears) List3d(v);
+}
+
+// whether a sound plays another way than voices.txt last said. What the title sets on a stopped one waits for its start
+bool HasNews(Voice& v) {
+    Shown now = {StateOf(v), v.packets.empty() ? 0 : v.packets.front().data, v.envelope.StageNow(), v.data3d};
+    Shown last = std::exchange(v.shown, now);
+    if (now.state != last.state) return true;
+    if (IsIdle(v)) return false;
+    bool moved = std::memcmp(&now.data3d, &last.data3d, sizeof(VoiceData)) != 0;
+    return v.changed || moved || now.packet != last.packet || now.stage != last.stage;
+}
+
+// after a block
+void ListVoices(uint32_t frames) {
+    double seconds = double(g_voice_list.frames) / audio::kRate;
+    std::string& text = g_voice_list.text;
+    text.clear();
+    ListListener();
+    if (text != g_voice_list.listener) {
+        std::fprintf(g_voice_list.out, "%10.4f listener%s\n", seconds, text.c_str());
+        g_voice_list.listener = text;
+    }
+    for (auto& [obj, v] : g_voices) {
+        if (!HasNews(v)) continue;
+        v.changed = false;
+        text.clear();
+        ListVoice(v);
+        std::fprintf(g_voice_list.out, "%10.4f %08X%s\n", seconds, obj, text.c_str());
+    }
+    g_voice_list.frames += frames;
+}
+
 // one pass of the voices, then the effects
 void Mix(float* bins, uint32_t frames) {
     std::vector<Voice*> sent;
@@ -1105,6 +1311,7 @@ void Render(float* out, uint32_t frames) {
         std::copy_n(&bins[size_t(i) * kBins], audio::kChannels, out + size_t(i) * audio::kChannels);
     }
     if (dsound::g_capture) dsound::g_capture.AddBlock(out, frames);
+    if (g_voice_list.out) ListVoices(frames);
 }
 
 void Tell(X86Context& ctx, const Done& d) {
@@ -1379,6 +1586,7 @@ uint32_t CallVoice(std::string_view name, VoiceCall run, const uint32_t* a, uint
     Voice* v = Find(a[0]);
     if (!v) return 0x80004005u;
     RecordCall(v->settings, name, a[0], a, count);
+    if (!IsQuery(name)) v->changed = true;
     return run(*v, a);
 }
 
@@ -1481,10 +1689,12 @@ void ToggleCapture() {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     if (dsound::g_capture) {
         dsound::g_capture.Stop();
+        CloseVoiceList();
         return;
     }
     dsound::g_capture.Start(audio::IsSurround());
     if (!dsound::g_capture) return;
+    OpenVoiceList(dsound::g_capture.Folder() / "voices.txt");
     CaptureEffects();
     dsound::Call commit;
     commit.name = "CommitDeferredSettings";
@@ -1506,6 +1716,7 @@ void RemixCall(const dsound::Call& call) {
     Voice& v = g_voices[call.object];
     v.obj = call.object;
     v.stream |= call.name == "CreateStream";
+    v.changed = true;
     for (const VoiceCallEntry& e : VoiceCalls()) {
         if (e.name == call.name && e.stream == v.stream) e.run(v, call.args.data());
     }
@@ -1538,6 +1749,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
     }
     dsound::WavFile wav;
     if (!wav.Open(file, g_remix_surround)) return {};
+    OpenVoiceList(std::filesystem::path(file).replace_extension(".txt"));
     std::vector<float> mix;
     for (dsound::Record r; in.Next(r);) {
         uint32_t at = r.head.at;
@@ -1557,6 +1769,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
                 break;
         }
     }
+    CloseVoiceList();
     LOGR("sound capture: mixed again to %s", file.string().c_str());
     return file;
 }
