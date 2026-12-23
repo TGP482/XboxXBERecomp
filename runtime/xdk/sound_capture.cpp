@@ -56,6 +56,11 @@ void PrintValue(std::FILE* out, uint32_t value) {
     else std::fprintf(out, " %08X", value);
 }
 
+// the others have their object first, which the line already names
+bool IsFreeFunction(std::string_view name) {
+    return name.starts_with("XAudio") || name.starts_with("DirectSound") || name == "SetEffect";
+}
+
 void CloseFile(std::FILE*& file) {
     if (file) std::fclose(std::exchange(file, nullptr));
 }
@@ -151,7 +156,10 @@ void Capture::Start(bool surround) {
     FileHead head = kHead;
     head.surround = surround;
     std::fwrite(&head, sizeof(head), 1, file_);
-    std::fputs("seconds, voice (0 for the device), call, its arguments, { what they point at }\n", calls_);
+    std::fputs("seconds, voice (0 for the device), call, its arguments, { what they point at } = its answer ", calls_);
+    std::fputs("| thread, return addresses on its stack\n", calls_);
+    std::fputs("a Get or Lock has what it filled in, PacketDone tells the title of a packet with its status\n", calls_);
+    std::fputs("lines without an answer were set before the capture\n", calls_);
     start_ = std::chrono::steady_clock::now();
     LOGR("sound capture: started");
 }
@@ -183,12 +191,11 @@ void Capture::Add(const Call& call) {
     std::copy_n(call.args.begin(), call.count, words + 1);
     std::span<const char> name(call.name.data(), call.name.size());
     Write(RecordKind::Call, call.object, std::as_bytes(std::span(words, 1 + call.count)), std::as_bytes(name));
-    Print(call);
 }
 
-void Capture::Print(const Call& call) {
+void Capture::Print(const Call& call, std::optional<uint32_t> result) {
     std::fprintf(calls_, "%10.4f %08X %.*s", Now() / 1e6, call.object, int(call.name.size()), call.name.data());
-    for (uint32_t i = 1; i < call.count; i++) PrintValue(calls_, call.args[i]);
+    for (uint32_t i = !IsFreeFunction(call.name); i < call.count; i++) PrintValue(calls_, call.args[i]);
     for (const GuestBytes& m : call.memory) {
         std::fputs(" {", calls_);
         for (size_t at = 0; at + 4 <= m.bytes.size(); at += 4) {
@@ -197,6 +204,11 @@ void Capture::Print(const Call& call) {
             PrintValue(calls_, value);
         }
         std::fputs(" }", calls_);
+    }
+    if (result) {
+        std::fputs(" =", calls_);
+        PrintValue(calls_, *result);
+        if (gpu::g_print_callers) gpu::g_print_callers(calls_);
     }
     std::fputc('\n', calls_);
 }

@@ -1314,7 +1314,10 @@ void Render(float* out, uint32_t frames) {
     if (g_voice_list.out) ListVoices(frames);
 }
 
+void PrintDone(const Done& d);
+
 void Tell(X86Context& ctx, const Done& d) {
+    PrintDone(d);
     if (d.packet.completed_ptr) W32(d.packet.completed_ptr, d.packet.size);
     if (d.packet.status_ptr) W32(d.packet.status_ptr, d.status);
     if (d.callback) {
@@ -1539,22 +1542,71 @@ uint32_t PartOf(const dsound::Call& call) {
     return bins;
 }
 
-// before the call is made: writes it to the running capture and keeps a setting for the next one
-void RecordCall(std::vector<Setting>& settings, std::string_view name, uint32_t object, const uint32_t* a,
-                uint32_t count) {
+// before the call is made: writes it to the running capture and keeps a setting for the next one. Answer takes what it
+// returns
+std::optional<dsound::Call> RecordCall(std::vector<Setting>& settings, std::string_view name, uint32_t object,
+                                       const uint32_t* a, uint32_t count) {
     bool setting = IsSetting(name);
-    if (IsQuery(name) || (!setting && !dsound::g_capture)) return;
+    if (!setting && !dsound::g_capture) return std::nullopt;
     dsound::Call call;
     call.name = name;
     call.object = object;
     call.count = count;
     std::copy_n(a, count, call.args.begin());
+    if (IsQuery(name)) return call;
     CopyPointed(call);
     if (dsound::g_capture) dsound::g_capture.Add(call);
-    if (!setting) return;
-    uint32_t part = PartOf(call);
-    std::erase_if(settings, [&](const Setting& s) { return s.call.name == name && s.part == part; });
-    settings.push_back({std::move(call), part});
+    if (setting) {
+        uint32_t part = PartOf(call);
+        std::erase_if(settings, [&](const Setting& s) { return s.call.name == name && s.part == part; });
+        settings.push_back({call, part});
+    }
+    if (!dsound::g_capture) return std::nullopt;
+    return call;
+}
+
+// what a call filled in for the title
+void CopyFilled(dsound::Call& call) {
+    struct Filled {
+        std::string_view call;
+        uint32_t argument;
+        uint32_t bytes;
+    };
+    static constexpr Filled kFilled[] = {
+        {"GetStatus", 1, 4}, {"GetCurrentPosition", 1, 4}, {"GetCurrentPosition", 2, 4}, {"Lock", 3, 4}, {"Lock", 4, 4},
+        {"Lock", 5, 4}, {"Lock", 6, 4}, {"GetInfo", 1, 16}, {"GetVoiceProperties", 1, 0x5C}, {"GetCaps", 1, 16},
+        {"GetSpeakerConfig", 1, 4},
+    };
+    for (const Filled& f : kFilled) {
+        if (call.name == f.call) call.Copy(call.args[f.argument], f.bytes);
+    }
+    if (call.name == "GetEffectData" || call.name == "SetEffectData") call.Copy(call.args[3], call.args[4]);
+}
+
+// after the call: its line in calls.txt
+uint32_t Answer(std::optional<dsound::Call> call, uint32_t result) {
+    if (!call) return result;
+    if (int32_t(result) >= 0) CopyFilled(*call);
+    dsound::g_capture.Print(*call, result);
+    return result;
+}
+
+// as well, for a call a remix does without
+template <class A>
+uint32_t Answer(std::string_view name, const A& a, uint32_t count, uint32_t result, uint32_t object = 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (!dsound::g_capture) return result;
+    dsound::Call call;
+    call.name = name;
+    call.object = object;
+    call.count = count;
+    for (uint32_t i = 0; i < count; i++) call.args[i] = a[int(i)];
+    return Answer(std::move(call), result);
+}
+
+void PrintDone(const Done& d) {
+    const uint32_t a[4] = {d.voice, d.packet.data, d.packet.size, d.callback};
+    Answer("PacketDone", a, 4, d.status, d.voice);
 }
 
 // recorded calls by name, for Remix. a[0] is the voice or device, as in the title's call
@@ -1584,10 +1636,11 @@ struct Listed {
 
 uint32_t CallVoice(std::string_view name, VoiceCall run, const uint32_t* a, uint32_t count) {
     Voice* v = Find(a[0]);
-    if (!v) return 0x80004005u;
-    RecordCall(v->settings, name, a[0], a, count);
+    if (!v) return Answer(name, a, count, 0x80004005u, a[0]);
+    std::optional<dsound::Call> call = RecordCall(v->settings, name, a[0], a, count);
     if (!IsQuery(name)) v->changed = true;
-    return run(*v, a);
+    uint32_t result = run(*v, a);
+    return Answer(std::move(call), result);
 }
 
 // where a voice is in its sound and its memory, which its settings do not tell
@@ -1696,12 +1749,16 @@ void ToggleCapture() {
     if (!dsound::g_capture) return;
     OpenVoiceList(dsound::g_capture.Folder() / "voices.txt");
     CaptureEffects();
+    auto add = [](const dsound::Call& call) {
+        dsound::g_capture.Add(call);
+        dsound::g_capture.Print(call);
+    };
     dsound::Call commit;
     commit.name = "CommitDeferredSettings";
-    if (!g_reverb_waits) dsound::g_capture.Add(commit);  // the library's own listener went out before
-    for (const Setting& s : g_settings) dsound::g_capture.Add(s.call);
+    if (!g_reverb_waits) add(commit);  // the library's own listener went out before
+    for (const Setting& s : g_settings) add(s.call);
     for (const auto& [obj, v] : g_voices) {
-        for (const Setting& s : v.settings) dsound::g_capture.Add(s.call);
+        for (const Setting& s : v.settings) add(s.call);
         CaptureRunning(v);
     }
 }
@@ -1957,9 +2014,9 @@ static void UseFullHrtf(const uint32_t*) {
 static const Listed kListUseFullHrtf("UseFullHRTF", UseFullHrtf);
 HLE_STDCALL(DirectSoundUseFullHRTF, 0) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    RecordCall(g_settings, "UseFullHRTF", 0, nullptr, 0);
+    std::optional<dsound::Call> call = RecordCall(g_settings, "UseFullHRTF", 0, nullptr, 0);
     UseFullHrtf(nullptr);
-    return 0;
+    return Answer(std::move(call), 0);
 }
 // DirectSoundUseLightHRTF runs its own code: it fills the 3D function table XACT's own 3D pass calls
 
@@ -1988,7 +2045,7 @@ static uint32_t SpeakerSetting() {
 }
 HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
     W32(a[1], SpeakerSetting());
-    return 0;
+    return Answer("GetSpeakerConfig", a, 2, 0);
 }
 // a title may ask before it makes its DirectSound object, so the output opens here
 HLE_STDCALL(XGetAudioFlags, 0) {
@@ -2013,15 +2070,15 @@ HLE_STDCALL(IDirectSound_GetCaps, 2) {
     W32(a[1] + 4, uint32_t(std::max(free3d, 0)));
     W32(a[1] + 8, 2046);  // all the library has
     W32(a[1] + 12, 0);
-    return 0;
+    return Answer("GetCaps", a, 2, 0);
 }
 // (this, effect, offset, data, size, flags): writes the effect's state
 HLE_STDCALL(IDirectSound_SetEffectData, 6) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t state = EffectState(a[1], a[2], a[4]);
-    if (!state || !a[3]) return kInvalidCall;
+    if (!state || !a[3]) return Answer("SetEffectData", a, 6, kInvalidCall);
     std::memcpy(HostPtr(state + a[2]), HostPtr(a[3]), a[4]);
-    return 0;
+    return Answer("SetEffectData", a, 6, 0);
 }
 
 // the listener's and the mix's settings, recorded
@@ -2032,9 +2089,9 @@ HLE_STDCALL(IDirectSound_SetEffectData, 6) {
         uint32_t args[nargs];                                        \
         for (int i = 0; i < nargs; i++) args[i] = a[i];              \
         std::lock_guard<std::recursive_mutex> lock(g_lock);          \
-        RecordCall(g_settings, #name, 0, args, nargs);               \
+        auto call = RecordCall(g_settings, #name, 0, args, nargs);   \
         dev_##name(args);                                            \
-        return 0;                                                    \
+        return Answer(std::move(call), 0);                           \
     }                                                                \
     static void dev_##name([[maybe_unused]] const uint32_t* a)
 
@@ -2118,7 +2175,7 @@ HLE_STDCALL(DirectSoundDoWork, 0) {
         Tell(ctx, d);
         lock.lock();
     }
-    return 0;
+    return Answer("DirectSoundDoWork", a, 0, 0);
 }
 // starts together every voice played or unpaused with the synch playback flag
 DEVICE(SynchPlayback, 1) {
@@ -2172,7 +2229,7 @@ HLE_STDCALL(XAudioDownloadEffectsImage, 4) {
     }
     uint32_t desc = EffectsDesc(img, name.c_str(), a[1]);
     if (a[3]) W32(a[3], desc);
-    return 0;
+    return Answer("XAudioDownloadEffectsImage", a, 4, 0);
 }
 
 // (this, image, size, location, descriptor out): the title loaded the image itself
@@ -2180,17 +2237,17 @@ HLE_STDCALL(IDirectSound_DownloadEffectsImage, 5) {
     std::vector<uint8_t> img(static_cast<uint8_t*>(HostPtr(a[1])), static_cast<uint8_t*>(HostPtr(a[1])) + a[2]);
     uint32_t desc = EffectsDesc(img, "from memory", a[3]);
     if (a[4]) W32(a[4], desc);
-    return 0;
+    return Answer("DownloadEffectsImage", a, 5, 0);
 }
 // (this, effect, offset, data, size): reads the effect's state
 HLE_STDCALL(IDirectSound_GetEffectData, 5) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t state = EffectState(a[1], a[2], a[4]);
-    if (!state || !a[3]) return kInvalidCall;
+    if (!state || !a[3]) return Answer("GetEffectData", a, 5, kInvalidCall);
     std::memcpy(HostPtr(a[3]), HostPtr(state + a[2]), a[4]);
-    return 0;
+    return Answer("GetEffectData", a, 5, 0);
 }
-HLE_STDCALL(IDirectSound_CommitEffectData, 1) { return 0; }
+HLE_STDCALL(IDirectSound_CommitEffectData, 1) { return Answer("CommitEffectData", a, 1, 0); }
 
 // a DSP fraction of 24 bits
 static uint32_t Fraction(double x) {
@@ -2253,8 +2310,9 @@ HLE_STDCALL(XAudioSetEffectData, 3) {
     if (type != kReverb && type != kPeakFilter && type != kDistortion) return kInvalidCall;
     uint32_t state = EffectState(args[0], kEffectWords, SettingsBytes(type));
     if (!state) return kInvalidCall;
-    RecordCall(g_settings, "SetEffect", 0, args, 2);
+    std::optional<dsound::Call> call = RecordCall(g_settings, "SetEffect", 0, args, 2);
     SetEffect(args);
+    Answer(std::move(call), 0);
     if (raw && type != kReverb) {
         W32(raw, type);
         std::memcpy(HostPtr(raw + 4), HostPtr(state + kEffectWords), SettingsBytes(type));
@@ -2267,7 +2325,7 @@ HLE_STDCALL(XAudioSetEffectData, 3) {
 HLE_STDCALL(IDirectSound_GetOutputLevels, 3) {
     LOGR_FIRST(1, "dsound: GetOutputLevels has no meters");
     if (a[1]) std::memset(HostPtr(a[1]), 0, 64);
-    return 0;
+    return Answer("GetOutputLevels", a, 3, 0);
 }
 
 // buffers

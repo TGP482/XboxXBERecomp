@@ -27,6 +27,21 @@ std::filesystem::path CaptureFolder(const std::string& prefix) {
     return std::filesystem::weakly_canonical(app::ExeDir() / root / (prefix + stamp), ec);
 }
 
+static void PrintCallers(std::FILE* out) {
+    constexpr int kStackWords = 64;
+    kernel::Thread* t = kernel::Current();
+    if (!t || !t->ctx) return;
+    std::fprintf(out, " | thread %X", t->id);
+    for (const kernel::StackEntry& e : kernel::GuestStack(*t->ctx, kStackWords)) {
+        std::fprintf(out, " %08X", e.returns_to);
+    }
+}
+
+[[maybe_unused]] static const bool g_callers_ready = [] {
+    g_print_callers = PrintCallers;
+    return true;
+}();
+
 void CallLog::Open(const std::filesystem::path& dir) {
     Close();
     std::error_code ec;
@@ -45,13 +60,7 @@ void CallLog::Add(const char* fmt, ...) {
     va_start(args, fmt);
     std::vfprintf(out_, fmt, args);
     va_end(args);
-    constexpr int kStackWords = 64;
-    if (kernel::Thread* t = kernel::Current(); t && t->ctx) {
-        std::fprintf(out_, " | thread %X", t->id);
-        for (const kernel::StackEntry& e : kernel::GuestStack(*t->ctx, kStackWords)) {
-            std::fprintf(out_, " %08X", e.returns_to);
-        }
-    }
+    PrintCallers(out_);
     std::fputc('\n', out_);
 }
 

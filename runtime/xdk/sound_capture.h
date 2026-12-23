@@ -1,13 +1,14 @@
 #pragma once
-// F4's sound capture, a folder in captures: calls.txt lists every DirectSound call with its values, voices.txt how each
-// sound was played, mix.wav is the mix as it was heard, and sound.capture dropped on the executable is mixed again by
-// that build
+// F4's sound capture, a folder in captures: calls.txt lists every DirectSound call with its values, its answer and the
+// guest code that made it, voices.txt how each sound was played, mix.wav is the mix as it was heard, and sound.capture
+// dropped on the executable is mixed again by that build
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -77,13 +78,13 @@ public:
     void Start(bool surround);
     void Stop();
     void Add(const Call& call);
+    void Print(const Call& call, std::optional<uint32_t> result = {});  // to calls.txt, once the call is over
     void Keep(uint32_t at, uint32_t bytes);  // guest memory, the pages that changed since they were last kept
     void Write(RecordKind kind, uint32_t at, Bytes first = {}, Bytes second = {});
     void AddBlock(const float* mix, uint32_t frames);
 
 private:
     uint32_t Now() const;
-    void Print(const Call& call);
     std::FILE* file_ = nullptr;
     std::FILE* calls_ = nullptr;
     WavFile wav_;

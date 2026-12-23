@@ -16,6 +16,9 @@ std::filesystem::path CaptureFolder(const std::string& prefix = "");
 // where the frame F3 asked for goes, set before the renderer starts on it
 inline std::filesystem::path g_capture_dir;
 
+// the calling thread and the return addresses on its stack. gpu/capture.cpp sets it, a game with its own leaves it null
+inline void (*g_print_callers)(std::FILE* out) = nullptr;
+
 class CallLog {
 public:
     ~CallLog() { Close(); }
