@@ -110,7 +110,7 @@ float Limit(float x) { return std::clamp(x, -1.0f, 1.0f); }
 struct Reverb {
     struct Pole {
         float a = 0, b = 0, z = 0;
-        float Run(float x) { return z = a * z + b * x + 1e-20f; }  // the offset keeps silence out of denormals
+        float Run(float x) { return z = Limit(a * z + b * x + 1e-20f); }  // the offset keeps silence out of denormals
     };
     struct Line {
         std::vector<float> s;
@@ -262,6 +262,7 @@ struct Reverb {
     void Frame(float x, float o[4]) {
         static const float kFeed[4] = {-0.4f, 0.4f, -0.4f, -0.4f};
         static const uint8_t kLine[kMoved] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 12, 13};  // each delay's
+        // limited wherever the program stores a sum
         Params& q = now;
         Line* l = line;
         float d[kMoved], e[4], c[8], u[4], sum = 0;
@@ -269,19 +270,23 @@ struct Reverb {
         d[moving] *= fade;
         fade += slope;
         for (int k = 0; k < 4; k++) {
-            e[k] = d[kReflections] + d[kTaps + k] + kFeed[k] * d[kCombs + k];
+            e[k] = Limit(Limit(d[kReflections] + d[kTaps + k]) + kFeed[k] * d[kCombs + k]);
             c[k * 2] = l[k].At(q.chain[k * 2]);
             c[k * 2 + 1] = l[k].At(q.chain[k * 2 + 1]);
         }
         // the echoes, front and back
-        float sa = c[1] + c[2] + c[4] + c[7], sb = c[0] + c[3] + c[5] + c[6];
-        float ea = q.rest * sa + d[kEchoes], eb = q.rest * sb + d[kEchoes + 1];
-        for (int j = 0; j < 4; j++)
-            sum += u[j] = l[8 + j].At(0) + q.diff[j * 2] * d[kInputs + j * 2] + q.diff[j * 2 + 1] * d[kInputs + j * 2 + 1];
+        float sa = Limit(Limit(Limit(c[1] + c[2]) + c[4]) + c[7]), sb = Limit(Limit(Limit(c[0] + c[3]) + c[5]) + c[6]);
+        float ea = Limit(q.rest * sa + d[kEchoes]), eb = Limit(q.rest * sb + d[kEchoes + 1]);
+        float across = q.cross * Limit(sa + sb);
         for (int j = 0; j < 4; j++) {
-            o[j] = q.early[j] * e[j] + q.late * u[j] + q.late * 0.5f * (j < 2 ? ea : eb);
+            u[j] = Limit(l[8 + j].At(0) + q.diff[j * 2] * d[kInputs + j * 2]);
+            u[j] = Limit(u[j] + q.diff[j * 2 + 1] * d[kInputs + j * 2 + 1]);
+            sum += u[j];
+        }
+        for (int j = 0; j < 4; j++) {
+            o[j] = Limit(q.early[j] * e[j] + q.late * u[j] + q.late * 0.5f * (j < 2 ? ea : eb));
             l[4 + j].Put(e[j]);
-            l[8 + j].Put(q.loop_lp[j].Run(u[j] - 0.5f * sum + q.cross * (sa + sb)));
+            l[8 + j].Put(q.loop_lp[j].Run(Limit(Limit(u[j] - 0.5f * sum) + across)));
         }
         l[0].Put(x);
         for (int k = 0; k < 3; k++) l[k + 1].Put(q.chain_lp[k].Run(c[k * 2 + 1]));
@@ -385,8 +390,8 @@ void RunGain(const Effect& e, uint32_t n) {
     }
 }
 
-// out = out + g0 * in0 + g1 * in1, saturating; without flag bit 1 the output and in0 are not read. XDK 3911's looks at
-// no flag and has g1 for both.
+// out = out + g0 * in0 + g1 * in1, saturating after each; without flag bit 1 the output and in0 are not read.
+// XDK 3911's looks at no flag and has g1 for both.
 void RunMixer(const Effect& e, uint32_t n) {
     constexpr uint32_t kGain0 = 8;
     constexpr uint32_t kGain1 = 9;
@@ -398,9 +403,8 @@ void RunMixer(const Effect& e, uint32_t n) {
     float g0 = Frac(Word(e, old ? kGain1 : kGain0));
     float g1 = Frac(Word(e, kGain1));
     for (uint32_t i = 0; i < n; i++) {
-        float sum = g1 * in1[i];
-        if (add) sum += out[i] + g0 * in0[i];
-        out[i] = Limit(sum);
+        float sum = add ? Limit(out[i] + g0 * in0[i]) : 0;
+        out[i] = Limit(sum + g1 * in1[i]);
     }
 }
 
