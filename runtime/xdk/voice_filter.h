@@ -32,6 +32,25 @@ struct LowPass {
     }
 };
 
+// the same filter, with a part of its band on top of the sound
+struct Equalizer {
+    LowPass filter;
+    float gain = 0;  // at the centre, 0 leaves the sound alone
+
+    // the centre as a cutoff, the gain in 1/8192, Q in octaves of damping
+    void Set(uint32_t octaves, uint32_t units, uint32_t q) {
+        filter.Set(octaves, 0x8000u >> q);
+        gain = int16_t(units) / 8192.0f;
+    }
+
+    void Clear() { filter.Clear(); }
+
+    float Run(float x) {
+        filter.Run(x);
+        return x + gain * filter.damping * filter.band;
+    }
+};
+
 // the register's 16 bits that take a sound to hf mB at the reference frequency, worked out as the library does
 inline uint32_t OnePoleCoefficient(int32_t hf, float reference) {
     hf = std::clamp(hf, -10000, 0);

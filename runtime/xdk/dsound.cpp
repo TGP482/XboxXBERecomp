@@ -290,8 +290,9 @@ struct Voice {
     float cone[3] = {0, 0, 1};
     uint32_t cone_inner = 360, cone_outer = 360;  // degrees
     int32_t cone_mb = 0;                          // past the outer angle
-    bool filtered = false;
+    bool filtered = false, equalized = false;
     dsound::LowPass filter[kMaxChannels];
+    dsound::Equalizer equalizer[kMaxChannels];
     dsound::Envelope envelope;
     Gains gain = {};  // the last block's, the next block glides from them
     double speed = 0;  // as well, in frames a sample
@@ -371,6 +372,7 @@ void ForgetBlocks(Voice& v) {
 
 void ClearFilters(Voice& v) {
     for (dsound::LowPass& f : v.filter) f.Clear();
+    for (dsound::Equalizer& e : v.equalizer) e.Clear();
     v.direct_filter = v.room_filter = {};
     std::fill(std::begin(v.ear), std::end(v.ear), 0.0f);
 }
@@ -914,6 +916,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             if (!(read >> c & 1)) continue;
             row[c] = v.mix_in ? frame[kSubmix] : between.Run(v.recent[c]);
             if (v.filtered) row[c] = v.filter[c].Run(row[c]);
+            if (v.equalized) row[c] = v.equalizer[c].Run(row[c]);
         }
         if (ears) {
             const float* newest = PushEar(v, v.direct_filter.Run(row[0], at.direct_filter));
@@ -1823,18 +1826,23 @@ static void SetSource(Voice& v, uint32_t source) {
     v.room_hf = room + int32_t(float(occlusion * (1 - occlusion_lf)));  // the library reads room, not room HF
 }
 
-// DSFILTERDESC: mode, the equalizer's Q, then cutoff and damping for the left and the right channel
+// DSFILTERDESC: mode, the equalizer's Q, then for the left and the right channel cutoff and damping, or the
+// equalizer's centre and gain
 static uint32_t SetFilter(Voice& v, uint32_t desc) {
     if (!desc) return 0;  // null sends the last one again
     enum Mode { kLowPass = 1, kEqualizer = 2, kBoth = 3 };  // on a 3D voice 3 is its I3DL2 filters alone
     uint32_t mode = R32(desc) & 3;
-    bool both = mode == kBoth && !v.is3d && v.channels == 1;
-    if (mode == kEqualizer || both) LOG_FIRST(1, "dsound: SetFilter's equalizer is not played");
+    bool mono = v.channels == 1 && !v.is3d;  // its equalizer has the right channel's numbers
+    bool both = mode == kBoth && mono;
     v.filtered = mode == kLowPass || both;
+    v.equalized = mode == kEqualizer || both;
     for (uint32_t c = 0; c < kMaxChannels; c++) {
         uint32_t channel = desc + 8 + (c & 1) * 8;
+        uint32_t centre = mono ? desc + 16 : channel;
         v.filter[c].Set(R32(channel), R32(channel + 4));
+        v.equalizer[c].Set(R32(centre), R32(centre + 4), R32(desc + 4) & 7);
         if (!v.filtered) v.filter[c].Clear();
+        if (!v.equalized) v.equalizer[c].Clear();
     }
     return 0;
 }
