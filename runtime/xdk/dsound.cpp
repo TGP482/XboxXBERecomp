@@ -2177,7 +2177,13 @@ STREAM(GetInfo, 2) {
     return 0;
 }
 STREAM(GetStatus, 2) {
-    W32(a[1], v.packets.size() < v.max_packets ? 1u : 0u);  // XMEDIASTATUS_ACCEPT_INPUT
+    enum Status : uint32_t { kTakesPacket = 1, kPlaying = 0x10000, kPaused = 0x20000, kStarved = 0x40000 };
+    uint32_t status = v.packets.size() < v.max_packets ? kTakesPacket : 0;
+    if (v.active && !XDK_MixBins_Mask) {  // 3911 tells the first alone
+        if (v.packets.empty()) status |= kPaused | kStarved;
+        else status |= v.paused || v.sync || v.stopped ? kPaused : kPlaying;
+    }
+    W32(a[1], status);
     return 0;
 }
 STREAM(Process, 3) {
