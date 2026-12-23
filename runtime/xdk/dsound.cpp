@@ -2105,16 +2105,17 @@ BUFFER(GetStatus, 2) {
     W32(a[1], IsOn(v) ? status : 0);
     return 0;
 }
-BUFFER(GetCurrentPosition, 3) {
+static uint32_t WriteCursor(const Voice& v) {
     uint32_t play = BytesOf(v, uint32_t(v.pos));
-    uint32_t write = play;
-    if (v.playing) {  // the chip has the next 32 samples or ADPCM block already
-        bool in_loop = v.looping && play >= v.loop_start && play < v.loop_start + v.loop_len;
-        write += v.tag == 0x69 ? 36u * v.channels : BytesOf(v, 32);
-        write = in_loop ? v.loop_start + write % v.loop_len : write % std::max(v.bytes, 1u);
-    }
-    if (a[1]) W32(a[1], play);
-    if (a[2]) W32(a[2], write);
+    if (!v.playing) return play;
+    // the chip has the next 32 samples or ADPCM block already
+    bool in_loop = v.looping && play >= v.loop_start && play < v.loop_start + v.loop_len;
+    uint32_t write = play + (v.tag == 0x69 ? 36u * v.channels : BytesOf(v, 32));
+    return in_loop ? v.loop_start + write % v.loop_len : write % std::max(v.bytes, 1u);
+}
+BUFFER(GetCurrentPosition, 3) {
+    if (a[1]) W32(a[1], BytesOf(v, uint32_t(v.pos)));
+    if (a[2]) W32(a[2], WriteCursor(v));
     return 0;
 }
 BUFFER(SetCurrentPosition, 2) {
@@ -2123,8 +2124,9 @@ BUFFER(SetCurrentPosition, 2) {
     return 0;
 }
 BUFFER(Lock, 8) {
-    uint32_t off = a[1], n = a[2];
-    if (a[7] & 1) n = v.bytes;  // DSBLOCK_ENTIREBUFFER
+    enum Flag { kFromWriteCursor = 1, kEntireBuffer = 2 };
+    uint32_t off = a[7] & kFromWriteCursor ? WriteCursor(v) : a[1];
+    uint32_t n = a[7] & kEntireBuffer ? v.bytes : a[2];
     if (!v.bytes) return 0x80004005u;  // E_FAIL
     off %= v.bytes;
     uint32_t first = std::min(n, v.bytes - off);
