@@ -1,8 +1,8 @@
 #pragma once
 // F4's sound capture, a folder in captures: calls.txt lists every DirectSound call with its values, its answer and the
 // guest code that made it, voices.txt how each sound was played, sounds holds their samples, bins each mix bin before
-// the effects, mix.wav is the mix as it was heard, and sound.capture dropped on the executable is mixed again by that
-// build
+// the effects and their levels, mix.wav is the mix as it was heard, threads.txt and memory.bin are the guest at the
+// start, and sound.capture dropped on the executable is mixed again by that build
 #include <array>
 #include <chrono>
 #include <cstddef>

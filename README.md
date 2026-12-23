@@ -98,7 +98,7 @@ Signatures only store the length and hash of each function, never any library co
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
 - **Crash Dumps** - Writes crash dumps to a `CrashDumps` folder beside the exe.
 - **Frame Capture** - Press F3 to save everything the game drew in a frame, along with its textures, Direct3D calls, threads and memory. Files go in the `captures` folder, or wherever `XBE_CAPTURE_DIR` points.
-- **Sound Capture** - Press F4 to start saving every DirectSound call, how each sound was played, its samples, each mix bin and the mix as `.wav` files, and again to stop. Files go in the same folder. Drop the `sound.capture` it makes onto the game's exe to mix the same sound again with a newer build.
+- **Sound Capture** - Press F4 to start saving every DirectSound call, how each sound was played, its samples, each mix bin and the mix as `.wav` files, along with levels, threads and memory, and again to stop. Files go in the same folder. Drop the `sound.capture` it makes onto the game's exe to mix the same sound again with a newer build.
 - **Debug Options** - Set `XBE_PERF` to log frame timing, or `XBE_D3D12_DEBUG` to turn on the Direct3D 12 debug layer.
 
 ### Recompiler

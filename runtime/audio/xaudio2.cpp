@@ -215,6 +215,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     SubFilter sub_filter;
     auto mix = [&] {
         float* b = &bufs[(n % kSlots) * kFrames * kChannels];
+        g_queue_ms = queued * uint32_t(kBlockTime.count());
         render(b, kFrames);
         for (uint32_t i = 0; i < kFrames; i++) {
             float& sub = b[i * kChannels + kSub];
@@ -254,6 +255,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             least = std::min(least, st.BuffersQueued);
         }
         queued = st.BuffersQueued;
+        if (!queued) g_starved++;
         // a starved voice crackles: queue 10 ms more each time, drop what went unused for a while
         bool starved = !queued && ahead < kMostAhead;
         if (starved) {

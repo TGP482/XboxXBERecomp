@@ -159,7 +159,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
             if (HIWORD(lp) & KF_REPEAT) return 0;
             if (wp == VK_F3) DumpThreads();
-            if (wp == VK_F4 && dsound::g_toggle_capture) dsound::g_toggle_capture();
+            if (wp == VK_F4 && dsound::g_toggle_capture) {
+                dsound::g_toggle_capture();
+                if (dsound::g_capture) kernel::WriteState(dsound::g_capture.Folder());
+            }
             return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {

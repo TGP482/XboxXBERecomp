@@ -1,6 +1,7 @@
 // DirectSound (XDK 4831, 5659 and 5849) on a host software mixer. Buffers and streams are read from guest memory as they play.
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -1113,12 +1114,84 @@ using SavedSounds = std::map<std::string, SavedSound>;  // by file
 SavedSounds g_saved;
 std::map<std::pair<uint64_t, uint32_t>, std::string> g_saved_buffers;  // the file by a hash of the samples and the rate
 
+struct Meter {
+    float peak = 0;
+    uint32_t past = 0;  // samples at full scale or over it
+
+    void Add(float x) {
+        peak = std::max(peak, std::fabs(x));
+        past += std::fabs(x) >= 1;
+    }
+};
+
+// bins/levels.txt, a line a second
+struct Meters {
+    std::FILE* out = nullptr;
+    uint32_t frames = 0;
+    Meter bins[kSubmix];
+    Meter speakers[audio::kChannels];
+    uint32_t least_queue = UINT32_MAX;
+    double longest_mix = 0;                // ms
+    uint32_t starved = audio::g_starved;  // before this second
+} g_meters;
+
+void ListMeters(const char* name, std::span<const Meter> meters) {
+    std::fprintf(g_meters.out, " %s", name);
+    for (size_t i = 0; i < meters.size(); i++) {
+        if (meters[i].peak == 0) continue;
+        std::fprintf(g_meters.out, " %u at %.1f", uint32_t(i), 20 * std::log10(double(meters[i].peak)));
+        if (meters[i].past) std::fprintf(g_meters.out, " past %u", meters[i].past);
+    }
+}
+
+void EndSecond() {
+    double start = double(g_voice_list.frames - g_meters.frames) / audio::kRate;
+    std::fprintf(g_meters.out, "%8.1f", start);
+    ListMeters("bins", g_meters.bins);
+    ListMeters("| speakers", g_meters.speakers);
+    if (!g_remixing) {
+        std::fprintf(g_meters.out, " | queue %u ms starved %u longest mix %.2f ms", g_meters.least_queue,
+                     audio::g_starved - g_meters.starved, g_meters.longest_mix);
+    }
+    std::fputc('\n', g_meters.out);
+    Meters next;
+    next.out = g_meters.out;
+    g_meters = next;
+}
+
+void OpenMeters(const std::filesystem::path& file) {
+    g_meters = {};
+    g_meters.out = _wfopen(file.c_str(), L"w");
+    if (!g_meters.out) return;
+    std::fputs("seconds into the WAV, each mix bin's peak in dB before the effects, then each speaker's after them\n"
+               "past: samples at full scale or over it. queue: the least the output had left. mix: a block of 2 ms\n",
+               g_meters.out);
+}
+
+void CloseMeters() {
+    if (!g_meters.out) return;
+    if (g_meters.frames) EndSecond();
+    std::fclose(std::exchange(g_meters.out, nullptr));
+}
+
+// a block as it goes out, began: when its mix did
+void AddToMeters(const float* mix, uint32_t frames, std::chrono::steady_clock::time_point began) {
+    if (!g_meters.out) return;
+    for (size_t i = 0; i < size_t(frames) * audio::kChannels; i++) g_meters.speakers[i % audio::kChannels].Add(mix[i]);
+    std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - began;
+    g_meters.longest_mix = std::max(g_meters.longest_mix, took.count());
+    g_meters.least_queue = std::min<uint32_t>(g_meters.least_queue, audio::g_queue_ms);
+    g_meters.frames += frames;
+    if (g_meters.frames >= audio::kRate) EndSecond();
+}
+
 void OpenBins(const std::filesystem::path& folder) {
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     g_bin_files.folder = folder;
     g_bin_files.frames = 0;
     g_bin_files.files.clear();
+    OpenMeters(folder / "levels.txt");
 }
 
 std::string BinFile(uint32_t bin) {
@@ -1139,6 +1212,7 @@ void AddToBins(const float* bins, uint32_t frames) {
         auto [file, added] = g_bin_files.files.try_emplace(bin);
         if (added) file->second.OpenBin(g_bin_files.folder / BinFile(bin), g_bin_files.frames);
         file->second.AddBin(samples.data(), frames);
+        for (float x : samples) g_meters.bins[bin].Add(x);
     }
     g_bin_files.frames += frames;
 }
@@ -1445,6 +1519,7 @@ void Mix(float* bins, uint32_t frames) {
 }
 
 void Render(float* out, uint32_t frames) {
+    auto began = std::chrono::steady_clock::now();
     static std::vector<float> bins;  // the output thread alone renders
     bins.assign(size_t(frames) * kBins, 0.0f);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -1469,6 +1544,7 @@ void Render(float* out, uint32_t frames) {
     }
     if (dsound::g_capture) dsound::g_capture.AddBlock(out, frames);
     if (g_voice_list.out) ListVoices(frames);
+    AddToMeters(out, frames, began);
 }
 
 void PrintDone(const Done& d);
@@ -1900,6 +1976,7 @@ void ToggleCapture() {
     std::unique_lock<std::recursive_mutex> lock(g_lock);
     if (dsound::g_capture) {
         dsound::g_capture.Stop();
+        CloseMeters();
         CloseVoiceList();
         SavedSounds sounds = std::exchange(g_saved, {});
         auto bins = std::exchange(g_bin_files.files, {});
@@ -1992,6 +2069,7 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
                 break;
         }
     }
+    CloseMeters();
     CloseVoiceList();
     g_bin_files.files.clear();
     std::filesystem::path sounds = capture.parent_path() / "sounds";
