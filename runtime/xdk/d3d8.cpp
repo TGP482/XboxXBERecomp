@@ -1760,6 +1760,8 @@ namespace {
 uint32_t g_im_prim = 0, g_im_mask = 0;  // open primitive, slots it wrote
 float* const g_im_attr = g_state.attr[0].data();  // 16 slots of x y z w, kept after the primitive
 std::vector<float> g_im_vertices;       // every slot per vertex
+std::vector<uint32_t> g_im_array;       // or whole vertices in the bound format
+constexpr uint32_t kInlineArray = 0x1818;
 
 // visibility tests: depth passing pixels are counted while enabled, a report gets the count since the clear,
 // at a physical address in the first 16 MB
@@ -1769,6 +1771,19 @@ void ApplyVisibilityMethod(uint32_t m, uint32_t v) {
     if (!g_backend) return;
     if (m == gpu::kMClearReport) g_backend->ClearReport();
     if (m == gpu::kMGetReport) g_backend->GetReport(mem::VirtualFromPhysical(v & kReportAddressMask));
+}
+
+// a primitive whose vertices came as an inline array, in the bound vertex format
+void DrawInline(uint32_t prim, const std::vector<uint32_t>& vertices) {
+    InputDraw input;
+    uint32_t stride = VertexBytes();
+    uint32_t bytes = uint32_t(vertices.size()) * 4;
+    if (stride && bytes % stride == 0) {
+        DrawUp(prim, bytes / stride, vertices.data(), stride);
+        return;
+    }
+    LOG_FIRST(8, "d3d: pushed primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
+    if (gpu::g_calls) gpu::g_calls.Add("pushed draw prim %u left out, %u bytes of vertices of %u", prim, bytes, stride);
 }
 
 // draws the open primitive: the slots it wrote are FLOAT4 inputs of the bound program, or of the fixed pipeline
@@ -1782,6 +1797,11 @@ void EndPrimitive() {
     uint32_t prim = g_im_prim, count = uint32_t(g_im_vertices.size() / 64), handle = g_state.vs_handle;
     g_im_prim = 0;
     if (!prim) return;
+    if (!g_im_array.empty()) {
+        DrawInline(prim, g_im_array);
+        g_im_array.clear();
+        return;
+    }
     if (!count) {
         if (gpu::g_calls) gpu::g_calls.Add("immediate draw prim %u left out, no vertices", prim);
         return;
@@ -1824,9 +1844,13 @@ bool ApplyImmediate(uint32_t m, uint32_t v) {
             g_im_prim = v;
             g_im_mask = 0;
             g_im_vertices.clear();
+            g_im_array.clear();
         } else {
             EndPrimitive();
         }
+        return true;
+    } else if (m == kInlineArray) {
+        if (g_im_prim) g_im_array.push_back(v);
         return true;
     } else if (m >= 0x1880 && m < 0x1900) {  // 2 floats, z = 0 and w = 1
         a += (m - 0x1880) / 8 * 4;
@@ -1900,7 +1924,7 @@ bool ApplyProgramStart(uint32_t m, uint32_t v) {
     return true;
 }
 
-// reads the commands pushed since the last call: vertex data between a begin and an end is drawn, visibility tests
+// reads the commands pushed since the last call: vertices between a begin and an end are drawn, visibility tests
 // are run, constants and program starts are stored, the rest is skipped
 void Walk(uint32_t end) {
     if (!g_walk || end < g_walk || end > g_scratch_push + g_scratch_size) return;
@@ -1946,25 +1970,9 @@ HLE_STDCALL(D3DDevice_BeginPush, 1) {
     return g_push_begin;
 }
 
-// a primitive whose vertices came as an inline array, in the bound vertex format
-static void DrawInline(uint32_t prim, const std::vector<uint32_t>& vertices) {
-    if (vertices.empty()) return;
-    uint32_t stride = VertexBytes();
-    uint32_t bytes = uint32_t(vertices.size()) * 4;
-    if (stride && bytes % stride == 0) {
-        DrawUp(prim, bytes / stride, vertices.data(), stride);
-        return;
-    }
-    LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
-    if (gpu::g_calls) gpu::g_calls.Add("pushed draw prim %u left out, %u bytes of vertices of %u", prim, bytes, stride);
-}
-
 static void RunCommands(uint32_t begin, uint32_t end) {
-    constexpr uint32_t kBeginEnd = 0x17FC, kInlineArray = 0x1818;
     // vertex array offsets and formats, then index elements and draw arrays up to the inline array
     constexpr uint32_t kArrayOffsets = 0x1720, kArrayFormatsEnd = 0x17A0, kArrayDraws = 0x1800;
-    static std::vector<uint32_t> vertices;
-    uint32_t prim = 0;
     for (uint32_t p = begin; begin && p + 4 <= end;) {
         // count in bits 18 to 28, bit 30 keeps the method for every value
         uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
@@ -1977,14 +1985,7 @@ static void RunCommands(uint32_t begin, uint32_t end) {
         for (uint32_t i = 0; i < n; i++, p += 4) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
             ApplyVisibilityMethod(m, v);
-            if (m == kInlineArray) {
-                if (prim) vertices.push_back(v);
-            } else if (m == kBeginEnd) {
-                if (!v && prim) DrawInline(prim, vertices);
-                prim = v;
-                vertices.clear();
-                ApplyImmediate(m, v);
-            } else if ((m >= kArrayOffsets && m < kArrayFormatsEnd) || (m >= kArrayDraws && m < kInlineArray)) {
+            if ((m >= kArrayOffsets && m < kArrayFormatsEnd) || (m >= kArrayDraws && m < kInlineArray)) {
                 LOG_FIRST(16, "d3d: pushed commands draw from vertex arrays (method %04X), which is not run", m);
                 if (gpu::g_calls) gpu::g_calls.Add("pushed vertex array method %04X %08X left out", m, v);
             } else if (!ApplyConstant(m, v) && !ApplyImmediate(m, v) && m >> 2 < g_state.simple.size()) {
@@ -2056,6 +2057,7 @@ HLE_STDCALL(D3DDevice_Begin, 1) {
     g_im_prim = a[0];
     g_im_mask = 0;
     g_im_vertices.clear();
+    g_im_array.clear();
     SetDev(XDK_CDevice_Flags, Dev(XDK_CDevice_Flags) | 0x800);
     return 0;
 }
