@@ -31,11 +31,17 @@ void DropBuilds();
 // Shaders by source hash, any thread. Register keeps the source, Code compiles it the first time it is asked for.
 class ShaderBuilds {
 public:
+    // null with the errors when it fails
+    using Compiler = Microsoft::WRL::ComPtr<ID3DBlob> (*)(const std::string& src, const std::string& entry,
+                                                          const std::string& profile, std::string& errors);
+    explicit ShaderBuilds(Compiler compiler = CompileDxbc) : compiler_(compiler) {}
     uint64_t Register(std::string src, const char* entry, const char* profile);
     ID3DBlob* Code(uint64_t hash);  // null when it does not compile, the errors logged once
     bool Ready(uint64_t hash);      // Code returns at once
 
 private:
+    static Microsoft::WRL::ComPtr<ID3DBlob> CompileDxbc(const std::string& src, const std::string& entry,
+                                                        const std::string& profile, std::string& errors);
     enum class State { Source, Compiling, Done };
     struct Shader {
         std::string text;
@@ -44,6 +50,7 @@ private:
         Microsoft::WRL::ComPtr<ID3DBlob> code;
         State state = State::Source;
     };
+    Compiler compiler_;
     std::unordered_map<uint64_t, Shader> shaders_;
     std::mutex lock_;
     std::condition_variable done_;

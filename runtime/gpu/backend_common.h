@@ -163,8 +163,6 @@ struct DrawShaders {
     uint64_t vh = 0;
     uint64_t pkey = 0;
     uint64_t ph = 0;
-    ID3DBlob* vs_code = nullptr;
-    ID3DBlob* ps_code = nullptr;
 };
 
 // the render target's console size in pixels, or the depth buffer's without one

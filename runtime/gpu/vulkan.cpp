@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <imgui.h>
@@ -29,6 +30,7 @@
 #include "gpu/backend_common.h"
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
+#include "gpu/shader_builds.h"
 #include "gpu/spirv.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
@@ -708,8 +710,10 @@ private:
     void ReleasePackTextures();
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
-    VkPipeline EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
-    VkPipeline CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
+    VkPipeline EnsurePipeline(const PsoKey& k, bool wait);
+    void PostPipeline(const PsoKey& k, uint64_t hash);
+    void TakeBuiltPipelines();
+    VkPipeline CreatePipeline(const PsoKey& k);
     VkShaderModule EnsurePointShader(bool sprite);
     bool UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                          GuestExtent size, DrawConstants& c, Bindings& b);
@@ -811,8 +815,8 @@ private:
     // the driver's compiled pipelines, kept between runs
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     std::filesystem::path cache_file_;
-    uint32_t cache_unsaved_ = 0;
-    std::chrono::steady_clock::time_point cache_t_;  // the last pipeline the cache took
+    std::atomic<uint32_t> cache_unsaved_{0};
+    std::atomic<std::chrono::steady_clock::time_point> cache_t_{};  // the last pipeline the cache took
 
     Frame frames_[kFrames];
     uint64_t frame_ = 0;
@@ -856,11 +860,18 @@ private:
     bool ramp_dirty_ = false;
     bool gamma_ = false;
 
-    std::unordered_map<uint64_t, ComPtr<ID3DBlob>> blobs_;
+    ShaderBuilds shaders_{CompileSpirv};
     std::unordered_map<uint64_t, uint64_t> shader_src_;  // vertex and pixel program keys to source hash
-    std::unordered_map<uint64_t, VkShaderModule> modules_;  // by source hash
-    VkShaderModule point_gs_[2] = {};  // PointHlsl, SpriteHlsl
+    std::unordered_map<uint64_t, VkShaderModule> modules_;  // by source hash, under modules_lock_
+    std::mutex modules_lock_;
     std::unordered_map<uint64_t, VkPipeline> pipelines_;
+    // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
+    std::unordered_set<uint64_t> building_;
+    std::mutex built_lock_;
+    std::vector<std::pair<uint64_t, VkPipeline>> built_;  // under built_lock_
+    std::atomic<bool> built_ready_{false};
+    bool unfinished_ = false;  // this frame skipped a draw
+    std::chrono::steady_clock::time_point shown_t_{};  // the last frame shown
     std::unordered_map<uint64_t, VkPipeline> pass_pipelines_;  // null when a pass's shaders failed
     std::unordered_map<uint64_t, VkSampler> samplers_;
 
@@ -919,7 +930,6 @@ private:
     struct LastDraw {
         const Assembled* geometry = nullptr;
         const PsoKey* key = nullptr;
-        ID3DBlob* vs = nullptr;
     } last_draw_;
     CaptureLog cap_;
     // a texture a captured draw read, by its textures_ key: saved as the frame ends
@@ -981,6 +991,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
 
 // another renderer may take the window next: the GPU finishes, the swap chain and the surface go
 VulkanBackend::~VulkanBackend() {
+    DropBuilds();
     if (started_) g_started--;
     if (device_ && device_ready_) {
         vkDeviceWaitIdle(device_);
@@ -1014,6 +1025,7 @@ VulkanBackend::~VulkanBackend() {
         vkDestroyQueryPool(device_, query_pool_, nullptr);
         SavePipelineCache();
         vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
+        TakeBuiltPipelines();
         for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m, nullptr);
@@ -1796,8 +1808,8 @@ bool VulkanBackend::Redraw(const std::string& pixel_hlsl, Picture& out) {
     const Target* bound = bound_rt_ ? bound_rt_ : bound_ds_;
     if (!last_draw_.key || !bound || !to.own.image || to.w != bound->w || to.h != bound->h) return false;
     PsoKey k = RedrawKey(*last_draw_.key, to.fmt);
-    ID3DBlob* ps = Compile(pixel_hlsl, "main", "ps_6_0", k.ps);
-    VkPipeline p = ps ? EnsurePipeline(k, last_draw_.vs, ps) : VK_NULL_HANDLE;
+    k.ps = shaders_.Register(pixel_hlsl, "main", "ps_6_0");
+    VkPipeline p = EnsurePipeline(k, true);
     if (!p) return false;
     BeginRendering(&to.own, nullptr);
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, p);
@@ -1880,26 +1892,14 @@ void VulkanBackend::PushBindings(const Bindings& b) {
     vkCmdPushDescriptorSetKHR(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 4, w);
 }
 
+// on this thread
 ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash) {
-    // one source can hold several entry points
-    uint64_t profile_seed = Hash(profile, std::strlen(profile));
-    uint64_t entry_seed = Hash(entry, std::strlen(entry), profile_seed);
-    hash = Hash(src.data(), src.size(), entry_seed);
-    auto it = blobs_.find(hash);
-    if (it != blobs_.end()) return it->second.Get();
-    PerfScope perf_compile{g_perf.compile};
-    g_perf.shaders++;
-    std::string errors;
-    ComPtr<ID3DBlob> code = CompileSpirv(src, entry, profile, errors);
-    if (!code) {
-        LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
-        LOGE("%s", src.c_str());
-    }
-    blobs_[hash] = code;
-    return code.Get();
+    hash = shaders_.Register(src, entry, profile);
+    return shaders_.Code(hash);
 }
 
 VkShaderModule VulkanBackend::EnsureModule(uint64_t hash, ID3DBlob* code) {
+    std::lock_guard lock(modules_lock_);
     VkShaderModule& m = modules_[hash];
     if (m) return m;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -2325,17 +2325,17 @@ bool VulkanBackend::BindTargets(const State& s) {
     return true;
 }
 
-// sets sh.vh and sh.vs_code, compiling the shader on a cache miss
+// sets sh.vh, EnsurePipeline compiles it
 void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh) {
     auto vit = shader_src_.find(sh.vkey);
     if (vit != shader_src_.end()) {
-        sh.vs_code = blobs_[vit->second].Get();
         sh.vh = vit->second;
         return;
     }
     std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
     if (sh.quad) src = QuadHlsl(std::move(src));
-    sh.vs_code = Compile(src, "main", "vs_6_0", sh.vh);
+    g_perf.shaders++;
+    sh.vh = shaders_.Register(std::move(src), "main", "vs_6_0");
     shader_src_[sh.vkey] = sh.vh;
 }
 
@@ -2577,16 +2577,16 @@ void VulkanBackend::ReleasePackTextures() {
     pack_textures_.clear();
 }
 
-// sets sh.ph and sh.ps_code, compiling the shader on a cache miss
+// sets sh.ph, EnsurePipeline compiles it
 void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
     // pixel shaders share the map with vertex shaders, the salt keeps their keys apart
     auto pit = shader_src_.find(sh.pkey ^ kPixelKeySalt);
     if (pit != shader_src_.end()) {
-        sh.ps_code = blobs_[pit->second].Get();
         sh.ph = pit->second;
         return;
     }
-    sh.ps_code = Compile(PixelHlsl(pk), "main", "ps_6_0", sh.ph);
+    g_perf.shaders++;
+    sh.ph = shaders_.Register(PixelHlsl(pk), "main", "ps_6_0");
     shader_src_[sh.pkey ^ kPixelKeySalt] = sh.ph;
 }
 
@@ -2611,18 +2611,48 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, uint64_
     KeyRasterizer(s, a, k);
 }
 
-// the pipeline for the key, made once; null when it can't be
-VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
+// null when it can't be made, or while the build threads make it
+VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
+    if (built_ready_) TakeBuiltPipelines();
     uint64_t h = Hash(&k, sizeof(k));
     auto it = pipelines_.find(h);
     if (it != pipelines_.end()) return it->second;
+    if (app::Get().async_shaders && !wait && !cap_.file) {
+        PostPipeline(k, h);
+        return VK_NULL_HANDLE;
+    }
+    PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
-    VkPipeline p = CreatePipeline(k, vs, ps);
-    pipelines_[h] = p;
-    return p;
+    return pipelines_[h] = CreatePipeline(k);
 }
 
-VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
+void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
+    unfinished_ = true;
+    if (!building_.insert(hash).second) return;
+    PostBuild([this, k, hash] {
+        VkPipeline p = CreatePipeline(k);
+        std::lock_guard lock(built_lock_);
+        built_.emplace_back(hash, p);
+        built_ready_ = true;
+    });
+}
+
+void VulkanBackend::TakeBuiltPipelines() {
+    std::lock_guard lock(built_lock_);
+    built_ready_ = false;
+    for (auto& [hash, p] : built_) {
+        // one a waiting draw made meanwhile stays, command buffers hold it
+        if (!pipelines_.emplace(hash, p).second) vkDestroyPipeline(device_, p, nullptr);
+        building_.erase(hash);
+    }
+    built_.clear();
+}
+
+// any thread
+VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k) {
+    ID3DBlob* vs = shaders_.Code(k.vs);
+    ID3DBlob* ps = shaders_.Code(k.ps);
+    if (!vs || !ps) return VK_NULL_HANDLE;
     bool points = k.topo == uint32_t(Topology::Points);
     VkShaderModule vm = EnsureModule(k.vs, vs);
     VkShaderModule pm = EnsureModule(k.ps, ps);
@@ -2691,12 +2721,9 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob
 
 // a point is drawn as its whole console pixel, or a sprite as its square, by a geometry shader
 VkShaderModule VulkanBackend::EnsurePointShader(bool sprite) {
-    VkShaderModule& gs = point_gs_[sprite];
-    if (gs) return gs;
     uint64_t h;
     ID3DBlob* code = Compile(sprite ? SpriteHlsl() : PointHlsl(), "main", "gs_6_0", h);
-    if (code) gs = EnsureModule(h, code);
-    return gs;
+    return code ? EnsureModule(h, code) : VK_NULL_HANDLE;
 }
 
 // false when the ring has no room left for them
@@ -2939,7 +2966,6 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return skip("shader failed");
 
     // pipeline
     PsoKey k;
@@ -2947,8 +2973,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     k.sprite = sh.sprite;
     uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
     if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
-    VkPipeline pipeline = EnsurePipeline(k, sh.vs_code, sh.ps_code);
-    if (!pipeline) return skip("pipeline failed");
+    // a quad is a picture or a pass over the screen: left out it shows what lies under it, so it waits
+    VkPipeline pipeline = EnsurePipeline(k, count <= kQuadVertices);
+    if (!pipeline) return skip("shader or pipeline failed");
 
     // constants, texture views and samplers, then the draw in its targets' instance
     GuestExtent size;
@@ -2976,7 +3003,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     DrawGeometry(a);
     EndCountedDraw(s, query);
     if (!hooks_) return;
-    last_draw_ = {&a, &k, sh.vs_code};
+    last_draw_ = {&a, &k};
     hooks_->Drawn(*this, s, pk);
     last_draw_ = {};
 }
@@ -3572,9 +3599,14 @@ void VulkanBackend::Present(const Surface& front) {
     if (ramp_dirty_) UploadGammaRamp();
     Frame& f = CurrentFrame();
     uint32_t index = 0;
+    // a frame missing draws is not shown, the last whole one stays up
+    auto now = std::chrono::steady_clock::now();
+    bool hold = unfinished_ && now - shown_t_ < kHoldMax;
+    unfinished_ = false;
     auto perf_swap = PerfClock::now();
-    bool show = !minimized_ && swapchain_ && Acquire(f.acquired, index);
+    bool show = !hold && !minimized_ && swapchain_ && Acquire(f.acquired, index);
     g_perf.swap += PerfMs(perf_swap);
+    if (show) shown_t_ = now;
     if (show) DrawFrame(shown ? shown->img : nullptr, index);
     Presenting p{f.acquired, show ? rendered_[index] : VK_NULL_HANDLE};
     Submit(false, show ? &p : nullptr);
@@ -3595,7 +3627,7 @@ void VulkanBackend::Present(const Surface& front) {
     CountFps();
     if (diag::Perf()) LogPerf();
     ApplySettings();
-    if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_ > kCacheIdle) SavePipelineCache();
+    if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_.load() > kCacheIdle) SavePipelineCache();
 }
 
 // the slot is not reused before the caller's wait: the title runs at most one present ahead

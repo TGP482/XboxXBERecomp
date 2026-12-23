@@ -56,18 +56,6 @@ void StartThreads() {
     LOGR("Shader build threads: %d", n);
 }
 
-ComPtr<ID3DBlob> CompileDxbc(const std::string& src, const std::string& entry, const std::string& profile) {
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> err;
-    HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
-    if (SUCCEEDED(hr)) return code;
-    const char* why = err ? static_cast<const char*>(err->GetBufferPointer()) : "?";
-    LOGE("%s compile failed: %s", profile.c_str(), why);
-    LOGE("%s", src.c_str());
-    return nullptr;
-}
-
 }  // namespace
 
 void PostBuild(std::function<void()> job) {
@@ -86,6 +74,17 @@ void DropBuilds() {
     std::unique_lock lock(p.lock);
     p.jobs.clear();
     p.idle.wait(lock, [&] { return p.running == 0; });
+}
+
+ComPtr<ID3DBlob> ShaderBuilds::CompileDxbc(const std::string& src, const std::string& entry,
+                                           const std::string& profile, std::string& errors) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> err;
+    HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
+                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
+    if (SUCCEEDED(hr)) return code;
+    if (err) errors = static_cast<const char*>(err->GetBufferPointer());
+    return nullptr;
 }
 
 uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* profile) {
@@ -115,7 +114,12 @@ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
     if (s.state == State::Done) return s.code.Get();
     s.state = State::Compiling;
     lock.unlock();
-    ComPtr<ID3DBlob> code = CompileDxbc(s.text, s.entry, s.profile);
+    std::string errors;
+    ComPtr<ID3DBlob> code = compiler_(s.text, s.entry, s.profile, errors);
+    if (!code) {
+        LOGE("%s compile failed: %s", s.profile.c_str(), errors.c_str());
+        LOGE("%s", s.text.c_str());
+    }
     lock.lock();
     s.code = std::move(code);
     s.text = {};
