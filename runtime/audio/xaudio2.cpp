@@ -48,9 +48,10 @@ struct DeviceWatch : IXAudio2EngineCallback {
 };
 DeviceWatch g_device;
 
-constexpr uint32_t kFrames = 96;  // a block, three of the console's own frames
-constexpr std::chrono::milliseconds kBlockTime{kFrames * 1000 / kRate};
-constexpr uint32_t kRetryBlocks = kRate / kFrames;  // a second between tries to open a device
+constexpr uint32_t kFrames = 32;  // a step, the console's own: what the title changes is heard from the next one on
+constexpr uint32_t kSteps = 3;    // in a buffer, as XAudio2 queues only so many of them
+using Steps = std::chrono::duration<int64_t, std::ratio<kFrames, kRate>>;
+constexpr uint32_t kRetrySteps = kRate / kFrames;  // a second between tries to open a device
 
 struct Output {
     IXAudio2* xa = nullptr;
@@ -183,30 +184,33 @@ std::optional<Output> Open() {
 void RenderUnheard(const std::function<void(float*, uint32_t)>& render) {
     std::vector<float> buf(kFrames * kChannels);
     auto start = std::chrono::steady_clock::now();
-    for (uint32_t done = 0; done < kRetryBlocks;) {
+    for (uint32_t done = 0; done < kRetrySteps;) {
         auto due = std::chrono::steady_clock::now() - start;
-        for (; done < kRetryBlocks && done * kBlockTime < due; done++) render(buf.data(), kFrames);
+        for (; done < kRetrySteps && Steps(done) < due; done++) render(buf.data(), kFrames);
         Sleep(2);
     }
 }
 
 void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     using Clock = std::chrono::steady_clock;
-    constexpr uint32_t kPass = kRate / 100 / kFrames;  // blocks XAudio2 takes at once, every 10 ms
+    constexpr uint32_t kBufferFrames = kFrames * kSteps;
+    constexpr uint32_t kPass = kRate / 100 / kBufferFrames;  // buffers XAudio2 takes at once, every 10 ms
     constexpr uint32_t kMostAhead = 10 * kPass;
     constexpr auto kSettle = std::chrono::minutes(2);
-    // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
+    // one slot more than can be queued, so the one being filled is never one XAudio2 still reads
     constexpr uint32_t kSlots = kMostAhead + kPass + 1;
     static_assert(kSlots <= XAUDIO2_MAX_QUEUED_BUFFERS);
-    std::vector<float> bufs(kSlots * kFrames * kChannels);
-    uint32_t n = 0;
+    std::vector<float> bufs(kSlots * kBufferFrames * kChannels);
+    uint32_t slot = 0;
+    uint32_t filled = 0;  // steps in its buffer
     uint32_t queued = 0;
     SubFilter sub_filter;
     auto mix = [&] {
-        float* b = &bufs[(n % kSlots) * kFrames * kChannels];
-        g_queue_ms = queued * uint32_t(kBlockTime.count());
-        render(b, kFrames);
-        for (float* speakers = b; speakers < b + kFrames * kChannels; speakers += kChannels) {
+        float* buffer = &bufs[slot * kBufferFrames * kChannels];
+        float* step = buffer + filled * kFrames * kChannels;
+        g_queue_ms = (queued * kSteps + filled) * kFrames * 1000 / kRate;
+        render(step, kFrames);
+        for (float* speakers = step; speakers < step + kFrames * kChannels; speakers += kChannels) {
             float& sub = speakers[kSub];
             sub = CutAtFullScale(sub_filter.Run(sub));
             if (!out.downmix) continue;
@@ -214,14 +218,16 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             speakers[0] = front.left;
             speakers[1] = front.right;
         }
+        if (++filled < kSteps) return;
         XAUDIO2_BUFFER xb{};
-        xb.AudioBytes = kFrames * kChannels * sizeof(float);
-        xb.pAudioData = reinterpret_cast<const BYTE*>(b);
+        xb.AudioBytes = kBufferFrames * kChannels * sizeof(float);
+        xb.pAudioData = reinterpret_cast<const BYTE*>(buffer);
         out.voice->SubmitSourceBuffer(&xb);
-        n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
+        slot = (slot + 1) % kSlots;
+        filled = 0;
         queued++;
     };
-    uint32_t ahead = kPass;  // blocks left in the queue after a pass
+    uint32_t ahead = kPass;  // buffers left in the queue after a pass
     uint32_t least = ahead;  // fewest that were left since the last change
     while (queued < ahead + kPass) mix();
     out.voice->Start();
@@ -253,7 +259,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         bool starved = !queued && ahead < kMostAhead;
         if (starved) {
             ahead += kPass;
-            LOGR("audio: output starved, queueing %u ms", ahead * uint32_t(kBlockTime.count()));
+            LOGR("audio: output starved, queueing %u ms", ahead * kBufferFrames * 1000 / kRate);
         }
         if (starved || last_pass - changed > kSettle) {
             if (!starved && least) ahead -= (least - 1) / kPass * kPass;
@@ -261,8 +267,9 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             changed = last_pass;
         }
         // the queue refills at the rate it plays, so the title's changes are heard in even steps
-        uint32_t since = uint32_t(std::min<int64_t>((Clock::now() - last_pass) / kBlockTime, kMostAhead));
-        if (queued < std::min(ahead + since, kSlots - 1)) mix();
+        int64_t since = std::chrono::duration_cast<Steps>(Clock::now() - last_pass).count();
+        int64_t wanted = std::min<int64_t>(ahead * kSteps + since, (kSlots - 1) * kSteps);
+        if (queued * kSteps + filled < wanted) mix();
         else Sleep(1);
     }
 }
