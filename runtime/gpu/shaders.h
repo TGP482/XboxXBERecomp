@@ -63,6 +63,7 @@ std::string PixelHlsl(const PixelKey& k);
 // a screen quad's vertex or pixel shader: texture coordinates as the quad was drawn, before its far edges were pulled
 // out, and no further out than the console's first and last pixel centres across it
 std::string QuadHlsl(std::string s);
+std::string QuadHlsl(std::string s, const PixelKey* k);  // k: a pixel shader's key, null for a vertex shader
 // depth stored reversed (1 at the near clip, 0 at the far one) from DrawConstants::zparams, for a vertex shader
 std::string ReversedDepthHlsl(std::string s);
 // a program that writes screen positions itself: the offset the console's library adds taken back out, so they land

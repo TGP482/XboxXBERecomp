@@ -1067,13 +1067,17 @@ std::string PixelHlsl(const PixelKey& k) {
     body += Hooks().Output() + "return outc;\n}\n";
     s += body;
     if (k.variant) s = Hooks().Pixel(std::move(s), k.variant);
-    return k.quad ? QuadHlsl(std::move(s)) : s;
+    return k.quad ? QuadHlsl(std::move(s), &k) : s;
+}
+
+std::string QuadHlsl(std::string s) {
+    return QuadHlsl(std::move(s), nullptr);
 }
 
 // The vertex shader hands on the pixel position as drawn and as pulled (e) and its position input (a). The pixel shader
 // takes the stretch back out. The console drew the quad's pixel centres only, so a host pixel past the first or last of
 // them reads what that centre read: further out a linear filter takes in texels the console never sampled.
-std::string QuadHlsl(std::string s) {
+std::string QuadHlsl(std::string s, const PixelKey* k) {
     auto sub = [&](const char* at, const char* before, const char* after) {
         size_t p = s.find(at);
         if (p != std::string::npos) s.replace(p, std::strlen(at), std::string(before) + at + after);
@@ -1087,26 +1091,45 @@ std::string QuadHlsl(std::string s) {
     sub("    o.pos = cp;\n",
         "    o.e = float4(sp, (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy);\n    o.a = ip.xy;\n", "");
     sub("float4 main(VOut i, bool front", R"(// p less its drawn place, p held between the centres inside the edges
-float held(float drawn, float p, float edge0, float edge1, bool on) {
-    float first = ceil(min(edge0, edge1) - 1.0 / 32), last = ceil(max(edge0, edge1) - 1.0 / 32) - 1;
-    return (on && first <= last ? clamp(p, first, last) : p) - drawn;
+// texel: the one read at drawn, rate: texels a pixel
+float held(float drawn, float p, float edge0, float edge1, bool on, float texel, float rate, float size) {
+    float lo = min(edge0, edge1), hi = max(edge0, edge1);
+    float first = ceil(lo - 1.0 / 32), last = ceil(hi - 1.0 / 32) - 1;
+    if (!on || first > last) return p - drawn;
+    // texel for pixel, half of a piece's first texel blends with its neighbour in the texture: start at its centre
+    if (abs(abs(rate) - 1) < 1.0 / 64) {
+        float t = (texel + (lo - drawn) * rate) * sign(rate);
+        first = max(first, lo + ceil(t - 17.0 / 32) + 0.5 - t);
+        // a piece one texel longer than its texture wraps to the far side there
+        float over = texel + (hi - drawn) * rate - size;
+        if (rate > 0 && over > 1.0 / 32 && over < 33.0 / 32) last = min(last, hi - over - 0.5);
+    }
+    return max(min(p, last), first) - drawn;
 }
 // quadb's edges in pixels as drawn, from how the position input changes across them; an axis the input turns on is left
-float2 quadshift(float4 e, float2 a, float w) {
+float2 quadshift(float4 e, float2 a, float w, float2 uv, float2 size) {
     float2 g = float2(ddx(e.x), ddy(e.y)), along = float2(ddx(a.x), ddy(a.y)), across = float2(ddy(a.x), ddx(a.y));
     float2 edge0 = e.xy + (quadb.xy - a) * g / along, edge1 = e.xy + (quadb.zw - a) * g / along;
     bool x = quadb.z > quadb.x && abs(across.x) < 0.01 * abs(along.x);
     bool y = quadb.w > quadb.y && abs(across.y) < 0.01 * abs(along.y);
     // w changes across a surface seen at an angle, such as a sky face: with a corner behind the camera e is meaningless
     bool facing = fwidth(w) <= 1e-5 * w;
-    return facing ? float2(held(e.x, e.z, edge0.x, edge1.x, x), held(e.y, e.w, edge0.y, edge1.y, y)) : 0;
+    float2 rate = float2(ddx(uv.x), ddy(uv.y)) / g;
+    return facing ? float2(held(e.x, e.z, edge0.x, edge1.x, x, uv.x, rate.x, size.x),
+                           held(e.y, e.w, edge0.y, edge1.y, y, uv.y, rate.y, size.y)) : 0;
 }
 float4 unstretch(float4 t, float4 e, float2 d) {
     float2 g = float2(ddx(e.x), ddy(e.y));
     return t + (d.x ? d.x / g.x * ddx(t) : 0) + (d.y ? d.y / g.y * ddy(t) : 0);
 }
 )", "");
-    for (int i = 0; i < 4; i++) sub(F("i.tc%d", i).c_str(), "unstretch(", ", i.e, quadshift(i.e, i.a, i.pos.w))");
+    for (int i = 0; k && i < 4; i++) {
+        const TexInfo& t = k->tex[i];
+        bool picture = t.kind == kTex2D && !t.shadow && !(t.flags & kTexTarget);
+        std::string uv = !picture ? "0" : F(t.rect ? "i.tc%d.xy" : "i.tc%d.xy * texsize[%d].xy", i, i);
+        std::string after = F(", i.e, quadshift(i.e, i.a, i.pos.w, %s, texsize[%d].xy))", uv.c_str(), i);
+        sub(F("i.tc%d", i).c_str(), "unstretch(", after.c_str());
+    }
     return s;
 }
 

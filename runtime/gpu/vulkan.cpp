@@ -2929,6 +2929,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         Draw(SpriteStageZero(s), prim, start, count, indices);
         return;
     }
+    if (QuadsOneByOne(s, prim, count)) {
+        for (uint32_t i = 0; i + kQuadCorners <= count; i += kQuadCorners) {
+            Draw(s, prim, start + i, kQuadCorners, indices ? indices + i * sizeof(uint16_t) : nullptr);
+        }
+        return;
+    }
     auto skip = [&](const char* why) {
         if (cap_.file) CapSkip(cap_.file, cap_.i++, s, prim, count, why);
     };

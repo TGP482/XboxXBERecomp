@@ -393,14 +393,25 @@ uint32_t SimpleState(const State& s, uint32_t method) {
     return s.simple[method >> 2];
 }
 
+// no depth test can reject its pixels
+static bool Untested(const State& s) {
+    return !s.rs[kRsZEnable] || SimpleState(s, kMZFunc) == kZAlways;
+}
+
+// a menu cut into pieces, a few quads in one draw: QuadHlsl keeps lines out of the seams, one quad at a time
+bool QuadsOneByOne(const State& s, uint32_t prim, uint32_t count) {
+    constexpr uint32_t kQuadList = 8;
+    constexpr uint32_t kMostVertices = 32;  // longer lists are text, its letters don't touch
+    return prim == kQuadList && count > kQuadVertices && count <= kMostVertices && s.textures[0] && Untested(s);
+}
+
 DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count) {
     DrawShaders sh;
     // a shader made from a declaration alone (no program) is the fixed function pipeline on those inputs
     sh.prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
     // up to a quad no depth test can reject: it may be a pass over the whole target, see QuadHlsl; points never are
     bool points = a.topology == Topology::Points;
-    bool untested = !s.rs[kRsZEnable] || SimpleState(s, kMZFunc) == kZAlways;
-    sh.quad = count <= kQuadVertices && untested && !points;
+    sh.quad = count <= kQuadVertices && Untested(s) && !points;
     sh.fixed_transform = !sh.prog && !a.pretransformed;
     sh.sprite = points && sh.prog && s.rs[kRsPointSpriteEnable];
     if (!sh.prog) sh.fk = MakeFixedKey(s);

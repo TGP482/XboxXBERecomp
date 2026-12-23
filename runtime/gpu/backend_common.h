@@ -202,6 +202,7 @@ constexpr uint32_t kTaddressWrap = 1;
 constexpr uint32_t kTaddressClamp = 3;
 
 constexpr uint32_t kQuadVertices = 6;  // a quad drawn as two triangles
+constexpr uint32_t kQuadCorners = 4;
 
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 
@@ -264,6 +265,7 @@ RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h);
 
 // shaders and pipeline keys
 DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count);
+bool QuadsOneByOne(const State& s, uint32_t prim, uint32_t count);
 void EnsureProgramHash(const State& s);
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh);
