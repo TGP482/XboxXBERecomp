@@ -417,7 +417,7 @@ std::string TexFetch(const PixelKey& k, int i) {
         return F("float dp%d%s = dot(tc%d.xyz, %s);\n", n, coord == n ? "" : "n", coord, DotInput(map, src).c_str());
     };
     auto tex2d = [&](const std::string& uv) {
-        if (t.flags & kTexWide) return F("spreadtap(tex%d, smp%d, %s, spread[%d], %s)", i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
+        if (t.flags & kTexWide) return F("spreadtap(tex%d, smp%d, %s, spread[%d], %s, taprect[%d])", i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str(), i);
         return F("tex%d.Sample(smp%d, %s)", i, i, uv.c_str());
     };
     auto cube = [&](const std::string& dir) {
@@ -499,12 +499,16 @@ float4 unflip(float4 u, float4 sign) { float4 b = u * 255; return (b + sign * (b
 // the texel's high word (alpha, red) and low word (green, blue) over 0..1, then 1
 float3 hilo(float4 t) { float4 b = round(t * 255); return float3(b.a * 256 + b.r, b.g * 256 + b.b, 65535) / 65535; }
 )";
-const char* kPsTail = R"(float4 spreadtap(Texture2D t, SamplerState s, float2 uv, float4 w, float m) {
+const char* kPsTail = R"(// the part of each stage's target a tap may read, QuadHlsl narrows it
+static float4 taprect[4] = {float4(-1e9, -1e9, 1e9, 1e9), float4(-1e9, -1e9, 1e9, 1e9), float4(-1e9, -1e9, 1e9, 1e9),
+                            float4(-1e9, -1e9, 1e9, 1e9)};
+float4 spreadtap(Texture2D t, SamplerState s, float2 uv, float4 w, float m, float4 rect) {
     float4 c = 0;
     int n = (int)w.z;
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++) {
-            float4 v = t.SampleLevel(s, uv + w.xy * (float2(x, y) - (n - 1) * 0.5), 0);
+            float2 at = uv + w.xy * (float2(x, y) - (n - 1) * 0.5);
+            float4 v = t.SampleLevel(s, clamp(at, rect.xy, rect.zw), 0);
             c += float4(saturate(v.rgb * m), v.a);
         }
     return c / (n * n);
@@ -1064,7 +1068,7 @@ std::string PixelHlsl(const PixelKey& k) {
                 body += F("float4 t%d = shadow(tex%d, smp%d, ", i, i, i) + TexUv(t, i, F("tc%d.xy / tc%d.w", i, i)) +
                         F(", tc%d.z / tc%d.w, %d, i.pos.xy, texsize[%d].xy);\n", i, i, t.shadow, i);
             else if (t.kind == kTex2D && (t.flags & kTexWide))
-                body += F("float4 t%d = spreadtap(tex%d, smp%d, %s, spread[%d], %s);\n", i, i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str());
+                body += F("float4 t%d = spreadtap(tex%d, smp%d, %s, spread[%d], %s, taprect[%d]);\n", i, i, i, uv.c_str(), i, Hooks().ReadScale(t).c_str(), i);
             else if (t.kind == kTex2D) body += F("float4 t%d = tex%d.Sample(smp%d, %s);\n", i, i, i, uv.c_str());
             else if (t.kind == kTexCube && !(cube = Hooks().Cube(t, i, F("tc%d.xyz", i))).empty()) body += F("float4 t%d = %s;\n", i, cube.c_str());
             else if (t.kind) body += F("float4 t%d = tex%d.Sample(smp%d, tc%d.xyz);\n", i, i, i, i);
@@ -1124,16 +1128,36 @@ float held(float drawn, float p, float edge0, float edge1, bool on, float texel,
     return max(min(p, last), first) - drawn;
 }
 // quadb's edges in pixels as drawn, from how the position input changes across them; an axis the input turns on is left
-float2 quadshift(float4 e, float2 a, float w, float2 uv, float2 size) {
+struct Edges {
+    float2 from, to;
+    bool facing, x, y;
+};
+Edges quadedges(float4 e, float2 a, float w) {
     float2 g = float2(ddx(e.x), ddy(e.y)), along = float2(ddx(a.x), ddy(a.y)), across = float2(ddy(a.x), ddx(a.y));
-    float2 edge0 = e.xy + (quadb.xy - a) * g / along, edge1 = e.xy + (quadb.zw - a) * g / along;
-    bool x = quadb.z > quadb.x && abs(across.x) < 0.01 * abs(along.x);
-    bool y = quadb.w > quadb.y && abs(across.y) < 0.01 * abs(along.y);
+    Edges q;
+    q.from = e.xy + (quadb.xy - a) * g / along;
+    q.to = e.xy + (quadb.zw - a) * g / along;
     // w changes across a surface seen at an angle, such as a sky face: with a corner behind the camera e is meaningless
-    bool facing = fwidth(w) <= 1e-5 * w;
-    float2 rate = float2(ddx(uv.x), ddy(uv.y)) / g;
-    return facing ? float2(held(e.x, e.z, edge0.x, edge1.x, x, uv.x, rate.x, size.x),
-                           held(e.y, e.w, edge0.y, edge1.y, y, uv.y, rate.y, size.y)) : 0;
+    q.facing = fwidth(w) <= 1e-5 * w;
+    q.x = q.facing && quadb.z > quadb.x && abs(across.x) < 0.01 * abs(along.x);
+    q.y = q.facing && quadb.w > quadb.y && abs(across.y) < 0.01 * abs(along.y);
+    return q;
+}
+float2 quadshift(float4 e, float2 a, float w, float2 uv, float2 size) {
+    Edges q = quadedges(e, a, w);
+    float2 rate = float2(ddx(uv.x), ddy(uv.y)) / float2(ddx(e.x), ddy(e.y));
+    return q.facing ? float2(held(e.x, e.z, q.from.x, q.to.x, q.x, uv.x, rate.x, size.x),
+                             held(e.y, e.w, q.from.y, q.to.y, q.y, uv.y, rate.y, size.y)) : 0;
+}
+// uv at the quad's edges, half a texel inside: past them a wide tap reads what the console never sampled
+float4 quadrect(float4 e, float2 a, float w, float2 uv, float2 half_texel, float shift) {
+    Edges q = quadedges(e, a, w);
+    uv += shift * (ddx(uv) + ddy(uv));
+    float2 rate = float2(ddx(uv.x), ddy(uv.y)) / float2(ddx(e.x), ddy(e.y));
+    float2 u0 = uv + (q.from - e.xy) * rate, u1 = uv + (q.to - e.xy) * rate;
+    float2 lo = min(u0, u1) + half_texel, hi = max(u0, u1) - half_texel;
+    bool x = q.x && lo.x < hi.x, y = q.y && lo.y < hi.y;
+    return float4(x ? lo.x : -1e9, y ? lo.y : -1e9, x ? hi.x : 1e9, y ? hi.y : 1e9);
 }
 float4 unstretch(float4 t, float4 e, float2 d) {
     float2 g = float2(ddx(e.x), ddy(e.y));
@@ -1146,6 +1170,10 @@ float4 unstretch(float4 t, float4 e, float2 d) {
         std::string uv = !picture ? "0" : F(t.rect ? "i.tc%d.xy" : "i.tc%d.xy * texsize[%d].xy", i, i);
         std::string after = F(", i.e, quadshift(i.e, i.a, i.pos.w, %s, texsize[%d].xy))", uv.c_str(), i);
         sub(F("i.tc%d", i).c_str(), "unstretch(", after.c_str());
+        if (!(t.flags & kTexWide)) continue;
+        std::string rect = F("    taprect[%d] = quadrect(i.e, i.a, i.pos.w, i.tc%d.xy%s, 0.5 / texsize[%d].xy, rtshift[%d]);\n",
+                             i, i, t.rect ? F(" / texsize[%d].xy", i).c_str() : "", i, i);
+        sub("    float4 v0 = ", rect.c_str(), "");
     }
     return s;
 }
