@@ -1143,13 +1143,20 @@ float held(float drawn, float p, float edge0, float edge1, bool on, float texel,
     float lo = min(edge0, edge1), hi = max(edge0, edge1);
     float first = ceil(lo - 1.0 / 32), last = ceil(hi - 1.0 / 32) - 1;
     if (!on || first > last) return p - drawn;
+    float from = texel + (lo - drawn) * rate;
+    float to = texel + (hi - drawn) * rate;
+    float texels = abs(rate);
     // texel for pixel, half of a piece's first texel blends with its neighbour in the texture: start at its centre
-    if (abs(abs(rate) - 1) < 1.0 / 64) {
-        float t = (texel + (lo - drawn) * rate) * sign(rate);
+    if (abs(texels - 1) < 1.0 / 64) {
+        float t = from * sign(rate);
         first = max(first, lo + ceil(t - 17.0 / 32) + 0.5 - t);
         // a piece one texel longer than its texture wraps to the far side there
-        float over = texel + (hi - drawn) * rate - size;
+        float over = to - size;
         if (rate > 0 && over > 1.0 / 32 && over < 33.0 / 32) last = min(last, hi - over - 0.5);
+    } else if (texels > 1 && texels < 3 && abs(from - round(from)) < 1.0 / 32 && abs(to - round(to)) < 1.0 / 32) {
+        // a letter narrowed for a wide screen: the next one in the texture starts half a texel past its last centre
+        first = lo + 0.5 / texels;
+        last = hi - 0.5 / texels;
     }
     return max(min(p, last), first) - drawn;
 }
