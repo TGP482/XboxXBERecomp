@@ -147,6 +147,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_SetVertexShaderInput FFFFFE17
 #define HAS_D3DDevice_SetVertexShaderInput 0
 #endif
+#ifndef SYM_CMiniport_LoadGammaRamp
+#define SYM_CMiniport_LoadGammaRamp FFFFFE18
+#define HAS_CMiniport_LoadGammaRamp 0
+#endif
 #ifndef SYM_D3D_UpdateProjectionViewport
 #define SYM_D3D_UpdateProjectionViewport FFFFFE16
 #define HAS_D3D_UpdateProjectionViewport 0
@@ -827,6 +831,13 @@ HLE_STDCALL(D3DDevice_SetGammaRamp, 2) {
             std::memcpy(HostPtr(kDevice + XDK_CDevice_GammaRamps + slot * sizeof(ramp)), ramp, sizeof(ramp));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     if (g_backend) g_backend->SetGamma(ramp);
+    return 0;
+}
+
+// (miniport, ramp): the vertical blank's own load, which an inlined SetGammaRamp may call at once
+HLE_STDCALL(CMiniport_LoadGammaRamp, 2) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_backend) g_backend->SetGamma(static_cast<const uint8_t*>(HostPtr(a[1])));
     return 0;
 }
 
