@@ -2,6 +2,7 @@
 #include "gpu/vertex.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdarg>
 #include <cstdio>
@@ -111,25 +112,28 @@ const char* kMask[16] = {"", "w", "z", "zw", "y", "yw", "yz", "yzw", "x", "xw", 
 const char* kLanes[5] = {"", "x", "xy", "xyz", "xyzw"};  // oFog takes one lane per mask bit, from x
 const char* kOut[16] = {"oPos", "", "", "oD0", "oD1", "oFog", "oPts", "oB0", "oB1", "oT0", "oT1", "oT2", "oT3", "", "", ""};
 
+struct Operand {
+    uint32_t neg, sw[4], reg;
+    uint32_t mux;  // 1 temporary (R12 reads oPos), 2 input, 3 constant
+};
+
 // operand A 0, B 1, C 2
-std::string Src(const Tok& k, int which, uint16_t regs) {
-    uint32_t neg, sw[4], reg, mux;
+Operand ReadOperand(const Tok& k, int which) {
     if (which == 0) {
-        neg = k.f(1, 8, 1);
-        sw[0] = k.f(1, 6, 2), sw[1] = k.f(1, 4, 2), sw[2] = k.f(1, 2, 2), sw[3] = k.f(1, 0, 2);
-        reg = k.f(2, 28, 4), mux = k.f(2, 26, 2);
-    } else if (which == 1) {
-        neg = k.f(2, 25, 1);
-        sw[0] = k.f(2, 23, 2), sw[1] = k.f(2, 21, 2), sw[2] = k.f(2, 19, 2), sw[3] = k.f(2, 17, 2);
-        reg = k.f(2, 13, 4), mux = k.f(2, 11, 2);
-    } else {
-        neg = k.f(2, 10, 1);
-        sw[0] = k.f(2, 8, 2), sw[1] = k.f(2, 6, 2), sw[2] = k.f(2, 4, 2), sw[3] = k.f(2, 2, 2);
-        reg = k.f(2, 0, 2) << 2 | k.f(3, 30, 2), mux = k.f(3, 28, 2);
-        uint32_t ilu = k.f(1, 25, 3);
-        if (ilu >= 2 && ilu <= 6) sw[1] = sw[2] = sw[3] = sw[0];  // scalar ops read x
+        return {k.f(1, 8, 1), {k.f(1, 6, 2), k.f(1, 4, 2), k.f(1, 2, 2), k.f(1, 0, 2)}, k.f(2, 28, 4), k.f(2, 26, 2)};
     }
-    // mux: 1 temporary (R12 reads oPos), 2 input, 3 constant
+    if (which == 1) {
+        return {k.f(2, 25, 1), {k.f(2, 23, 2), k.f(2, 21, 2), k.f(2, 19, 2), k.f(2, 17, 2)}, k.f(2, 13, 4), k.f(2, 11, 2)};
+    }
+    uint32_t reg = k.f(2, 0, 2) << 2 | k.f(3, 30, 2);
+    Operand c{k.f(2, 10, 1), {k.f(2, 8, 2), k.f(2, 6, 2), k.f(2, 4, 2), k.f(2, 2, 2)}, reg, k.f(3, 28, 2)};
+    uint32_t ilu = k.f(1, 25, 3);
+    if (ilu >= 2 && ilu <= 6) c.sw[1] = c.sw[2] = c.sw[3] = c.sw[0];  // scalar ops read x
+    return c;
+}
+
+std::string Src(const Tok& k, int which, uint16_t regs) {
+    auto [neg, sw, reg, mux] = ReadOperand(k, which);
     std::string base;
     if (mux == 1) {
         base = reg == 12 ? "oPos" : F("R%u", reg);
@@ -729,51 +733,74 @@ bool ReadsViewportOffset(const std::vector<uint32_t>& prog) {
     return false;
 }
 
+constexpr uint32_t kMuxTemporary = 1;
+constexpr uint32_t kMuxInput = 2;
+constexpr uint32_t kOpMov = 1;  // MAC and ILU
+constexpr uint32_t kMacAdd = 3;
 constexpr uint32_t kMacDph = 6;
 constexpr uint32_t kMacDp4 = 7;
 constexpr uint32_t kMacArl = 13;
-constexpr uint32_t kLaneZ = 2;  // kMask bits
-constexpr uint32_t kLaneW = 1;
 
-// the oPos lanes an instruction writes: by a dp4 or dph, and by anything else
-struct PosLanes {
-    uint32_t dot = 0;
-    uint32_t other = 0;
+// the dp4 or dph each lane's value comes from, as its offset in the program
+using LaneDots = std::array<int, 4>;
+constexpr LaneDots kNoDots = {-1, -1, -1, -1};
+constexpr uint32_t kPosRegister = 12;
+using TempDots = std::array<LaneDots, kPosRegister + 1>;
+
+LaneDots ReadDots(const TempDots& temps, const Operand& o) {
+    if (o.mux != kMuxTemporary || o.neg || o.reg > kPosRegister) return kNoDots;
+    const LaneDots& r = temps[o.reg];
+    return {r[o.sw[0]], r[o.sw[1]], r[o.sw[2]], r[o.sw[3]]};
+}
+
+// a mov passes them on and so does the viewport's scale and offset
+LaneDots MacDots(const TempDots& temps, const Tok& k, int at) {
+    uint32_t mac = k.f(1, 21, 4);
+    if (mac == kMacDph || mac == kMacDp4) return {at, at, at, at};
+    LaneDots a = ReadDots(temps, ReadOperand(k, 0));
+    if (mac == kOpMov) return a;
+    if (!ReadsConstant(k, kViewportScaleConstant) && !ReadsConstant(k, kViewportOffsetConstant)) return kNoDots;
+    LaneDots b = ReadDots(temps, ReadOperand(k, mac == kMacAdd ? 2 : 1));
+    for (size_t i = 0; i < 4; i++) a[i] = std::max(a[i], b[i]);
+    return a;
+}
+
+LaneDots IluDots(const TempDots& temps, const Tok& k) {
+    return k.f(1, 25, 3) == kOpMov ? ReadDots(temps, ReadOperand(k, 2)) : kNoDots;
+}
+
+void WriteDots(TempDots& temps, uint32_t reg, uint32_t mask, const LaneDots& from) {
+    if (reg > kPosRegister) return;
+    for (size_t i = 0; i < 4; i++)
+        if (mask & (8u >> i)) temps[reg][i] = from[i];  // kMask bits
+}
+
+struct ClipDots {
+    int z = -1;
+    int w = -1;
 };
 
-PosLanes WrittenPosLanes(const Tok& k) {
-    uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
-    uint32_t r = k.f(3, 20, 4), omask = k.f(3, 12, 4);
-    bool mac_writes = mac && mac != kMacArl;
-    uint32_t mac_lanes = mac_writes && r == 12 ? k.f(3, 24, 4) : 0;
-    uint32_t ilu_lanes = ilu && (mac ? 1 : r) == 12 ? k.f(3, 16, 4) : 0;
-    if (omask && k.f(3, 11, 1) && (k.f(3, 3, 8) & 0xF) == 0) {
-        bool use_ilu = k.f(3, 2, 1) == 1;
-        if (use_ilu && ilu) ilu_lanes |= omask;
-        if (!use_ilu && mac_writes) mac_lanes |= omask;
-    }
-    bool dot = mac == kMacDph || mac == kMacDp4;
-    return {dot ? mac_lanes : 0, ilu_lanes | (dot ? 0 : mac_lanes)};
-}
-
-// clip z and w each from one dp4 or dph, z later only taken into the viewport: their w - z can be one dot
-bool SeparableClipDepth(const std::vector<uint32_t>& prog) {
-    int z = 0, w = 0;
+// clip z and w each from one dp4 or dph, through temporaries too: their w - z can be one dot, the same in every pass
+ClipDots FindClipDots(const std::vector<uint32_t>& prog) {
+    TempDots temps;
+    temps.fill(kNoDots);
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
-        PosLanes p = WrittenPosLanes(k);
-        bool viewport = ReadsConstant(k, kViewportScaleConstant) || ReadsConstant(k, kViewportOffsetConstant);
-        if ((p.dot & (kLaneZ | kLaneW)) == (kLaneZ | kLaneW) || (p.other & kLaneW)) return false;
-        if ((p.other & kLaneZ) && !viewport) return false;
-        z += (p.dot & kLaneZ) != 0;
-        w += (p.dot & kLaneW) != 0;
-        if (k.f(3, 0, 1)) break;
+        uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3), r = k.f(3, 20, 4);
+        LaneDots mac_dots = MacDots(temps, k, int(n)), ilu_dots = IluDots(temps, k);
+        bool mac_writes = mac && mac != kMacArl;
+        if (mac_writes && !(ilu && r == 1)) WriteDots(temps, r, k.f(3, 24, 4), mac_dots);
+        if (ilu) WriteDots(temps, mac ? 1 : r, k.f(3, 16, 4), ilu_dots);
+        bool to_position = k.f(3, 11, 1) && (k.f(3, 3, 8) & 0xF) == 0;
+        bool use_ilu = k.f(3, 2, 1) == 1;
+        if (to_position && (use_ilu ? ilu != 0 : mac_writes))
+            WriteDots(temps, kPosRegister, k.f(3, 12, 4), use_ilu ? ilu_dots : mac_dots);
+        if (k.f(3, 0, 1)) break;  // last instruction
     }
-    return z == 1 && w == 1;
+    ClipDots clip{temps[kPosRegister][2], temps[kPosRegister][3]};
+    return clip.z < 0 || clip.w < 0 || clip.z == clip.w ? ClipDots{} : clip;
 }
 
-constexpr uint32_t kMuxInput = 2;
-constexpr uint32_t kOpMov = 1;                             // MAC and ILU
 constexpr uint32_t kOutTexcoord0 = 9, kOutTexcoord3 = 12;  // kOut
 
 // the instruction writes a texture coordinate that is not a plain copy of an input register
@@ -802,11 +829,10 @@ bool ProgramMovesTexcoords(const State& s) {
 }
 
 // at the dp4 or dph of clip z or w, the epilogue's copy of its vector and row
-std::string ClipSnapshot(const Tok& k, const std::string& a, const std::string& b) {
-    PosLanes p = WrittenPosLanes(k);
+std::string ClipSnapshot(const Tok& k, const ClipDots& clip, int at, const std::string& a, const std::string& b) {
     std::string v = k.f(1, 21, 4) == kMacDph ? "float4(" + a + ".xyz, 1)" : a;
-    if (p.dot & kLaneZ) return "        clip_zv = " + v + ";\n        clip_zr = " + b + ";\n";
-    if (p.dot & kLaneW) return "        clip_wv = " + v + ";\n        clip_wr = " + b + ";\n";
+    if (at == clip.z) return "        clip_zv = " + v + ";\n        clip_zr = " + b + ";\n";
+    if (at == clip.w) return "        clip_wv = " + v + ";\n        clip_wr = " + b + ";\n";
     return "";
 }
 
@@ -815,7 +841,7 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
     s += kVsHelpers;
     s += VsInputs(regs, decode);
     s += kVsPrologue;
-    bool separable = SeparableClipDepth(prog);
+    ClipDots clip = FindClipDots(prog);
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
         uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
@@ -823,7 +849,7 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
             std::string a = Src(k, 0, regs), b = Src(k, 1, regs), c = Src(k, 2, regs);
             s += "    {\n";
             if (mac) s += "        precise float4 mr = " + MacExpr(mac, a, b, c) + ";\n";
-            if (separable) s += ClipSnapshot(k, a, b);
+            s += ClipSnapshot(k, clip, int(n), a, b);
             if (ilu) s += "        precise float4 ir = " + IluExpr(ilu, c) + ";\n";
             uint32_t r = k.f(3, 20, 4), omask = k.f(3, 12, 4);
             if (mac == 13) {
