@@ -344,6 +344,7 @@ float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
 float g_reverb[12] = {};  // all of it, for the reverb effect
 bool g_reverb_waits = false;
+bool g_headphones = false;  // the title's choice
 dsound::HrtfTables g_hrtf;
 bool g_light_hrtf = HAS_DirectSoundUseLightHRTF;  // until the title asks for the full one
 // Told in DirectSoundDoWork on the title's thread, as the XDK does it, so nothing changes beside the title's own stream
@@ -711,8 +712,8 @@ void WorkOut(Voice& v) {
     const float* top = relative ? kUp : g_top;
     at.azimuth = Azimuth(d, front, side);
     if (!g_light_hrtf) at.elevation = Elevation(d, front, side, top);  // the light HRTF knows no height
-    // a surround console splits the crosstalk pairs, a stereo one plays the front alone
-    if (IsSurround()) {
+    // a surround console splits the crosstalk pairs, stereo and headphones play the front alone
+    if (IsSurround() && !g_headphones) {
         float back = BackShare(at.azimuth, at.elevation, dist * v.distance_factor * g_distance_factor);
         at.front = LevelOf(1 - back, 1000);
         at.back = LevelOf(back, 1000);
@@ -1163,7 +1164,8 @@ bool IsQuery(std::string_view name) {
 
 // a call whose last one still counts, the others say what to do now
 bool IsSetting(std::string_view name) {
-    return name.starts_with("Create") || name.starts_with("Set") || name.starts_with("Use");
+    return name.starts_with("Create") || name.starts_with("Set") || name.starts_with("Use") ||
+           name.starts_with("Enable");
 }
 
 // DSMIXBINS and its pairs; a 3911 mask points at nothing
@@ -1701,7 +1703,12 @@ HLE_STDCALL(IDirectSound_SetEffectData, 6) {
     }                                                                \
     static void dev_##name([[maybe_unused]] const uint32_t* a)
 
-DEVICE(EnableHeadphones, 2) {}
+// a sound follows with its next 3D setting
+DEVICE(EnableHeadphones, 2) {
+    bool on = a[1] != 0;
+    if (on != g_headphones) dsp::SetHeadphones(on);
+    g_headphones = on;
+}
 // (this, mix bin, headroom), a mask of bins in XDK 3911
 DEVICE(SetMixBinHeadroom, 3) {
     for (uint32_t bin = 0; bin < kBins; bin++) {

@@ -515,6 +515,14 @@ void SetListener(const float* p) {
     if (e.reverb) e.reverb->Set(p);
 }
 
+void SetHeadphones(bool on) {
+    for (const Effect& e : g_effects) {
+        if (e.kind != Kind::Crosstalk && e.kind != Kind::Crosstalk3911) continue;
+        uint32_t flags = Word(e, kFlags) & ~kAddToOutput;
+        W32(e.state + kFlags * 4, on ? flags : flags | kAddToOutput);
+    }
+}
+
 void Run(float* bins, uint32_t frames) {
     for (uint32_t start = 0; start < frames; start += kFrame) {
         uint32_t n = std::min(kFrame, frames - start);
