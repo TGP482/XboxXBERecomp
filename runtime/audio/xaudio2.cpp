@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "audio/audio.h"
+#include "audio/sub_filter.h"
 #include "core/log.h"
 
 namespace audio {
@@ -32,6 +33,7 @@ constexpr DWORD kSide = SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
 // the speaker of each source channel, in the bins' order
 constexpr DWORD kSourceSpeaker[kChannels] = {SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, SPEAKER_FRONT_CENTER,
                                              SPEAKER_LOW_FREQUENCY, SPEAKER_BACK_LEFT, SPEAKER_BACK_RIGHT};
+constexpr uint32_t kSub = 3;  // its source channel
 
 std::atomic<bool> g_surround{false};
 std::atomic<bool> g_mono{false};
@@ -210,9 +212,14 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     std::vector<float> bufs(kSlots * kFrames * kChannels);
     uint32_t n = 0;
     uint32_t queued = 0;
+    SubFilter sub_filter;
     auto mix = [&] {
         float* b = &bufs[(n % kSlots) * kFrames * kChannels];
         render(b, kFrames);
+        for (uint32_t i = 0; i < kFrames; i++) {
+            float& sub = b[i * kChannels + kSub];
+            sub = sub_filter.Run(sub);
+        }
         XAUDIO2_BUFFER xb{};
         xb.AudioBytes = kFrames * kChannels * sizeof(float);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);
