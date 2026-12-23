@@ -274,11 +274,15 @@ bool Analysis::Walk(uint32_t entry, bool trusted, std::vector<uint32_t>* calls, 
                     uint32_t bound = 0;
                     uint32_t byte_table = 0;
                     ZydisRegister byte_idx = ZYDIS_REGISTER_NONE;
+                    bool equality = false;  // the branch after a cmp tests one value, not a range
                     for (int k = 1; k < 4 && k < nring; k++) {
                         uint32_t pa = ring[(nring - 1 - k) & 7];
                         ZydisDecodedInstruction pi;
                         ZydisDecodedOperand po[ZYDIS_MAX_OPERAND_COUNT];
                         if (!Decode(pa, pi, po)) break;
+                        if (pi.meta.category == ZYDIS_CATEGORY_COND_BR) {
+                            equality = pi.mnemonic == ZYDIS_MNEMONIC_JZ || pi.mnemonic == ZYDIS_MNEMONIC_JNZ;
+                        }
                         if (pi.mnemonic == ZYDIS_MNEMONIC_MOVZX && po[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                             ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, po[0].reg.value) == idx &&
                             po[1].type == ZYDIS_OPERAND_TYPE_MEMORY && po[1].size == 8 &&
@@ -288,6 +292,7 @@ bool Analysis::Walk(uint32_t entry, bool trusted, std::vector<uint32_t>* calls, 
                         }
                         if (pi.mnemonic == ZYDIS_MNEMONIC_CMP && po[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                             po[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                            if (equality) continue;
                             ZydisRegister r = ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, po[0].reg.value);
                             if (r == idx || r == byte_idx) bound = uint32_t(po[1].imm.value.u) + 1;
                             break;
