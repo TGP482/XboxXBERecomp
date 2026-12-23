@@ -253,6 +253,7 @@ constexpr uint32_t kBins = dsp::kBins;
 static_assert(kBins == dsound::kMixBins);
 constexpr uint32_t kFrame = dsp::kFrame;  // the voice processor's too: a change is spread over one
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
+constexpr uint32_t kFail = 0x80004005u;         // E_FAIL
 constexpr uint32_t kEarsFlags = 0x200010;  // DSBCAPS_CTRL3D, or XACT's flag for a sound it places itself
 constexpr uint32_t kDataFlags = 0x400010;  // DSBCAPS_CTRL3D, or XACT's flag for one whose voice data it sets
 constexpr uint32_t kMaxChannels = 8;
@@ -1916,7 +1917,7 @@ struct Listed {
 
 uint32_t CallVoice(std::string_view name, VoiceCall run, const uint32_t* a, uint32_t count) {
     Voice* v = Find(a[0]);
-    if (!v) return Answer(name, a, count, 0x80004005u, a[0]);
+    if (!v) return Answer(name, a, count, kFail, a[0]);
     std::optional<dsound::Call> call = RecordCall(v->settings, name, a[0], a, count);
     if (!IsQuery(name)) v->called = true;
     uint32_t result = run(*v, a);
@@ -2776,25 +2777,30 @@ BUFFER(StopEx, 4) {
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
 BUFFER(Pause, 2) {
     if (!IsOn(v)) return a[1];
+    if (a[1] > 2) return kFail;
     v.paused = a[1] == 1;
     v.sync = a[1] == 2;
     return 0;
 }
 BUFFER(SetEG, 2) { return SetEnvelope(v, a[1]); }
-// (this, start, length) in bytes, 0 length plays to the end. The loop becomes the whole region.
+// a region without a length goes to the end, and its start is not checked
+static bool Fits(uint32_t start, uint32_t length, uint32_t whole) {
+    return !length || (start <= whole && length <= whole - start);
+}
+// (this, start, length) in bytes. The loop becomes the whole region.
 BUFFER(SetPlayRegion, 3) {
-    if (a[1] > v.bytes || a[2] > v.bytes - a[1]) return 0x88780032u;  // DSERR_INVALIDCALL
-    v.play_start = a[1];
-    v.play_len = v.loop_len = a[2] ? a[2] : v.bytes - a[1];
+    if (!Fits(a[1], a[2], v.bytes)) return kInvalidCall;
+    v.play_start = std::min(a[1], v.bytes);
+    v.play_len = v.loop_len = a[2] ? a[2] : v.bytes - v.play_start;
     v.loop_start = 0;
     v.pos = 0;
     ForgetBlocks(v);
     return 0;
 }
 BUFFER(SetLoopRegion, 3) {
-    if (a[1] > v.play_len || a[2] > v.play_len - a[1]) return 0x88780032u;
+    if (!Fits(a[1], a[2], v.play_len)) return kInvalidCall;
     bool whole = !a[2] && XDK_MixBins_Mask;  // 3911 forgets the start then
-    v.loop_start = whole ? 0 : a[1];
+    v.loop_start = whole ? 0 : std::min(a[1], v.play_len);
     v.loop_len = a[2] ? a[2] : v.play_len - v.loop_start;
     return 0;
 }
@@ -2825,15 +2831,14 @@ BUFFER(SetCurrentPosition, 2) {
 }
 BUFFER(Lock, 8) {
     enum Flag { kFromWriteCursor = 1, kEntireBuffer = 2 };
-    uint32_t off = a[7] & kFromWriteCursor ? WriteCursor(v) : a[1];
-    uint32_t n = a[7] & kEntireBuffer ? v.bytes : a[2];
-    if (!v.bytes) return 0x80004005u;  // E_FAIL
-    off %= v.bytes;
-    uint32_t first = std::min(n, v.bytes - off);
-    W32(a[3], v.data + off);
+    uint32_t start = a[7] & kFromWriteCursor ? WriteCursor(v) : a[1];
+    uint32_t bytes = a[7] & kEntireBuffer ? v.bytes : a[2];
+    uint32_t first = std::min(bytes, v.bytes - start);
+    W32(a[3], v.data + start);
     W32(a[4], first);
-    if (a[5]) W32(a[5], n > first ? v.data : 0);
-    if (a[6]) W32(a[6], n > first ? n - first : 0);
+    if (!a[5] || !a[6]) return 0;
+    W32(a[5], bytes > first ? v.data : 0);
+    W32(a[6], bytes - first);
     return 0;
 }
 BUFFER(SetVolume, 2) {
@@ -3117,17 +3122,15 @@ STREAM(FlushEx, 4) {
     }
     return 0;
 }
-STREAM(Pause, 2) {
-    v.paused = a[1] == 1;
-    v.sync = a[1] == 2;
+static uint32_t PauseStream(Voice& v, uint32_t how) {
+    if (how > 3) return kFail;  // 3 resumes as 0 does
+    v.paused = how == 1;
+    v.sync = how == 2;
     return 0;
 }
+STREAM(Pause, 2) { return PauseStream(v, a[1]); }
 // (this, time low, time high, flags): takes effect now, the timestamp is not honored
-STREAM(PauseEx, 4) {
-    v.paused = a[3] == 1;
-    v.sync = a[3] == 2;
-    return 0;
-}
+STREAM(PauseEx, 4) { return PauseStream(v, a[3]); }
 STREAM(SetVolume, 2) {
     v.volume_mb = int32_t(a[1]);
     return 0;
