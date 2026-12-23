@@ -1,7 +1,7 @@
 #pragma once
 // F4's sound capture, a folder in captures: calls.txt lists every DirectSound call with its values, its answer and the
-// guest code that made it, voices.txt how each sound was played, mix.wav is the mix as it was heard, and sound.capture
-// dropped on the executable is mixed again by that build
+// guest code that made it, voices.txt how each sound was played, sounds holds their samples, mix.wav is the mix as it
+// was heard, and sound.capture dropped on the executable is mixed again by that build
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -53,6 +53,10 @@ struct Record {
     std::vector<uint8_t> bytes;
 };
 Call ReadCall(const Record& r);  // its name points into the record
+
+// 8 or 16 bit PCM
+void WriteWav(const std::filesystem::path& file, uint32_t channels, uint32_t rate, uint32_t bits,
+              std::span<const std::byte> samples);
 
 // 48 kHz float: 5.1, or the stereo a two channel output plays
 class WavFile {

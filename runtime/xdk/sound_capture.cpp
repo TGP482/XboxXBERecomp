@@ -44,6 +44,24 @@ struct WavHead {
 };
 static_assert(sizeof(WavHead) == 68);
 
+WavHead HeadOf(uint32_t channels, uint32_t rate, uint32_t bits, uint32_t data_bytes) {
+    constexpr uint8_t kPcm = 1;
+    constexpr uint8_t kFloat = 3;
+    WavHead h = {{'R', 'I', 'F', 'F'}, 0, {'W', 'A', 'V', 'E'}, {'f', 'm', 't', ' '}, 40, 0xFFFE, 0, 0, 0, 0,
+                 0, 22, 0, 0,
+                 {0, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71},
+                 {'d', 'a', 't', 'a'}, 0};
+    h.sub_format[0] = bits == 32 ? kFloat : kPcm;
+    h.channels = uint16_t(channels);
+    h.rate = rate;
+    h.bits = h.valid_bits = uint16_t(bits);
+    h.align = uint16_t(channels * bits / 8);
+    h.bytes_per_second = rate * h.align;
+    h.data_bytes = data_bytes;
+    h.riff_bytes = uint32_t(sizeof(h)) - 8 + data_bytes;
+    return h;
+}
+
 // calls carry no types: a small whole number, else what reads as a float, else hex
 void PrintValue(std::FILE* out, uint32_t value) {
     constexpr int32_t kWhole = 1000000;
@@ -88,6 +106,16 @@ Call ReadCall(const Record& r) {
     return call;
 }
 
+void WriteWav(const std::filesystem::path& file, uint32_t channels, uint32_t rate, uint32_t bits,
+              std::span<const std::byte> samples) {
+    std::FILE* out = _wfopen(file.c_str(), L"wb");
+    if (!out) return;
+    WavHead h = HeadOf(channels, rate, bits, uint32_t(samples.size()));
+    std::fwrite(&h, sizeof(h), 1, out);
+    std::fwrite(samples.data(), 1, samples.size(), out);
+    CloseFile(out);
+}
+
 bool WavFile::Open(const std::filesystem::path& file, bool surround) {
     out_ = _wfopen(file.c_str(), L"wb");
     channels_ = surround ? audio::kChannels : 2;
@@ -99,16 +127,8 @@ bool WavFile::Open(const std::filesystem::path& file, bool surround) {
 void WavFile::WriteHeader() {
     constexpr uint32_t kStereoSpeakers = 0x3;
     constexpr uint32_t kSurroundSpeakers = 0x3F;
-    WavHead h = {{'R', 'I', 'F', 'F'}, 0, {'W', 'A', 'V', 'E'}, {'f', 'm', 't', ' '}, 40, 0xFFFE, 0, audio::kRate, 0, 0,
-                 32, 22, 32, 0,
-                 {0x03, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71},  // IEEE float
-                 {'d', 'a', 't', 'a'}, 0};
-    h.channels = uint16_t(channels_);
-    h.align = uint16_t(channels_ * sizeof(float));
-    h.bytes_per_second = audio::kRate * h.align;
+    WavHead h = HeadOf(channels_, audio::kRate, 32, frames_ * channels_ * uint32_t(sizeof(float)));
     h.speakers = channels_ == 2 ? kStereoSpeakers : kSurroundSpeakers;
-    h.data_bytes = frames_ * h.align;
-    h.riff_bytes = uint32_t(sizeof(h)) - 8 + h.data_bytes;
     std::fwrite(&h, sizeof(h), 1, out_);
 }
 

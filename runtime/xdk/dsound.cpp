@@ -372,6 +372,8 @@ struct Voice {
     std::vector<Setting> settings;
     Shown shown;
     bool changed = true;  // the title called it since
+    bool started = false;  // and its samples are not saved yet
+    std::string file;      // a stream's samples
 };
 
 // a packet that is over and the title has yet to hear of
@@ -889,7 +891,10 @@ void StartSound(Voice& v) {
     std::memset(v.recent, 0, sizeof(v.recent));
     v.has_read = false;
     v.ear_row[0] = v.ear_row[1] = nullptr;
+    v.started = true;
 }
+
+void SavePacket(Voice& v, const Packet& pk);
 
 struct Cursor {
     uint32_t data;
@@ -902,6 +907,7 @@ std::optional<Cursor> StreamFrame(Voice& v) {
     while (!v.packets.empty() && f >= FramesOf(v, v.packets.front().size)) {
         Packet pk = v.packets.front();
         v.packets.pop_front();
+        SavePacket(v, pk);
         Complete(v, pk, 0);
         v.pos -= FramesOf(v, pk.size);
         f = uint32_t(v.pos);
@@ -1088,6 +1094,16 @@ struct {
     std::string text;      // being put together
 } g_voice_list;
 
+// samples as the title had them
+struct SavedSound {
+    uint16_t tag, channels, bits;
+    uint32_t rate;
+    std::vector<uint8_t> bytes;
+};
+using SavedSounds = std::map<std::string, SavedSound>;  // by file
+SavedSounds g_saved;
+std::map<std::pair<uint64_t, uint32_t>, std::string> g_saved_buffers;  // the file by a hash of the samples and the rate
+
 void OpenVoiceList(const std::filesystem::path& file) {
     constexpr size_t kBuffer = 1 << 20;  // the output thread writes it
     std::FILE* out = _wfopen(file.c_str(), L"w");
@@ -1098,9 +1114,13 @@ void OpenVoiceList(const std::filesystem::path& file) {
     std::fputs("seconds into the WAV, voice, how it plays, again when that changes. Levels are mB unless marked dB\n", out);
     std::fputs("bins: 0 1 front, 2 centre, 3 sub, 4 5 back, 6 7 crosstalk front, 8 9 crosstalk back, 10 reverb, ", out);
     std::fputs("11 to 30 effect sends, 31 submix\n", out);
+    g_saved.clear();
+    g_saved_buffers.clear();
     for (auto& [obj, v] : g_voices) {
         v.shown = {};
         v.changed = true;
+        v.started = v.playing;
+        v.file.clear();
     }
 }
 
@@ -1253,6 +1273,83 @@ bool HasNews(Voice& v) {
     return v.changed || moved || now.packet != last.packet || now.stage != last.stage;
 }
 
+// pages that are gone read as zeros
+std::vector<uint8_t> ReadGuest(uint32_t at, uint32_t bytes) {
+    std::vector<uint8_t> out(bytes);
+    for (uint32_t done = 0; done < bytes;) {
+        uint32_t part = std::min(uint32_t(mem::kPage - (at + done) % mem::kPage), bytes - done);
+        if (mem::IsCommitted(at + done)) std::memcpy(&out[done], HostPtr(at + done), part);
+        done += part;
+    }
+    return out;
+}
+
+std::string AddFile(const Voice& v, uint32_t at) {
+    char base[24];
+    std::snprintf(base, sizeof(base), "%s_%08X", v.stream ? "stream" : "buffer", at);
+    std::string file = std::string(base) + ".wav";
+    for (int n = 2; g_saved.contains(file); n++) file = std::string(base) + "_" + std::to_string(n) + ".wav";
+    g_saved[file] = {v.tag, v.channels, v.bits, v.rate, {}};
+    return file;
+}
+
+void ListFile(const Voice& v, const std::string& file) {
+    double seconds = double(g_voice_list.frames) / audio::kRate;
+    std::fprintf(g_voice_list.out, "%10.4f %08X starts %s\n", seconds, v.obj, file.c_str());
+}
+
+// as they are at its start, a title may write on while it plays
+void SaveBuffer(const Voice& v) {
+    if (v.stream || v.mix_in || v.effect_bin || !v.data) return;
+    std::vector<uint8_t> bytes = ReadGuest(v.data, v.bytes);
+    std::string& file = g_saved_buffers[{dsound::Hash(bytes), v.rate}];
+    if (file.empty()) {
+        file = AddFile(v, v.data);
+        g_saved[file].bytes = std::move(bytes);
+    }
+    ListFile(v, file);
+}
+
+// a stream's packets one after the other, each once it has played
+void SavePacket(Voice& v, const Packet& pk) {
+    if (!g_voice_list.out) return;
+    auto last = g_saved.find(v.file);
+    bool same = last != g_saved.end() && last->second.tag == v.tag && last->second.channels == v.channels &&
+                last->second.bits == v.bits && last->second.rate == v.rate;
+    if (!same) {
+        v.file = AddFile(v, v.obj);
+        ListFile(v, v.file);
+    }
+    std::vector<uint8_t> bytes = ReadGuest(pk.data, pk.size);
+    std::vector<uint8_t>& all = g_saved[v.file].bytes;
+    all.insert(all.end(), bytes.begin(), bytes.end());
+}
+
+std::vector<int16_t> DecodeAll(const SavedSound& s) {
+    uint32_t channels = std::min<uint32_t>(s.channels, kMaxChannels);
+    size_t block_bytes = 36 * size_t(s.channels);
+    std::vector<int16_t> out;
+    int16_t block[65 * kMaxChannels];
+    for (size_t at = 0; at + block_bytes <= s.bytes.size(); at += block_bytes) {
+        DecodeBlock(&s.bytes[at], int(channels), block);
+        out.insert(out.end(), block, block + 64 * channels);
+    }
+    return out;
+}
+
+void WriteSounds(const SavedSounds& sounds, const std::filesystem::path& folder) {
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    for (const auto& [file, s] : sounds) {
+        if (s.tag != 0x69) {
+            dsound::WriteWav(folder / file, s.channels, s.rate, s.bits, std::as_bytes(std::span(s.bytes)));
+            continue;
+        }
+        std::vector<int16_t> samples = DecodeAll(s);
+        dsound::WriteWav(folder / file, s.channels, s.rate, 16, std::as_bytes(std::span(samples)));
+    }
+}
+
 // after a block
 void ListVoices(uint32_t frames) {
     double seconds = double(g_voice_list.frames) / audio::kRate;
@@ -1264,6 +1361,7 @@ void ListVoices(uint32_t frames) {
         g_voice_list.listener = text;
     }
     for (auto& [obj, v] : g_voices) {
+        if (std::exchange(v.started, false)) SaveBuffer(v);
         if (!HasNews(v)) continue;
         v.changed = false;
         text.clear();
@@ -1694,6 +1792,7 @@ void RestoreRunning(Voice& v, const std::vector<uint8_t>& bytes) {
     v.ending = at.ending;
     v.stopped = at.stopped;
     v.released = at.released;
+    v.started = v.playing;
     v.envelope.Settle();
     WorkOut(v);
     v.packets.clear();
@@ -1739,10 +1838,14 @@ void RestoreEffects(const std::vector<uint8_t>& bytes) {
 
 // F4: begins with what the title has set and what plays, or ends the capture
 void ToggleCapture() {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::unique_lock<std::recursive_mutex> lock(g_lock);
     if (dsound::g_capture) {
         dsound::g_capture.Stop();
         CloseVoiceList();
+        SavedSounds sounds = std::exchange(g_saved, {});
+        std::filesystem::path folder = dsound::g_capture.Folder() / "sounds";
+        lock.unlock();  // the mix goes on while they are written
+        WriteSounds(sounds, folder);
         return;
     }
     dsound::g_capture.Start(audio::IsSurround());
@@ -1827,6 +1930,8 @@ std::filesystem::path Remix(const std::filesystem::path& capture, std::span<cons
         }
     }
     CloseVoiceList();
+    std::filesystem::path sounds = capture.parent_path() / "sounds";
+    if (!std::filesystem::exists(sounds)) WriteSounds(g_saved, sounds);
     LOGR("sound capture: mixed again to %s", file.string().c_str());
     return file;
 }
