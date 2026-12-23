@@ -376,6 +376,7 @@ bool g_reverb_waits = false;
 bool g_headphones = false;  // the title's choice
 dsound::HrtfTables g_hrtf;
 bool g_light_hrtf = HAS_DirectSoundUseLightHRTF;  // until the title asks for the full one
+bool g_centre_shares = true;  // a 3D sound's front goes to the centre bin too
 // Told in DirectSoundDoWork on the title's thread, as the XDK does it, so nothing changes beside the title's own stream
 // code. A stream flushed or released tells its own at once, before it is gone.
 std::deque<Done> g_done;
@@ -756,7 +757,8 @@ void WorkOut(Voice& v) {
         at.back = kSilent;
     }
     if (v.nbins >= 5 && v.bin[4] == kCentre) {
-        ShareCentre(at);
+        if (g_centre_shares) ShareCentre(at);
+        else at.centre = kSilent;
         at.room_filter = at.direct_filter;  // the reverb send is in slot 5 then
     }
 }
@@ -1086,10 +1088,32 @@ void Tell(X86Context& ctx, const Done& d) {
     }
 }
 
+// Full HRTF 1 and light 2 give the centre bin nothing, 3 and 4 a share. The call that picks one stores that number
+// last. Older builds number their only two 0 and 1.
+bool SharesCentre(uint32_t pick, uint32_t without) {
+    constexpr uint32_t kSecondCall = 9;
+    constexpr uint8_t kCall = 0xE8;
+    constexpr uint16_t kStore = 0x05C7;  // mov dword [address], number
+    constexpr uint32_t kStoreBytes = 10;
+    int64_t call = g_image->Offset(pick);
+    if (call < 0 || g_image->file[size_t(call) + kSecondCall] != kCall) return true;
+    int64_t at = g_image->Offset(pick + kSecondCall + 5 + g_image->U32(uint32_t(call) + kSecondCall + 1));
+    uint32_t number = 0;
+    for (; at >= 0 && uint16_t(g_image->U32(uint32_t(at))) == kStore; at += kStoreBytes) {
+        number = g_image->U32(uint32_t(at) + 6);
+    }
+    return number != without;
+}
+
+void FindHrtf() {
+    g_hrtf.Find(g_image->file);
+    if (g_light_hrtf) g_centre_shares = SharesCentre(SYM(DirectSoundUseLightHRTF), 2);
+}
+
 void Start() {
     if (g_started) return;
     g_started = true;
-    g_hrtf.Find(g_image->file);
+    FindHrtf();
     audio::StartOutput(Render);
 }
 
@@ -1464,14 +1488,17 @@ void PlaceMemory(uint32_t at, const std::vector<uint8_t>& bytes) {
 // mixes a capture with this build, call by call and block by block as it was first mixed
 std::filesystem::path Remix(const std::filesystem::path& capture, std::span<const uint8_t> xbe) {
     dsound::CaptureReader in;
-    if (!in.Open(capture) || !mem::Init()) {
+    static xbe::Image image;
+    std::string error;
+    if (!in.Open(capture) || !mem::Init() || !image.Parse({xbe.begin(), xbe.end()}, error)) {
         LOGE("sound capture: %s cannot be mixed", capture.string().c_str());
         return {};
     }
     kernel::g_base = mem::Base();
+    kernel::g_image = &image;
     g_remixing = true;
     g_remix_surround = in.Surround();
-    g_hrtf.Find(xbe);
+    FindHrtf();
     dsp::FindNumbers(xbe);
     std::filesystem::path file;
     for (int n = 2; file.empty() || std::filesystem::exists(file); n++) {
@@ -1677,7 +1704,10 @@ HLE_STDCALL(DirectSoundCreate, 3) {
     return 0;
 }
 HLE_STDCALL(IDirectSound_Release, 1) { return 0; }
-static void UseFullHrtf(const uint32_t*) { g_light_hrtf = false; }
+static void UseFullHrtf(const uint32_t*) {
+    g_light_hrtf = false;
+    g_centre_shares = SharesCentre(SYM(DirectSoundUseFullHRTF), 1);
+}
 static const Listed kListUseFullHrtf("UseFullHRTF", UseFullHrtf);
 HLE_STDCALL(DirectSoundUseFullHRTF, 0) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
