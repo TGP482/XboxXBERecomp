@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "audio/audio.h"
+#include "audio/downmix.h"
 #include "audio/sub_filter.h"
 #include "core/log.h"
 
@@ -24,9 +25,6 @@ namespace audio {
 
 namespace {
 
-// the console's stereo downmix in the DOLBY image: centre and back pair at -3 dB, no sub
-constexpr float kCentreFold = 0.707f;
-constexpr float kBackFold = 0.707f;
 constexpr DWORD kFront = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY;
 constexpr DWORD kBack = SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
 constexpr DWORD kSide = SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
@@ -58,6 +56,8 @@ struct Output {
     IXAudio2* xa = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
     IXAudio2SourceVoice* voice = nullptr;
+    bool downmix = false;  // the mix goes to the front pair
+    bool mono = false;     // both sides alike
 };
 
 // the master's speakers have a centre, a sub and a back or side pair
@@ -112,23 +112,11 @@ std::vector<float> SurroundMatrix(DWORD mask, uint32_t outputs) {
     return m;
 }
 
-// L = FL + kCentreFold C + kBackFold BL and R = FR + kCentreFold C + kBackFold BR without the sub, on the first two
-// outputs. Mono, or a mono master, hears the average of the two, as the console's mono downmix.
-std::vector<float> FoldToStereo(uint32_t outputs, bool mono) {
-    static const float kLeft[kChannels] = {1, 0, kCentreFold, 0, kBackFold, 0};
-    static const float kRight[kChannels] = {0, 1, kCentreFold, 0, 0, kBackFold};
+// the downmix is in the first two channels, a mono master takes one of them
+std::vector<float> FrontMatrix(uint32_t outputs) {
     std::vector<float> m(outputs * kChannels, 0.0f);
-    bool average = mono || outputs == 1;
-    for (uint32_t s = 0; s < kChannels; s++) {
-        float left = kLeft[s];
-        float right = kRight[s];
-        if (average) {
-            left = (kLeft[s] + kRight[s]) * 0.5f;
-            right = left;
-        }
-        m[s] = left;
-        if (outputs > 1) m[kChannels + s] = right;
-    }
+    m[0] = 1.0f;
+    if (outputs > 1) m[kChannels + 1] = 1.0f;
     return m;
 }
 
@@ -160,9 +148,10 @@ void ApplyMatrix(Output& out) {
     uint32_t mode = g_mode;
     g_surround = WantSurround(mode, mask);
     g_mono = mode == kOutputMono;
-    // a 5.1 mix on a device without 5.1 speakers is folded to stereo
-    bool own_speakers = g_surround && HasSurround(mask);
-    std::vector<float> m = own_speakers ? SurroundMatrix(mask, outputs) : FoldToStereo(outputs, g_mono);
+    // a 5.1 mix on a device without 5.1 speakers is mixed down as well
+    out.downmix = !g_surround || !HasSurround(mask);
+    out.mono = g_mono || outputs == 1;
+    std::vector<float> m = out.downmix ? FrontMatrix(outputs) : SurroundMatrix(mask, outputs);
     out.voice->SetOutputMatrix(out.master, kChannels, outputs, m.data());
     LOGR("audio: %s output, %u device channels, speakers %lX", OutputName(), outputs, mask);
 }
@@ -217,9 +206,13 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         float* b = &bufs[(n % kSlots) * kFrames * kChannels];
         g_queue_ms = queued * uint32_t(kBlockTime.count());
         render(b, kFrames);
-        for (uint32_t i = 0; i < kFrames; i++) {
-            float& sub = b[i * kChannels + kSub];
-            sub = sub_filter.Run(sub);
+        for (float* speakers = b; speakers < b + kFrames * kChannels; speakers += kChannels) {
+            float& sub = speakers[kSub];
+            sub = CutAtFullScale(sub_filter.Run(sub));
+            if (!out.downmix) continue;
+            FrontPair front = Downmix(speakers, out.mono);
+            speakers[0] = front.left;
+            speakers[1] = front.right;
         }
         XAUDIO2_BUFFER xb{};
         xb.AudioBytes = kFrames * kChannels * sizeof(float);

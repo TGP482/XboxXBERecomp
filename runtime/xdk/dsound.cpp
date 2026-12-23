@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "audio/audio.h"
+#include "audio/downmix.h"
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
 #include "xdk/hle.h"
@@ -1536,10 +1537,12 @@ void Render(float* out, uint32_t frames) {
     uint32_t pass = by_frame ? dsp::kFrame : frames;
     for (uint32_t i = 0; i < frames; i += pass) Mix(&bins[size_t(i) * kBins], std::min(pass, frames - i));
     if (g_mix_hook) g_mix_hook(bins.data(), frames);
-    // the speaker bins in their order, the output folds them for the device
+    // the speaker bins in their order, without an effects image nothing has cut them yet
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
     for (uint32_t i = 0; i < frames; i++) {
-        std::copy_n(&bins[size_t(i) * kBins], audio::kChannels, out + size_t(i) * audio::kChannels);
+        const float* speakers = &bins[size_t(i) * kBins];
+        float* to = &out[size_t(i) * audio::kChannels];
+        std::transform(speakers, speakers + audio::kChannels, to, audio::CutAtFullScale);
     }
     if (dsound::g_capture) dsound::g_capture.AddBlock(out, frames);
     if (g_voice_list.out) ListVoices(frames);

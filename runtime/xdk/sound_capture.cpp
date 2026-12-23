@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "audio/audio.h"
+#include "audio/downmix.h"
 #include "core/log.h"
 #include "gpu/capture.h"
 #include "kernel/kernel.h"
@@ -156,13 +157,9 @@ void WavFile::Add(const float* mix, uint32_t frames) {
         std::fwrite(mix, sizeof(float) * channels_, frames, out_);
         return;
     }
-    // centre and back pair at -3 dB, no sub, as audio/xaudio2.cpp folds them
-    constexpr float kFold = 0.707f;
     for (uint32_t i = 0; i < frames; i++) {
-        const float* f = mix + size_t(i) * audio::kChannels;
-        float centre = f[2] * kFold;
-        float pair[2] = {f[0] + centre + f[4] * kFold, f[1] + centre + f[5] * kFold};
-        std::fwrite(pair, sizeof(pair), 1, out_);
+        audio::FrontPair pair = audio::Downmix(mix + size_t(i) * audio::kChannels, false);
+        std::fwrite(&pair, sizeof(pair), 1, out_);
     }
 }
 
