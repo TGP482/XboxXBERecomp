@@ -1,4 +1,5 @@
 #include "gpu/shaders.h"
+#include "gpu/texture.h"
 #include "gpu/vertex.h"
 
 #include <algorithm>
@@ -658,6 +659,26 @@ void PassMissingTexture(uint32_t* f) {
     }
 }
 
+constexpr uint32_t kFmtDxt1 = 0x0C;
+constexpr uint32_t kBlendSrcAlpha = 0x302;
+constexpr size_t kProjection = 3;  // D3DTS_PROJECTION
+
+// text and menu pictures: fixed function, w the same all over the draw
+bool DrawnFlat(const State& s) {
+    if ((s.vs_handle & 1) && s.vs && !s.vs->program.empty()) return false;
+    const auto& p = s.transforms[kProjection];
+    return Pretransformed(s) || (p[3] == 0 && p[7] == 0 && p[11] == 0);
+}
+
+// DXT1's transparent texels are black. The console drew text a texel to a pixel, upscaled a linear filter blends that
+// black into the edge of every letter.
+bool CutsOutDxt1(const State& s, int stage) {
+    bool blended = s.simple[kMBlendEnable >> 2] != 0;
+    bool cut = blended ? s.simple[kMSrcBlend >> 2] == kBlendSrcAlpha : s.simple[kMAlphaTestEnable >> 2] != 0;
+    TextureDesc d;
+    return cut && DrawnFlat(s) && Describe(s.textures[size_t(stage)], d) && d.format == kFmtDxt1;
+}
+
 }  // namespace
 
 PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
@@ -708,6 +729,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
                          t[kTssAlphaArg1],  t[kTssAlphaArg2], t[kTssAlphaArg0], t[kTssResultArg]};
         std::memcpy(k.ff[i], v, sizeof(v));
         if (!tex[i].kind) PassMissingTexture(k.ff[i]);
+        else if (CutsOutDxt1(s, i)) k.cutout |= 1u << i;
         if (program || (t[kTssTextureTransformFlags] & 0x100)) k.proj |= 1u << i;  // D3DTTFF_PROJECTED
         if (t[kTssColorOp] <= 1) break;
     }
@@ -1101,6 +1123,7 @@ std::string PixelHlsl(const PixelKey& k) {
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
             body += Hooks().Fetched(t, i);
             body += UnflipSigns(t, i);
+            if ((k.cutout >> i) & 1) body += F("if (t%d.a > 0) t%d.rgb /= t%d.a;\n", i, i, i);
             if ((k.alphakill >> i) & 1) body += F("if (t%d.a == 0) discard;\n", i);
             const char* dst = f[8] == 5 ? "tmp" : "cur";
             std::string rgb = FfOp(f[0], FfArg(f[1], i, false), FfArg(f[2], i, false), FfArg(f[3], i, false), i, false);
