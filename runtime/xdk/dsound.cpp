@@ -343,7 +343,10 @@ struct Voice {
     float room_rolloff = 0;
     dsound::OnePole direct_filter, room_filter;
     std::vector<float> curve;  // rolloff
-    bool ears = false;  // one of the chip's 3D voices: its first four slots are its HRTF ears
+    bool ears = false;      // one of the chip's 3D voices: its first four slots are its HRTF ears
+    bool deferred = false;  // DSBCAPS_LOCDEFER: holds voices of the chip from Play until it has stopped
+    int32_t plain_voices = 0;
+    int32_t ear_voices = 0;
     bool is3d = false;
     uint32_t mode = 0;    // DS3DMODE: 1 head relative, 2 disabled
     bool changed = true;  // a 3D setting of its own waits to be worked out
@@ -2123,6 +2126,47 @@ void FreeSamples(Voice& v) {
 
 void EndVoice(Voice& v);
 
+// what the library has of the chip's voices, without its own (XDK 5659 0x1EF5D1, 0x1EF5DA)
+constexpr int32_t kPlainVoices = XDK_MixBins_Mask ? 191 : 188;
+constexpr int32_t kEarVoices = 64;
+constexpr bool kVoiceWithSamples = XDK_MixBins_Mask;  // XDK 3911: a buffer takes its voices with its samples
+
+struct FreeVoices {
+    int32_t plain = kPlainVoices;
+    int32_t ears = kEarVoices;
+};
+FreeVoices CountFree() {
+    FreeVoices left;
+    for (const auto& [obj, v] : g_voices) {
+        left.plain -= v.plain_voices;
+        left.ears -= v.ear_voices;
+    }
+    return left;
+}
+
+// one for each pair of channels, false when too few are left. A remix has only sounds that got theirs
+bool TakeVoices(Voice& v) {
+    if (g_remixing || v.plain_voices || v.ear_voices) return true;
+    int32_t pairs = int32_t((std::min<uint32_t>(v.channels, kMaxChannels) + 1) / 2);
+    FreeVoices left = CountFree();
+    int32_t plain = v.ears ? 0 : pairs;
+    if (XDK_Voices_Shared) plain = std::min(plain, left.plain);
+    if (plain > left.plain || pairs - plain > left.ears) return false;
+    v.plain_voices = plain;
+    v.ear_voices = pairs - plain;
+    return true;
+}
+void GiveVoices(Voice& v) {
+    if (v.deferred) v.plain_voices = v.ear_voices = 0;
+}
+
+// for the new format's channels
+uint32_t RetakeVoices(Voice& v) {
+    if (!v.plain_voices && !v.ear_voices) return 0;
+    v.plain_voices = v.ear_voices = 0;
+    return TakeVoices(v) ? 0 : kInvalidCall;
+}
+
 uint32_t ReleaseBuffer(Voice& v) {
     if (--v.refs > 0 || g_remixing) return uint32_t(v.refs);  // a remix ends voices from its capture
     FreeSamples(v);
@@ -2164,8 +2208,11 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     if (!v.mix_in && !v.effect_bin) ReadFormat(v, R32(desc + 12));
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.ears = flags & kEarsFlags;
+    v.deferred = flags & 0x40000;       // DSBCAPS_LOCDEFER
     v.has_data = v.use_data = flags & kDataFlags;
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
+    bool later = v.deferred || (kVoiceWithSamples && !bytes && !v.mix_in && !v.effect_bin);
+    if (!later && !TakeVoices(v)) return kInvalidCall;
     SetBinsArg(v, R32(desc + 16));
     v.headroom_mb = DefaultHeadroom(flags);
     if (bytes) {
@@ -2184,7 +2231,10 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     std::memset(HostPtr(obj), 0, 0x40);
     g_voices[obj].obj = obj;
     const uint32_t a[2] = {obj, desc};
-    CallVoice("CreateBuffer", CreateBuffer, a, 2);
+    if (uint32_t error = CallVoice("CreateBuffer", CreateBuffer, a, 2)) {
+        EndVoice(g_voices[obj]);
+        return error;
+    }
     W32(out, obj);
     return 0;
 }
@@ -2327,21 +2377,12 @@ HLE_STDCALL(XGetAudioFlags, 0) {
     Start();
     return SpeakerSetting();
 }
-// hardware voices the library's pools start with (XDK 5659 0x1EF5D1, 0x1EF5DA), without its own
-constexpr int32_t kFree2DVoices = XDK_MixBins_Mask ? 191 : 188;
-constexpr int32_t kFree3DVoices = 64;
 // (this, DSCAPS): free 2D and 3D voices, then buffer SGEs and allocated memory, which the host does not run out of
 HLE_STDCALL(IDirectSound_GetCaps, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    int32_t free2d = kFree2DVoices;
-    int32_t free3d = kFree3DVoices;
-    for (auto& [obj, v] : g_voices) {
-        uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
-        if (v.ears) free3d--;
-        else free2d -= int32_t((channels - 1) / 2 + 1);
-    }
-    W32(a[1], uint32_t(std::max(free2d, 0)));
-    W32(a[1] + 4, uint32_t(std::max(free3d, 0)));
+    FreeVoices left = CountFree();
+    W32(a[1], uint32_t(left.plain));
+    W32(a[1] + 4, uint32_t(left.ears));
     W32(a[1] + 8, 2046);  // all the library has
     W32(a[1] + 12, 0);
     return Answer("GetCaps", a, 2, 0);
@@ -2433,6 +2474,9 @@ DEVICE(SetOrientation, 8) {
 }
 HLE_STDCALL(DirectSoundDoWork, 0) {
     std::unique_lock<std::recursive_mutex> lock(g_lock);
+    for (auto& [obj, v] : g_voices) {
+        if (!v.playing && !kVoiceWithSamples) GiveVoices(v);
+    }
     // one at a time, a callback may flush or release another stream
     for (size_t left = g_done.size(); left > 0 && !g_done.empty(); left--) {
         Done d = g_done.front();
@@ -2678,9 +2722,12 @@ BUFFER(SetBufferData, 3) {
     EndBuffer(v);
     ForgetBlocks(v);
     if (dsound::g_capture) CaptureRunning(v);
-    return 0;
+    if (kVoiceWithSamples || !v.bytes) GiveVoices(v);
+    bool takes = kVoiceWithSamples && v.bytes && !v.deferred;
+    return takes && !TakeVoices(v) ? kInvalidCall : 0;
 }
 BUFFER(Play, 4) {
+    if (!TakeVoices(v)) return kInvalidCall;
     if (!v.playing) {
         StartSound(v);
         v.sync = a[3] & 4;
@@ -2693,6 +2740,7 @@ BUFFER(Play, 4) {
 }
 BUFFER(Stop, 1) {
     StopBuffer(v);
+    if (kVoiceWithSamples) GiveVoices(v);
     return 0;
 }
 // (this, time low, time high, flags): takes effect now, the timestamp is not honored
@@ -2891,7 +2939,7 @@ BUFFER(SetFormat, 2) {
     ReadFormat(v, a[1]);
     SetBinsArg(v, 0);  // back to the format's own
     ForgetBlocks(v);
-    return 0;
+    return RetakeVoices(v);
 }
 
 // streams, the object carries the XDK's own vtable
@@ -2909,6 +2957,7 @@ static uint32_t CreateStream(Voice& v, const uint32_t* a) {
     v.ears = flags & kEarsFlags;
     v.has_data = v.use_data = flags & kDataFlags;
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
+    if (!TakeVoices(v)) return kInvalidCall;
     SetBinsArg(v, R32(desc + 20));
     v.headroom_mb = DefaultHeadroom(flags);
     return 0;
@@ -2926,7 +2975,10 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     W32(obj + XDK_CDirectSoundStream_Vtable2, kStreamVtable2);
     g_voices[obj].obj = obj;
     const uint32_t a[2] = {obj, desc};
-    CallVoice("CreateStream", CreateStream, a, 2);
+    if (uint32_t error = CallVoice("CreateStream", CreateStream, a, 2)) {
+        EndVoice(g_voices[obj]);
+        return error;
+    }
     W32(out, obj);
     return 0;
 }
@@ -2973,7 +3025,7 @@ STREAM(SetFormat, 2) {
     ReadFormat(v, a[1]);
     SetBinsArg(v, 0);  // back to the format's own
     ForgetBlocks(v);
-    return 0;
+    return RetakeVoices(v);
 }
 STREAM(Release, 1) {
     if (--v.refs > 0) return uint32_t(v.refs);

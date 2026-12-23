@@ -213,6 +213,10 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_MixBins_Mask
 #define XDK_MixBins_Mask 0u
 #endif
+// 1 where a plain sound takes one of the chip's 3D voices when the others are gone (up to XDK 4134)
+#ifndef XDK_Voices_Shared
+#define XDK_Voices_Shared 0u
+#endif
 // 1 where DirectSound works out only what has changed (from XDK 5344 on): its own I3DL2 listener goes out with the
 // title's first listener call, and a stopped sound knows nothing of a listener that moved
 #ifndef XDK_Listener_Unsent

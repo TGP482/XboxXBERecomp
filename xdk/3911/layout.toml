@@ -47,6 +47,7 @@ RenderState_ComplexAbsent = 0x480000 # table 0x18DE10: 116 to 143 lacks MULTISAM
 MixBins_Mask              = 1      # the mix bin setter 0x19316D stores a mask at +0x20, not a list
 CDirectSoundStream_Vtable  = 0x0   # the stream constructor 0x194703 stores the first vtable 0x1D6CF0
 CDirectSoundStream_Vtable2 = 0x4   # the stream constructor 0x1946FC stores the second vtable 0x1D6CE4
+Voices_Shared             = 1      # the voice allocator 0x194C79 takes what the 2D pool lacks from the 3D pool
 EffectsImage_Skip0        = 0x804  # 0x195F94 adds this dword count
 EffectsImage_Skip1        = 0x80C  # 0x195F8E loads this dword count
 EffectsImage_Desc         = 0x818  # 0x195F9C: descriptor at image + 0x818 + (Skip0 + Skip1) * 4
