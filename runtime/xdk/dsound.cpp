@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "audio/audio.h"
@@ -218,6 +219,7 @@ enum MixBin : uint32_t {
     kCrosstalkBackLeft,
     kCrosstalkBackRight,
     kFirstSend,  // effect sends from here up
+    kSubmix = 31,  // where the sounds sent into a mix in buffer meet
 };
 constexpr uint32_t kI3dl2 = kFirstSend;  // the I3DL2 reverb's send
 constexpr uint32_t kBins = dsp::kBins;
@@ -255,6 +257,8 @@ struct Voice {
     uint32_t owned = 0;  // memory the library made for the buffer
     bool playing = false, looping = false, paused = false;
     bool sync = false;  // held until IDirectSound_SynchPlayback
+    bool mix_in = false;  // DSBCAPS_MIXIN: plays the sounds sent into it
+    uint32_t output = 0;  // the mix in buffer this sound is sent into
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
     bool stopped = false;                 // stream: dsound::StopStream, until its next flush
     bool (*muted)() = nullptr;            // stream: dsound::MuteStream
@@ -347,6 +351,18 @@ bool g_remixing = false;  // a capture plays instead of a title: no guest alloca
 bool g_remix_surround = false;
 
 bool IsSurround() { return g_remixing ? g_remix_surround : audio::IsSurround(); }
+
+Voice* Find(uint32_t obj) {
+    auto it = g_voices.find(obj);
+    return it == g_voices.end() ? nullptr : &it->second;
+}
+
+bool HasSounds(const Voice& group) {
+    for (const auto& [obj, v] : g_voices) {
+        if (v.output == group.obj && (v.playing || v.active)) return true;
+    }
+    return false;
+}
 
 void ForgetBlocks(Voice& v) {
     v.block[0] = -1;
@@ -748,7 +764,7 @@ Gains Levels(const Voice& v, const Place& at) {
     if (v.muted && v.muted()) return {};
     Gains g = SlotGains(v, at);
     if (at.on && v.channels == 1) SplitEars(g);
-    if (!HasEffects()) RouteWithoutImage(v, g);
+    if (!HasEffects() && !v.output) RouteWithoutImage(v, g);
     return g;
 }
 
@@ -789,6 +805,10 @@ void Deactivate(Voice& v) {
 
 // a new sound: nothing of the last one is left, its levels rise from silence
 void StartSound(Voice& v) {
+    if (Voice* group = Find(v.output)) {  // its first sound starts it, whether the title plays it or not
+        if (!group->playing || !HasSounds(*group)) StartSound(*group);
+        group->playing = true;
+    }
     ClearFilters(v);
     v.envelope.Start();
     v.gain = {};
@@ -872,6 +892,14 @@ bool Advance(Voice& v, uint32_t channels) {
     return true;
 }
 
+// in frames a sample. A mix in buffer's own pitch goes to the sounds in it
+double SpeedOf(const Voice& v, const Place& at) {
+    constexpr double kMostRate = 4;  // the pitch register ends two octaves up
+    double speed = double(v.freq ? v.freq : v.rate) / audio::kRate * at.doppler;
+    if (const Voice* group = Find(v.output)) speed *= SpeedOf(*group, Locate(*group));
+    return std::min(speed, kMostRate);
+}
+
 // adds the voice to the bins, frames of kBins interleaved
 void MixVoice(Voice& v, float* bins, uint32_t frames) {
     Place at = Locate(v);
@@ -886,8 +914,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     for (const Lane& lane : lanes) {
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
-    constexpr double kMostRate = 4;  // the pitch register ends two octaves up
-    double speed = std::min(double(v.freq ? v.freq : v.rate) / audio::kRate * at.doppler, kMostRate);
+    double speed = SpeedOf(v, at);
     if (v.speed == 0) v.speed = speed;
     double bend = speed == v.speed ? 1 : std::pow(speed / v.speed, 1.0 / kGlide);  // evenly in octaves
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
@@ -897,12 +924,13 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             EndBuffer(v);
             break;
         }
-        if (!v.has_read && !ReadFrame(v, read)) break;
+        if (!v.mix_in && !v.has_read && !ReadFrame(v, read)) break;
         dsound::Resampler between(float(v.pos - std::floor(v.pos)));
+        float* frame = bins + size_t(i) * kBins;
         float row[kRows] = {};
         for (uint32_t c = 0; c < channels; c++) {
             if (!(read >> c & 1)) continue;
-            row[c] = between.Run(v.recent[c]);
+            row[c] = v.mix_in ? frame[kSubmix] : between.Run(v.recent[c]);
             if (v.filtered) row[c] = v.filter[c].Run(row[c]);
         }
         if (ears) {
@@ -914,12 +942,11 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             }
             row[0] = v.room_filter.Run(row[0], at.room_filter);
         }
-        float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
             frame[lane.bin] += row[lane.row] * lane.gain * level;
             if (i < kGlide) lane.gain += lane.step;
         }
-        if (!Advance(v, read)) break;
+        if (!v.mix_in && !Advance(v, read)) break;
         if (i < kGlide) v.speed *= bend;
     }
     v.gain = target;
@@ -930,6 +957,19 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
 bool IsHeard(const Voice& v) {
     if (v.paused || v.sync || v.stopped) return false;
     return v.stream || v.playing;
+}
+
+// a mix in buffer: its sounds first, then it plays what they left in the submix bin
+void MixGroup(Voice& group, const std::vector<Voice*>& sent, float* bins, uint32_t frames) {
+    bool any = false;
+    for (Voice* v : sent) {
+        if (v->output != group.obj) continue;
+        MixVoice(*v, bins, frames);
+        any = true;
+    }
+    if (!any) return;
+    if (IsHeard(group)) MixVoice(group, bins, frames);
+    for (uint32_t i = 0; i < frames; i++) bins[size_t(i) * kBins + kSubmix] = 0;
 }
 
 // what the next block reads: the samples of the voices that play and the effects' states
@@ -947,8 +987,14 @@ void Render(float* out, uint32_t frames) {
     bins.assign(size_t(frames) * kBins, 0.0f);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     if (dsound::g_capture) CaptureSources();
+    std::vector<Voice*> sent;
     for (auto& [obj, v] : g_voices) {
-        if (IsHeard(v)) MixVoice(v, bins.data(), frames);
+        if (v.mix_in || !IsHeard(v)) continue;
+        if (v.output) sent.push_back(&v);
+        else MixVoice(v, bins.data(), frames);
+    }
+    for (auto& [obj, v] : g_voices) {
+        if (v.mix_in) MixGroup(v, sent, bins.data(), frames);
     }
     if (dsp::Loaded() && !g_own_effects) dsp::Run(bins.data(), frames);
     if (g_mix_hook) g_mix_hook(bins.data(), frames);
@@ -1045,11 +1091,20 @@ void Set3dBins(Voice& v) {
         v.bin_mb[bin] = 0;
     }
 }
+// a sound sent into a mix in buffer has the submix bin once a channel, behind its own bins
+void AddSubmix(Voice& v) {
+    if (!v.output) return;
+    int listed = int(std::count(v.bin, v.bin + v.nbins, kSubmix));
+    int missing = std::max(std::min<int>(v.channels, kMaxChannels) - listed, 0);
+    v.nbins = uint8_t(std::min<int>(v.nbins, 8 - missing));
+    for (; missing > 0; missing--) v.bin[v.nbins++] = kSubmix;
+}
 // the mix bins argument as this library passes it
 void SetBinsArg(Voice& v, uint32_t mixbins) {
-    if (v.is3d && !mixbins) return Set3dBins(v);
-    if (XDK_MixBins_Mask) SetBinMask(v, mixbins);
+    if (v.is3d && !mixbins) Set3dBins(v);
+    else if (XDK_MixBins_Mask) SetBinMask(v, mixbins);
     else SetBins(v, mixbins);
+    AddSubmix(v);
 }
 constexpr uint32_t kMixBinVolumeArgs = XDK_MixBins_Mask ? 3 : 2;  // 3911 adds the volume array
 // The library copies only the dwords whose flag is set: 1 [1], 2 [2], 4 [3,4], 8 [5,6], 0x10 [7,8], 0x20 [9],
@@ -1088,11 +1143,6 @@ uint32_t PitchToFrequency(uint32_t pitch) {
 
 // mB, none for a 3D voice and a mix in or effect in buffer
 int32_t DefaultHeadroom(uint32_t flags) { return flags & 0x382010 ? 0 : 600; }
-
-Voice* Find(uint32_t obj) {
-    auto it = g_voices.find(obj);
-    return it == g_voices.end() ? nullptr : &it->second;
-}
 
 // recorded calls
 
@@ -1396,7 +1446,33 @@ void FreeSamples(Voice& v) {
     v.owned = 0;
 }
 
+void EndVoice(Voice& v);
+
+uint32_t ReleaseBuffer(Voice& v) {
+    if (--v.refs > 0 || g_remixing) return uint32_t(v.refs);  // a remix ends voices from its capture
+    FreeSamples(v);
+    EndVoice(v);
+    return 0;
+}
+
+// sends a sound into a mix in buffer, 0 for none. It stops, leaves its own bins and keeps the buffer alive
+uint32_t SetOutput(Voice& v, uint32_t to) {
+    Voice* group = Find(to);
+    if (to == v.output || (group && !group->mix_in)) return 0;
+    if (group) group->refs++;
+    if (v.playing) EndBuffer(v);
+    uint32_t last = std::exchange(v.output, to);
+    if (to) {
+        v.nbins = 0;
+        AddSubmix(v);
+        v.bin_mb[kSubmix] = LevelOf(1.0f / v.channels);
+    }
+    if (Voice* old = Find(last)) ReleaseBuffer(*old);
+    return 0;
+}
+
 void EndVoice(Voice& v) {
+    SetOutput(v, 0);
     uint32_t obj = v.obj;
     if (dsound::g_capture) dsound::g_capture.Write(dsound::RecordKind::End, obj);
     g_voices.erase(obj);
@@ -1408,7 +1484,8 @@ uint32_t CreateBuffer(Voice& v, const uint32_t* a) {
     uint32_t desc = a[1];
     uint32_t flags = R32(desc + 4);
     uint32_t bytes = R32(desc + 8);
-    ReadFormat(v, R32(desc + 12));
+    v.mix_in = flags & 0x2000;  // DSBCAPS_MIXIN
+    if (!v.mix_in) ReadFormat(v, R32(desc + 12));
     v.is3d = flags & 0x10;              // DSBCAPS_CTRL3D
     v.mute_past_max = flags & 0x20000;  // DSBCAPS_MUTE3DATMAXDISTANCE
     SetBinsArg(v, R32(desc + 16));
@@ -1804,12 +1881,7 @@ uint32_t SetLfo(uint32_t desc) {
     }                                                                \
     static uint32_t buf_##name([[maybe_unused]] Voice& v, [[maybe_unused]] const uint32_t* a)
 
-BUFFER(Release, 1) {
-    if (--v.refs > 0) return uint32_t(v.refs);
-    FreeSamples(v);
-    EndVoice(v);
-    return 0;
-}
+BUFFER(Release, 1) { return ReleaseBuffer(v); }
 BUFFER(Unlock, 5) { return 0; }
 BUFFER(SetBufferData, 3) {
     if (a[1] == v.data && a[2] == v.bytes) return 0;
@@ -1873,7 +1945,8 @@ BUFFER(SetLoopRegion, 3) {
     return 0;
 }
 BUFFER(GetStatus, 2) {
-    W32(a[1], (v.playing ? 1u : 0u) | (v.playing && v.looping ? 4u : 0u));  // DSBSTATUS_PLAYING, DSBSTATUS_LOOPING
+    bool playing = v.playing && (!v.mix_in || HasSounds(v));  // titles look for a mix in buffer nothing plays into
+    W32(a[1], (playing ? 1u : 0u) | (playing && v.looping ? 4u : 0u));  // DSBSTATUS_PLAYING, DSBSTATUS_LOOPING
     return 0;
 }
 BUFFER(GetCurrentPosition, 3) {
@@ -1973,7 +2046,7 @@ BUFFER(SetRolloffCurve, 4) {
     for (uint32_t i = 0; a[1] && i < std::min<uint32_t>(a[2], 64); i++) v.curve.push_back(F32(R32(a[1] + i * 4)));
     return 0;
 }
-BUFFER(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
+BUFFER(SetOutputBuffer, 2) { return SetOutput(v, a[1]); }
 BUFFER(AddRef, 1) { return uint32_t(++v.refs); }
 BUFFER(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
@@ -1994,6 +2067,7 @@ BUFFER(SetPitch, 2) {
 BUFFER(SetLFO, 2) { return SetLfo(a[1]); }
 BUFFER(SetFormat, 2) {
     ReadFormat(v, a[1]);
+    AddSubmix(v);
     v.freq = 0;
     ForgetBlocks(v);
     return 0;
@@ -2077,6 +2151,7 @@ STREAM(AddRef, 1) { return uint32_t(++v.refs); }
 STREAM(SetFormat, 2) {
     FlushStream(v);
     ReadFormat(v, a[1]);
+    AddSubmix(v);
     v.freq = 0;  // the XDK sets the pitch back to the new format's own rate
     ForgetBlocks(v);
     return 0;
@@ -2145,7 +2220,10 @@ STREAM(SetFrequency, 2) {
     return 0;
 }
 STREAM(SetFilter, 2) { return SetFilter(v, a[1]); }
-STREAM(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
+STREAM(SetOutputBuffer, 2) {
+    if (a[1] != v.output) FlushStream(v);
+    return SetOutput(v, a[1]);
+}
 STREAM(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);
     return 0;
