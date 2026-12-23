@@ -137,6 +137,58 @@ int CodeGen::RetBytes(const std::vector<uint32_t>& body) const {
     return n;
 }
 
+bool CodeGen::ReadsFlags(uint32_t va, bool ret_reads) const {
+    constexpr uint32_t kFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_PF;
+    std::vector<std::pair<uint32_t, uint32_t>> todo{{va, kFlags}};  // where, and the flags not set yet
+    std::set<std::pair<uint32_t, uint32_t>> seen;
+    while (!todo.empty()) {
+        auto [at, left] = todo.back();
+        todo.pop_back();
+        const Insn* i = an_.InsnAt(at);
+        ZydisDecodedInstruction in;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!i || !seen.insert({at, left}).second || !an_.Decode(at, in, ops)) continue;
+        if (i->flow == Flow::Ret && ret_reads) return true;
+        if (const ZydisAccessedFlags* f = in.cpu_flags) {
+            if (f->tested & left) return true;
+            left &= ~(f->modified | f->set_0 | f->set_1 | f->undefined);
+            if (!left) continue;
+        }
+        if (i->flow == Flow::Normal || i->flow == Flow::Jcc) todo.push_back({at + i->len, left});
+        if (i->flow == Flow::Jcc || i->flow == Flow::Jmp || i->flow == Flow::Call) todo.push_back({i->target, left});
+        if (auto jt = an_.jump_tables.find(at); jt != an_.jump_tables.end())
+            for (uint32_t t : jt->second.targets) todo.push_back({t, left});
+    }
+    return false;
+}
+
+// the C runtime's acos and asin test their argument in one function and branch on it in the next
+void CodeGen::FindFlagResults(const std::vector<uint32_t>& funcs) {
+    std::vector<uint32_t> todo;
+    auto add = [&](uint32_t f) {
+        if (an_.functions.count(f) && flag_results_.insert(f).second) todo.push_back(f);
+    };
+    auto scan = [&](uint32_t f, bool result) {
+        for (uint32_t va : an_.Body(f)) {
+            const Insn* i = an_.InsnAt(va);
+            if (!i) continue;
+            uint32_t next = va + i->len;
+            if (i->flow == Flow::Call && ReadsFlags(next, result)) add(i->target);
+            if (!result) continue;
+            if (i->flow == Flow::Jmp || i->flow == Flow::Jcc) add(i->target);
+            if (i->flow == Flow::Normal || i->flow == Flow::Call || i->flow == Flow::Jcc) add(next);
+            if (auto jt = an_.jump_tables.find(va); jt != an_.jump_tables.end())
+                for (uint32_t t : jt->second.targets) add(t);
+        }
+    };
+    for (uint32_t f : funcs) scan(f, false);
+    while (!todo.empty()) {
+        uint32_t f = todo.back();
+        todo.pop_back();
+        scan(f, true);
+    }
+}
+
 bool CodeGen::CheckHooks(const std::vector<uint32_t>& funcs) const {
     bool ok = true;
     auto fail = [&](const Hook& h, uint32_t f, const char* why) {
@@ -184,11 +236,10 @@ void CodeGen::EmitHooks(uint32_t va, bool after) {
             return (x.to <= va ? std::string("X86_BARRIER(); ") : std::string()) + Target(x.to);
         };
         Line("\tX86_SAVE_FLAGS();");
-        std::string reload = "cf = ctx.cf; zf = ctx.zf; sf = ctx.sf; of = ctx.of; pf = ctx.pf;";
         if (!h.Returns()) {
-            Line(F("\t%s(ctx, base); %s", h.call.c_str(), reload.c_str()));
+            Line(F("\t%s(ctx, base); %s", h.call.c_str(), kReloadFlags));
         } else {
-            std::string s = F("\t{ bool hook = %s(ctx, base); %s", h.call.c_str(), reload.c_str());
+            std::string s = F("\t{ bool hook = %s(ctx, base); %s", h.call.c_str(), kReloadFlags);
             if (h.on_true.set) s += " if (hook) { " + leave(h.on_true) + " }";
             if (h.on_false.set) s += (h.on_true.set ? " else { " : " if (!hook) { ") + leave(h.on_false) + " }";
             Line(s + " }");
@@ -201,6 +252,7 @@ bool CodeGen::Run() {
     std::vector<uint32_t> funcs(an_.functions.begin(), an_.functions.end());
     std::sort(funcs.begin(), funcs.end());
     if (!an_.cfg.hooks.empty() && !CheckHooks(funcs)) return false;
+    FindFlagResults(funcs);
 
     // symbols the host binds to by name; one missing from this image gets a placeholder address whose
     // recompiled body traps, so the host override still links

@@ -240,7 +240,10 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
                 if (t == next) {  // call $+5 only pushes eip
                     Line(Fmt("\tX86_PUSH32(0x%Xu);", next));
                 } else if (an_.functions.count(t)) {
+                    bool read_after = ReadsFlags(next, flag_results_.count(entry_));
+                    if (read_after || ReadsFlags(t, false)) Line("\tX86_SAVE_FLAGS();");
                     Line(Fmt("\tX86_PUSH32(0x%Xu); %s(ctx, base);", next, FuncName(t).c_str()));
+                    if (read_after) Line(std::string("\t") + kReloadFlags);
                 } else {
                     Line(Fmt("\tX86_PUSH32(0x%Xu); x86_icall(ctx, base, 0x%Xu);", next, t));
                 }
@@ -292,6 +295,7 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
         }
         case ZYDIS_MNEMONIC_RET: {
             uint32_t n = in.operand_count_visible && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? uint32_t(ops[0].imm.value.u) : 0;
+            if (flag_results_.count(entry_)) Line("\tX86_SAVE_FLAGS();");
             Line(Fmt("\tctx.esp += %u; return;", 4 + n));
             pending_.valid = false;
             return;
