@@ -98,14 +98,14 @@ int OutputOf(DWORD mask, DWORD speaker) {
     return index;
 }
 
-// every source channel on its own speaker, the back pair on the side pair when the master has no back pair
+// every source channel on its own speaker. A 5.1 signal's back pair is the side pair of a 7.1 layout
 std::vector<float> SurroundMatrix(DWORD mask, uint32_t outputs) {
     std::vector<float> m(outputs * kChannels, 0.0f);
-    bool no_back = (mask & kBack) != kBack;
+    bool side = (mask & kSide) == kSide;
     for (uint32_t s = 0; s < kChannels; s++) {
         DWORD speaker = kSourceSpeaker[s];
-        if (no_back && speaker == SPEAKER_BACK_LEFT) speaker = SPEAKER_SIDE_LEFT;
-        if (no_back && speaker == SPEAKER_BACK_RIGHT) speaker = SPEAKER_SIDE_RIGHT;
+        if (side && speaker == SPEAKER_BACK_LEFT) speaker = SPEAKER_SIDE_LEFT;
+        if (side && speaker == SPEAKER_BACK_RIGHT) speaker = SPEAKER_SIDE_RIGHT;
         int o = OutputOf(mask, speaker);
         if (o >= 0) m[o * kChannels + s] = 1.0f;
     }
