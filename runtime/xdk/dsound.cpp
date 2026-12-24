@@ -406,8 +406,9 @@ float g_room_pace = 0;  // SetRoomPace's
 struct {
     float room[12] = {};
     bool again = false;  // the title sent the same one again
+    bool twice = false;  // it sent two in one step
     double now = 0;
-    double sent = 0;  // the last time it did
+    double sent = -1;  // the last time it sent one
     double due = 0;   // the next time the reverb takes it
 } g_taken;
 bool g_listener_waits = false;  // for its commit
@@ -838,16 +839,23 @@ double RoomPace() { return g_room_pace * double(audio::kRate) / kFrame; }
 
 // a new room goes to the reverb at once, the same one again when RepeatRoom says so
 void SendRoom() {
+    bool twice = g_taken.sent == g_taken.now;
     g_taken.again = std::ranges::equal(g_reverb, g_taken.room);
     g_taken.sent = g_taken.now;
     if (g_taken.again && g_taken.now < g_taken.due + RoomPace()) return;
     std::ranges::copy(g_reverb, g_taken.room);
     dsp::SetListener(g_reverb);
     g_taken.due = g_taken.now + RoomPace();
+    g_taken.twice = twice;
 }
 
-// a title that let two of its frames go by has stopped sending
+// The library writes a second room over one the reverb has yet to take, then sends it again a step later.
+// With a pace, a title that let two of its frames go by has stopped sending
 void RepeatRoom() {
+    if (g_taken.twice && g_taken.now > g_taken.sent) {
+        dsp::SetListener(g_taken.room);
+        g_taken.twice = false;
+    }
     double pace = RoomPace();
     if (g_taken.again && g_taken.now >= g_taken.due && g_taken.now < g_taken.sent + 2 * pace) {
         dsp::SetListener(g_taken.room);
