@@ -164,9 +164,7 @@ struct Target : TargetBase {
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     ComPtr<ID3D12Resource> fb;  // copy read by draws that sample the target they render to
     D3D12_RESOURCE_STATES fb_state = D3D12_RESOURCE_STATE_COPY_DEST;
-    uint64_t written = 0;  // the renderer's write count when last drawn or cleared
     uint32_t samples = 1;  // above 1 on the screen sized targets under MSAA
-    float wscale = 0;      // a depth target's zparams.x from the last w buffer draw that wrote it, 0 when none has
 };
 
 constexpr uint32_t kNoView = ~0u;
@@ -2158,18 +2156,9 @@ ID3D12Resource* D3D12Backend::BindTexture(const State& s, int stage, DrawTexture
     bool box = true;
     if (hooks_) hooks_->Sample(d.data, fi.depth, stage, alt, stages.k[stage], box);
     auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height) | alt);
-    bool flat = !d.cube && d.depth == 1;
-    // 32 bit colour over a depth buffer's memory reads its words; its key may carry sizes and the hooks' bits
-    Target* z = nullptr;
-    if (!fi.depth && !fi.swizzled && fi.bits == 32 && flat) {
-        for (auto& [key, t] : targets_) {
-            if (!t.depth || t.data != d.data || !t.written || (z && z->written > t.written)) continue;
-            // locked since: titles load pictures over a depth buffer they have done with
-            if (DirtyEpoch(t.data) <= t.epoch) z = &t;
-        }
-    }
+    Target* z = FindDepthWords(targets_, d, fi);
     // the memory holds whichever was written last
-    bool colour = tit != targets_.end() && flat && !fi.compressed;
+    bool colour = tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed;
     if (colour && !(z && z->written > tit->second.written)) {
         return BindTargetTexture(s, stage, d, tit->second, box, stages);
     }

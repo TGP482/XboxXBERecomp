@@ -160,7 +160,7 @@ struct Target : TargetBase {
     ComPtr<ID3D11ShaderResourceView> fb_srv;
     ComPtr<ID3D11DepthStencilView> fb_dsv;  // a depth target's copy is drawn
     bool fb_current = false;                // nothing wrote the target since the copy
-    ComPtr<ID3D11ShaderResourceView> stencil;  // made when ReadStencil first asks
+    ComPtr<ID3D11ShaderResourceView> stencil;  // a depth target's, made by EnsureStencilView
 };
 
 // the hooks' picture: one of MakePicture's, or a target's lent out, which only reads
@@ -319,6 +319,7 @@ private:
     // the hooks' pictures and passes
     Picture* Lend(ID3D11ShaderResourceView* srv, const Target& t);
     Picture* EnsureStencilPicture(const Target& t);
+    ID3D11ShaderResourceView* EnsureStencilView(Target& t);
     Pic* ShownPicture(Target* t);
     bool DrawPass(const PassInfo& p, ID3D11RenderTargetView* rtv, uint32_t w, uint32_t h);
     void Resolve(Target& t) {
@@ -333,6 +334,7 @@ private:
     bool CreateTargetViews(Target& t);
     uint32_t Samples(uint32_t want);
     void MarkDrawn(Target& t);
+    void LatchDepthWrite(Target& t);
     void UpdateTargetUsed(uint32_t data);
     bool TargetStale(uint32_t data) const;
     void UploadTarget(Target& t, const Surface& s);
@@ -352,6 +354,7 @@ private:
     ID3D11ShaderResourceView* BindTexture(const State& s, int stage, DrawTextures& stages);
     ID3D11ShaderResourceView* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                                 DrawTextures& stages);
+    ID3D11ShaderResourceView* BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
     ID3D11ShaderResourceView* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                                DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
@@ -489,6 +492,8 @@ private:
     std::unordered_map<uint64_t, Samplers> samplers_;
 
     std::unordered_map<uint64_t, Target> targets_;
+    std::unordered_map<uint32_t, Target> depth_bits_;  // BindDepthBits' copies, by depth buffer address
+    uint64_t writes_ = 0;                               // targets drawn or cleared, for Target::written
     std::unordered_map<uint32_t, uint64_t> target_used_;  // target address to the frame it was last used
     std::array<UsedTarget, 4> recent_used_{};
     uint32_t recent_used_next_ = 0;
@@ -820,19 +825,24 @@ Picture* D3D11Backend::EnsureStencilPicture(const Target& t) {
     return stencil_;
 }
 
+// a depth target's stencil as shaders read it, in green; null when it can't be made
+ID3D11ShaderResourceView* D3D11Backend::EnsureStencilView(Target& t) {
+    if (t.stencil) return t.stencil.Get();
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = kStencilRead;
+    sv.ViewDimension = t.samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    dev_->CreateShaderResourceView(t.res.Get(), &sv, &t.stencil);
+    return t.stencil.Get();
+}
+
 Picture* D3D11Backend::ReadStencil(TargetBase& base) {
     Target& t = static_cast<Target&>(base);
     if (!t.depth || !EnsureStencilPicture(t)) return nullptr;
     bool ms = t.samples > 1;
-    if (!t.stencil) {
-        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
-        sv.Format = kStencilRead;
-        sv.ViewDimension = ms ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
-        sv.Texture2D.MipLevels = 1;
-        if (FAILED(dev_->CreateShaderResourceView(t.res.Get(), &sv, &t.stencil))) return nullptr;
-    }
     Pic src;
-    src.srv = t.stencil;
+    src.srv = EnsureStencilView(t);
+    if (!src.srv) return nullptr;
     bool ok = RunPass({.hlsl = ms ? kStencilMsHlsl.c_str() : kStencilHlsl, .in = {&src}}, *stencil_);
     return ok ? stencil_ : nullptr;
 }
@@ -1087,9 +1097,17 @@ uint32_t D3D11Backend::Samples(uint32_t want) {
     return n;
 }
 
+// a depth target is only written by draws that change it: LatchDepthWrite
 void D3D11Backend::MarkDrawn(Target& t) {
     t.drawn = true;
     t.fb_current = false;
+    if (!t.depth) t.written = ++writes_;
+}
+
+// the memory holds the GPU's depth until the next lock of it
+void D3D11Backend::LatchDepthWrite(Target& t) {
+    t.written = ++writes_;
+    t.epoch = DirtyMarks();
 }
 
 void D3D11Backend::UpdateTargetUsed(uint32_t data) {
@@ -1228,6 +1246,7 @@ bool D3D11Backend::DepthCopy(const State& s) {
     if (cap_.file) fprintf(cap_.file, "%04u depth copy %08X to %08X\n", cap_.i++, src.data, dst.data);
     if (!DepthPass(from, false, dst.dsv.Get(), dst.w, dst.h)) return false;
     MarkDrawn(dst);
+    LatchDepthWrite(dst);
     return !shrunk;
 }
 
@@ -1311,9 +1330,13 @@ ID3D11ShaderResourceView* D3D11Backend::BindTexture(const State& s, int stage, D
     bool box = true;
     if (hooks_) hooks_->Sample(d.data, fi.depth, stage, alt, stages.k[stage], box);
     auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height) | alt);
-    if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed) {
+    Target* z = FindDepthWords(targets_, d, fi);
+    // the memory holds whichever was written last
+    bool colour = tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed;
+    if (colour && !(z && z->written > tit->second.written)) {
         return BindTargetTexture(s, stage, d, tit->second, box, stages);
     }
+    if (z) return BindDepthBits(d, *z, stage, stages);
     return BindGuestTexture(s, stage, d, fi, stages);
 }
 
@@ -1343,6 +1366,40 @@ ID3D11ShaderResourceView* D3D11Backend::BindTargetTexture(const State& s, int st
     if (feedback) return Feedback(t);
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
     return Flat(t);
+}
+
+// z's D24S8 words drawn into a colour copy of the corner d covers, made again when that changes size
+ID3D11ShaderResourceView* D3D11Backend::BindDepthBits(const TextureDesc& d, Target& z, int stage,
+                                                      DrawTextures& stages) {
+    if (&z == draw_ds_) return nullptr;
+    static const std::string ms_hlsl = std::string("#define MS\n") + kDepthBitsHlsl;
+    // the texture reads the surface's rows from its start, at the surface's pitch
+    uint32_t w = std::min(z.w, (z.w * d.width + z.gw - 1) / z.gw);
+    uint32_t h = std::min(z.h, (z.h * d.height + z.gh - 1) / z.gh);
+    Target& b = depth_bits_[z.data];
+    if (b.w != w || b.h != h) {
+        b = Target{};
+        b.w = w;
+        b.h = h;
+        D3D11_TEXTURE2D_DESC td = Texture2DDesc(b.fmt, w, h);
+        td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+        if (FAILED(dev_->CreateTexture2D(&td, nullptr, &b.res)) || !CreateTargetViews(b)) {
+            depth_bits_.erase(z.data);
+            return nullptr;
+        }
+    }
+    Pic depth;
+    Pic stencil;
+    depth.srv = z.srv;
+    stencil.srv = EnsureStencilView(z);
+    float opts[4] = {g_reversed_depth ? 1.0f : 0.0f, z.wscale};
+    const char* hlsl = z.samples > 1 ? ms_hlsl.c_str() : kDepthBitsHlsl;
+    PassInfo p{.hlsl = hlsl, .in = {&depth, &stencil}, .constants = opts, .bytes = sizeof(opts)};
+    if (!DrawPass(p, b.rtv.Get(), w, h)) return nullptr;
+    stages.rt[stage] = true;
+    stages.info[stage].flags |= kTexTarget;
+    stages.info[stage].kind = kTex2D;
+    return b.srv.Get();
 }
 
 bool SameTexture(const Tex& tx, const TextureDesc& d) {
@@ -1906,7 +1963,10 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     DrawConstants c{};
     if (sh.quad) FillQuadConstants(a, c);
     UploadConstants(s, sh, k, stages, size, c);
+    // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
+    if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
     if (bound_ds_ && k.zwrite) LatchDepthPath(*bound_ds_, sh.prog, a);
+    if (bound_ds_ && (k.zwrite || k.sten)) LatchDepthWrite(*bound_ds_);
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
         CaptureTextures(s, stages);
@@ -2101,7 +2161,9 @@ void D3D11Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
     std::vector<RECT> rs;
     ClearArgs c{.count = count, .rects = rects, .flags = flags, .color = color, .z = z, .stencil = stencil};
     for (Target* t : {rt, ds}) {
-        if (t) ClearTarget(*t, s, c, rs);
+        if (!t) continue;
+        ClearTarget(*t, s, c, rs);
+        if (t->depth) LatchDepthWrite(*t);
     }
 }
 
@@ -2468,6 +2530,7 @@ void D3D11Backend::ApplySettings() {
     if (std::fabs(want - scale_) <= 1e-4f && msaa == msaa_set_ && !remake) return;
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     targets_.clear();
+    depth_bits_.clear();
     scale_ = want;
     if (msaa != msaa_set_) msaa_ = Samples(msaa);
     msaa_set_ = msaa;

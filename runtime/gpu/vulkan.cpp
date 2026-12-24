@@ -367,7 +367,7 @@ struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;    // what shaders read: the colour, or a depth image's depth
     VkImageView attach = VK_NULL_HANDLE;  // a depth image's depth and stencil as an attachment
-    VkImageView stencil = VK_NULL_HANDLE;  // a depth image's stencil in green, made when ReadStencil first asks
+    VkImageView stencil = VK_NULL_HANDLE;  // a depth image's stencil in green, made by EnsureStencilView
     Allocation mem;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -682,6 +682,7 @@ private:
     void ReleaseTargets();
     uint32_t Samples(uint32_t want) const;
     void MarkDrawn(Target& t);
+    void LatchDepthWrite(Target& t);
     void UpdateTargetUsed(uint32_t data);
     bool TargetStale(uint32_t data) const;
     void UploadTarget(Target& t, const Surface& s);
@@ -699,6 +700,7 @@ private:
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                   DrawTextures& stages);
+    VkImageView BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
     VkImageView BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                  DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
@@ -876,6 +878,8 @@ private:
     std::unordered_map<uint64_t, VkSampler> samplers_;
 
     std::unordered_map<uint64_t, Target> targets_;
+    std::unordered_map<uint32_t, Image> depth_bits_;  // BindDepthBits' copies, by depth buffer address
+    uint64_t writes_ = 0;                              // targets drawn or cleared, for Target::written
     std::unordered_map<uint32_t, uint64_t> target_used_;  // target address to the frame it was last used
     std::array<UsedTarget, 4> recent_used_{};
     uint32_t recent_used_next_ = 0;
@@ -1005,6 +1009,7 @@ VulkanBackend::~VulkanBackend() {
             DestroyImage(t.img);
             DestroyImage(t.fb);
         }
+        for (auto& [data, b] : depth_bits_) DestroyImage(b);
         for (auto& p : pictures_) {
             DestroyImage(p->own);
             for (Buffer& b : p->texel) DestroyBuffer(b);
@@ -2136,6 +2141,8 @@ void VulkanBackend::ReleaseTargets() {
         Retire(t.fb);
     }
     targets_.clear();
+    for (auto& [data, b] : depth_bits_) Retire(b);
+    depth_bits_.clear();
     bound_rt_ = bound_ds_ = nullptr;
 }
 
@@ -2152,9 +2159,17 @@ uint32_t VulkanBackend::Samples(uint32_t want) const {
     return n;
 }
 
+// a depth target is only written by draws that change it: LatchDepthWrite
 void VulkanBackend::MarkDrawn(Target& t) {
     t.drawn = true;
     t.fb_current = false;
+    if (!t.depth) t.written = ++writes_;
+}
+
+// the memory holds the GPU's depth until the next lock of it
+void VulkanBackend::LatchDepthWrite(Target& t) {
+    t.written = ++writes_;
+    t.epoch = DirtyMarks();
 }
 
 void VulkanBackend::UpdateTargetUsed(uint32_t data) {
@@ -2292,6 +2307,7 @@ bool VulkanBackend::DepthCopy(const State& s) {
     if (cap_.file) fprintf(cap_.file, "%04u depth copy %08X to %08X\n", cap_.i++, src.data, dst.data);
     if (!DepthPass(*from, dst.img)) return false;
     MarkDrawn(dst);
+    LatchDepthWrite(dst);
     return !shrunk;
 }
 
@@ -2368,9 +2384,13 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     bool box = true;
     if (hooks_) hooks_->Sample(d.data, fi.depth, stage, alt, stages.k[stage], box);
     auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height) | alt);
-    if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed) {
+    Target* z = FindDepthWords(targets_, d, fi);
+    // the memory holds whichever was written last
+    bool colour = tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed;
+    if (colour && !(z && z->written > tit->second.written)) {
         return BindTargetTexture(s, stage, d, tit->second, box, stages);
     }
+    if (z) return BindDepthBits(d, *z, stage, stages);
     return BindGuestTexture(s, stage, d, fi, stages);
 }
 
@@ -2403,6 +2423,32 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     if (!r) return VK_NULL_HANDLE;
     Transition(*r, kReadOnly);
     return r->view;
+}
+
+// z's D24S8 words drawn into a colour copy of the corner d covers, made again when that changes size
+VkImageView VulkanBackend::BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages) {
+    if (&z == draw_ds_ || !EnsureStencilView(z.img)) return VK_NULL_HANDLE;
+    VkPipeline p = EnsurePassPipeline({.hlsl = kDepthBitsHlsl, .vs = "vs", .ps = "psmain", .format = kSwapFormat,
+                                       .ms = z.img.samples > 1});
+    if (!p) return VK_NULL_HANDLE;
+    // the texture reads the surface's rows from its start, at the surface's pitch
+    uint32_t w = std::min(z.w, (z.w * d.width + z.gw - 1) / z.gw);
+    uint32_t h = std::min(z.h, (z.h * d.height + z.gh - 1) / z.gh);
+    Image& b = depth_bits_[z.data];
+    if (b.w != w || b.h != h) {
+        Retire(b);
+        if (!CreateImage({kSwapFormat, w, h, kColorUsage}, b)) return VK_NULL_HANDLE;
+    }
+    Transition(z.img, kReadOnly);
+    SetBlitTarget(b);
+    const VkImageView views[kStages] = {z.img.view, z.img.stencil};
+    float opts[4] = {g_reversed_depth ? 1.0f : 0.0f, z.wscale};
+    DrawFullScreen(p, opts, sizeof(opts), views);
+    Transition(b, kReadOnly);
+    stages.rt[stage] = true;
+    stages.info[stage].flags |= kTexTarget;
+    stages.info[stage].kind = kTex2D;
+    return b.view;
 }
 
 bool SameTexture(const Tex& tx, const TextureDesc& d) {
@@ -2993,7 +3039,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (sh.quad) FillQuadConstants(a, c);
     Bindings b{};
     if (!UploadConstants(s, sh, k, stages, size, c, b)) return skip("no room for its constants");
+    // a z buffer draw into a w buffer (HUD quads) leaves its scale alone
+    if (bound_ds_ && k.zwrite && c.zparams[0] > 0) bound_ds_->wscale = c.zparams[0];
     if (bound_ds_ && k.zwrite) LatchDepthPath(*bound_ds_, sh.prog, a);
+    if (bound_ds_ && (k.zwrite || k.sten)) LatchDepthWrite(*bound_ds_);
     if (cap_.file) {
         WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
         CaptureTextures(s, stages);
@@ -3159,7 +3208,9 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
     std::vector<RECT> rs;
     ClearArgs c{.count = count, .rects = rects, .flags = flags, .color = color, .z = z, .stencil = stencil};
     for (Target* t : {rt, ds}) {
-        if (t) ClearTarget(*t, s, c, rs);
+        if (!t) continue;
+        ClearTarget(*t, s, c, rs);
+        if (t->depth) LatchDepthWrite(*t);
     }
 }
 

@@ -261,6 +261,19 @@ bool LatchCpuWrite(TargetBase& t);
 bool LatchTargetWrite(WriteLatch& latch, TargetBase& t);
 std::vector<uint8_t> LatchCpuChanges(TargetBase& t);
 uint64_t TargetMapKey(uint32_t data, bool depth);
+// the depth target whose words a 32 bit colour texture over its memory reads, the last written there; null for none.
+// targets: a renderer's, whose keys may carry sizes and the hooks' bits
+template <class Targets>
+auto* FindDepthWords(Targets& targets, const TextureDesc& d, const FormatInfo& fi) {
+    typename Targets::mapped_type* z = nullptr;
+    if (fi.depth || fi.swizzled || fi.bits != 32 || d.cube || d.depth != 1) return z;
+    for (auto& [key, t] : targets) {
+        if (!t.depth || t.data != d.data || !t.written || (z && z->written > t.written)) continue;
+        // locked since: titles load pictures over a depth buffer they have done with
+        if (DirtyEpoch(t.data) <= t.epoch) z = &t;
+    }
+    return z;
+}
 RECT ScaledRect(const TargetBase& t, int x0, int y0, int x1, int y1);
 RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h);
 
