@@ -421,6 +421,7 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
     g_ms_y = std::max<uint32_t>(ms & 0xF, 1);
     LOGI("d3d: %s %ux%u format %X buffers %u depth %u format %X interval %X flags %X", caller, w, h, fmt, count,
          auto_depth, depth_fmt, interval, R32(pp + 0x28));
+    SetComplex(gpu::kRsPresentationInterval, interval);  // titles change it through this state later
     uint32_t color_fmt = gpu::LinearColorFormat(fmt);
     uint32_t zf = auto_depth ? gpu::LinearDepthFormat(depth_fmt) : 0;
     // surfaces of the same shape are kept: a title wraps their memory in textures of its own across a Reset
@@ -914,6 +915,15 @@ HLE_STDCALL(D3DDevice_GetDepthStencilSurface, 1) {
 
 namespace {
 std::atomic<uint32_t> g_presents{0};
+
+// the frame rate the title's presentation interval gives on the console's 60 Hz
+uint32_t TitleRate() {
+    constexpr uint32_t kTwo = 2;    // D3DPRESENT_INTERVAL_TWO, a bit
+    constexpr uint32_t kThree = 4;  // D3DPRESENT_INTERVAL_THREE, a bit
+    uint32_t interval = g_state.rs[gpu::kRsPresentationInterval];
+    if (interval & kThree) return 20;
+    return interval & kTwo ? 30 : 60;
+}
 }  // namespace
 
 static uint32_t SwapFrame() {
@@ -943,7 +953,7 @@ static uint32_t SwapFrame() {
     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
     // the overlay covers the frame buffer while it is on
     if (g_backend) g_backend->Present(SurfaceOf(g_overlay_on ? g_overlay : g_buffers[1]));
-    app::Pace();
+    app::Pace(TitleRate());
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
     for (uint32_t i = g_buffer_count - 1; i > 0; i--) {

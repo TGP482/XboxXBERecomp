@@ -292,6 +292,7 @@ void Step(RowId id, int step, Settings& s) {
 }
 
 std::string FpsCapText(uint32_t cap) {
+    if (cap == kFpsCapRefresh && TitleRate()) return "GAME RATE (" + std::to_string(TitleRate()) + ")";
     if (cap == kFpsCapRefresh) return "REFRESH RATE";
     return cap ? std::to_string(cap) : "UNLIMITED";
 }
