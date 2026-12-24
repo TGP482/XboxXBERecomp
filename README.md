@@ -60,7 +60,7 @@ Give each `.xbe` its own config and `add_xbe_image` line. Run `xbe_symbols` with
 ### Supported XDK Versions
 Games built with the following XDK versions are supported: 3911, 4039, 4134, 4361, 4432, 4531, 4627, 4721, 4831, 4928, 5028, 5120, 5233, 5344, 5455, 5558, 5659, 5788 and 5849.
 
-Any other version needs its own folder in `xdk`, with a `layout.toml` and a `signatures.toml`. The signatures are made from a game with a finished config:
+Any other version needs its own folder in `xdk`, with a `layout.toml` and a `signatures.toml`. `xbe_symbols` still fills in most of the config, using the signatures of the other versions. The new signatures are then made from the finished config:
 ```
 xbe_symbols --sign config/game.toml --out sdk/xdk/<version>/signatures.toml
 ```

@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1077,20 +1079,28 @@ std::vector<uint16_t> WantedBuilds(const xbe::Image& x) {
     return want;
 }
 
-// the signature folder for the image's library builds, empty after listing the available ones
+// the signature folder for the image's library builds, else the nearest build's, empty when there is none
 fs::path SignatureDir(const xbe::Image& x, const fs::path& xdk, uint16_t& build) {
-    for (auto b : WantedBuilds(x)) {
+    std::vector<uint16_t> want = WantedBuilds(x);
+    if (want.empty()) return {};
+    for (auto b : want) {
         if (!fs::exists(xdk / std::to_string(b) / "signatures.toml")) continue;
         build = b;
         return xdk / std::to_string(b);
     }
-    std::fprintf(stderr, "no signatures for these library builds; available:");
+    build = want[0];
+    fs::path nearest;
+    int away = INT_MAX;
     std::error_code ec;
-    for (auto& e : fs::directory_iterator(xdk, ec))
-        if (fs::exists(e.path() / "signatures.toml"))
-            std::fprintf(stderr, " %s", e.path().filename().string().c_str());
-    std::fprintf(stderr, "\n");
-    return {};
+    for (auto& e : fs::directory_iterator(xdk, ec)) {
+        int d = std::abs(std::atoi(e.path().filename().string().c_str()) - build);
+        if (d >= away || !fs::exists(e.path() / "signatures.toml")) continue;
+        away = d;
+        nearest = e.path();
+    }
+    std::fprintf(stderr, "  no signatures for build %u, using the nearest ones; it needs its own xdk/%u with a layout.toml\n",
+                 build, build);
+    return nearest;
 }
 
 // unique hits, and the nth of identical functions; several hits for one name are reported
@@ -1153,8 +1163,8 @@ bool LinkTimeCode(const xbe::Image& x) {
     return std::any_of(x.libraries.begin(), x.libraries.end(), [](auto& l) { return l.name.ends_with("LTCG"); });
 }
 
-// every signature file but own; the ones with argument locations were signed from link time code titles
-std::vector<SigFile> LinkTimeSets(const fs::path& xdk, const fs::path& own) {
+// every signature file but own
+std::vector<SigFile> OtherSets(const fs::path& xdk, const fs::path& own) {
     std::vector<fs::path> files;
     std::error_code ec;
     for (auto& e : fs::recursive_directory_iterator(xdk, ec))
@@ -1164,10 +1174,27 @@ std::vector<SigFile> LinkTimeSets(const fs::path& xdk, const fs::path& own) {
     std::vector<SigFile> sets;
     for (auto& p : files) {
         SigFile s;
-        auto moved = [](auto& e) { return !e.second.abi.empty(); };
-        if (LoadSigs(p, s) && std::any_of(s.symbols.begin(), s.symbols.end(), moved)) sets.push_back(s);
+        if (LoadSigs(p, s)) sets.push_back(s);
     }
     return sets;
+}
+
+// signed from a link time code title, which gives argument locations
+bool LinkTimeSet(const SigFile& s) {
+    return std::any_of(s.symbols.begin(), s.symbols.end(), [](auto& e) { return !e.second.abi.empty(); });
+}
+
+// data recipes of the functions another set found, the old ones count instructions of the signature just replaced
+void TakeRecipes(const SigFile& other, const std::set<std::string>& fresh, const std::map<std::string, uint32_t>& found,
+                 SigFile& sf) {
+    for (auto& [k, d] : sf.data) {
+        if (fresh.count(d.in)) d.in.clear();
+        auto it = other.data.find(k);
+        if (found.count(d.in) || it == other.data.end() || !fresh.count(it->second.in)) continue;
+        uint32_t id = d.xtlid;
+        d = it->second;
+        d.xtlid = id;
+    }
 }
 
 // Direct3D functions sf misses that another link time code set finds, their signatures and data recipes taken over
@@ -1189,15 +1216,7 @@ void FindByLinkTimeSet(const Image& img, SigFile other, SigFile& sf, std::map<st
         fresh.insert(k);
         if (!anchor) report.push_back("  " + k + " found by another link time code set at " + Hex(va));
     }
-    for (auto& [k, d] : sf.data) {
-        // the old recipe counts instructions of the signature just replaced
-        if (fresh.count(d.in)) d.in.clear();
-        auto it = other.data.find(k);
-        if (found.count(d.in) || it == other.data.end() || !fresh.count(it->second.in)) continue;
-        uint32_t id = d.xtlid;
-        d = it->second;
-        d.xtlid = id;
-    }
+    TakeRecipes(other, fresh, found, sf);
 }
 
 // every [symbols] name: its address found by bytes, else by .XTLID, else 0
@@ -1213,6 +1232,35 @@ std::map<std::string, uint32_t> NameSymbols(const Image& img, SigFile& sf,
                 report.push_back("  " + k + " found by .XTLID " + Hex(id));
             }
     return symbols;
+}
+
+// functions other builds share with this one: names still at 0, where the other builds' sets agree on a free address
+void FindByOtherBuilds(const Image& img, const std::vector<SigFile>& others, SigFile& sf,
+                       std::map<std::string, uint32_t>& found, std::map<std::string, uint32_t>& symbols,
+                       std::vector<std::string>& report) {
+    std::map<std::string, std::map<uint32_t, size_t>> places;  // by address, the first set that finds it there
+    for (size_t i = 0; i < others.size(); i++) {
+        SigFile other = others[i];
+        std::vector<std::string> unused;
+        for (auto& [k, va] : FindByBytes(img, other, unused))
+            if (other.symbols.count(k) && !symbols[k]) places[k].emplace(va, i);
+    }
+    std::map<uint32_t, int> claims;
+    for (auto& [k, va] : symbols) claims[va]++;
+    for (auto& [k, at] : places)
+        if (at.size() == 1) claims[at.begin()->first]++;
+    std::vector<std::set<std::string>> fresh(others.size());
+    std::string line;
+    for (auto& [k, at] : places) {
+        auto [va, set] = *at.begin();
+        if (at.size() != 1 || claims[va] != 1) continue;
+        sf.symbols[k] = others[set].symbols.at(k);
+        found[k] = symbols[k] = va;
+        fresh[set].insert(k);
+        line += " " + k;
+    }
+    for (size_t i = 0; i < others.size(); i++) TakeRecipes(others[i], fresh[i], found, sf);
+    if (!line.empty()) report.push_back("  found by other builds' signatures:" + line);
 }
 
 // Direct3D's table of render state setters, in state order; the empty one has no host version
@@ -1611,15 +1659,19 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     SigFile sf;
     if (!LoadSigs(dir / "signatures.toml", sf)) return 1;
     std::fprintf(stderr, "  using %s\n", dir.string().c_str());
+    std::vector<SigFile> others = OtherSets(xdk, dir / "signatures.toml");
+    for (auto& s : others) sf.names.insert(s.names.begin(), s.names.end());
 
     auto sections = GuessCode(x);
     img.Sweep(sections);
     std::vector<std::string> report;
     std::map<std::string, uint32_t> found = FindByBytes(img, sf, report);
     if (LinkTimeCode(x))
-        for (auto& s : LinkTimeSets(xdk, dir / "signatures.toml")) FindByLinkTimeSet(img, s, sf, found, report);
+        for (auto& s : others)
+            if (LinkTimeSet(s)) FindByLinkTimeSet(img, s, sf, found, report);
     std::map<std::string, uint32_t> symbols = NameSymbols(img, sf, found, report);
     FindSetters(img, symbols, report);
+    FindByOtherBuilds(img, others, sf, found, symbols, report);
 
     // functions the bytes did not find: the unclaimed start whose constants are closest
     std::map<uint32_t, uint32_t> claimed = Claimed(sf, found, symbols);
