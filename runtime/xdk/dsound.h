@@ -3,6 +3,9 @@
 
 namespace dsound {
 
+// XC_AUDIO_FLAGS for the speakers in use. Opens the output if nothing has yet
+uint32_t AudioFlags();
+
 // a host stream that took a packet since it went quiet and is not paused, for hooks replacing library internals
 bool StreamPlaying(uint32_t stream);
 // the library voice's stop on a host stream: quiet with its packets kept, until the title flushes it

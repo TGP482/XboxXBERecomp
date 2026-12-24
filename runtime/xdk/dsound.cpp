@@ -2450,11 +2450,12 @@ HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
     return Answer("GetSpeakerConfig", a, 2, 0);
 }
 // a title may ask before it makes its DirectSound object, so the output opens here
-HLE_STDCALL(XGetAudioFlags, 0) {
+uint32_t dsound::AudioFlags() {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Start();
     return SpeakerSetting();
 }
+HLE_STDCALL(XGetAudioFlags, 0) { return dsound::AudioFlags(); }
 // (this, DSCAPS): free 2D and 3D voices, then buffer SGEs and allocated memory, which the host does not run out of
 HLE_STDCALL(IDirectSound_GetCaps, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
