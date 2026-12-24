@@ -124,9 +124,12 @@ struct Room {
 // The I3DL2 reverb at 24 kHz. Four lines in a chain spread the input, four combs make the reflections, four loops that
 // feed one another and two echoes make the tail
 struct Reverb {
+    // the DSP drops what 24 bits can't hold, and in a muffled room that adds up
+    static constexpr float kWord = 1 << 23;
     struct Pole {
         float a = 0, b = 0, z = 0;
-        float Run(float x) { return z = Limit(a * z + b * x + 1e-20f); }  // the offset keeps silence out of denormals
+        // the offset keeps silence out of denormals
+        float Run(float x) { return z = Limit(std::floor((a * z + b * x) * kWord) / kWord + 1e-20f); }
     };
     struct Line {
         std::vector<float> samples;
