@@ -353,6 +353,8 @@ struct Voice {
     bool is3d = false;
     uint32_t mode = 0;    // DS3DMODE: 1 head relative, 2 disabled
     bool changed = true;  // a 3D setting of its own waits to be worked out
+    bool moved = true;    // so does its place, by its own position or the listener's
+    float away[3] = {};   // its place seen from the listener
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     bool mute_past_max = false;
     float velocity[3] = {};
@@ -781,15 +783,16 @@ void WorkOut(Voice& v) {
     static const float kUp[3] = {0, 1, 0};
     if (!v.is3d) return;
     v.changed = false;
+    bool moved = std::exchange(v.moved, false) || (g_listener_waits && XDK_Listener_Unsent);
     VoiceData& at = v.data3d;
-    at = {};
+    VoiceData last = std::exchange(at, {});
     if (v.mode == 2) {  // 3D off: straight ahead at full level, both crosstalk pairs alike
         if (XDK_MixBins_Mask) at.room = kSilent;  // 3911 gives it no reverb
         return;
     }
     bool relative = v.mode == 1;  // the position is already in listener space
-    float d[3] = {v.p[0], v.p[1], v.p[2]};
-    for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
+    float* d = v.away;
+    for (int i = 0; i < 3 && moved; i++) d[i] = relative ? v.p[i] : v.p[i] - g_listener[i];
     if (g_light_hrtf) d[1] = 0;
     float dist = std::sqrt(Dot(d, d));
     at.distance = DistanceLevel(v, dist);
@@ -805,8 +808,9 @@ void WorkOut(Voice& v) {
     const float* front = relative ? kAhead : g_front;
     const float* side = relative ? kRight : g_right;
     const float* top = relative ? kUp : g_top;
-    at.azimuth = Azimuth(d, front, side);
-    if (!g_light_hrtf) at.elevation = Elevation(d, front, side, top);  // the light HRTF knows no height
+    at.azimuth = moved ? Azimuth(d, front, side) : last.azimuth;
+    // the light HRTF knows no height
+    if (!g_light_hrtf) at.elevation = moved ? Elevation(d, front, side, top) : last.elevation;
     // a surround console splits the crosstalk pairs, stereo and headphones play the front alone
     if (IsSurround() && !g_headphones) {
         float back = BackShare(at.azimuth, at.elevation, dist * v.distance_factor * g_distance_factor);
@@ -836,6 +840,11 @@ uint32_t Apply(Voice& v, uint32_t apply) {
     v.changed = true;
     if (!Waits(apply) && !IsLeft(v)) WorkOut(v);
     return 0;
+}
+
+uint32_t Move(Voice& v, uint32_t apply) {
+    v.moved = true;
+    return Apply(v, apply);
 }
 
 double RoomPace() { return g_room_pace * double(audio::kRate) / kFrame; }
@@ -874,7 +883,9 @@ void ApplyToAll(uint32_t apply = 0) {
     g_reverb_waits = false;
     TurnListener();
     for (auto& [obj, v] : g_voices) {
-        if (!IsLeft(v)) WorkOut(v);
+        if (IsLeft(v)) continue;
+        v.moved = true;
+        WorkOut(v);
     }
 }
 
@@ -2947,7 +2958,7 @@ BUFFER(SetMinDistance, 3) {
 }
 BUFFER(SetPosition, 5) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
-    return Apply(v, a[4]);
+    return Move(v, a[4]);
 }
 BUFFER(SetVelocity, 5) {
     for (int i = 0; i < 3; i++) v.velocity[i] = F32(a[1 + i]);
@@ -2960,7 +2971,7 @@ BUFFER(SetI3DL2Source, 3) {
 // (this, DS3DMODE, apply)
 BUFFER(SetMode, 3) {
     v.mode = a[1];
-    return Apply(v, a[2]);
+    return Move(v, a[2]);
 }
 BUFFER(SetDopplerFactor, 3) {
     v.doppler_factor = F32(a[1]);
@@ -3004,7 +3015,7 @@ BUFFER(SetAllParameters, 3) {
     v.distance_factor = F32(R32(a[1] + 0x40));
     v.rolloff_factor = F32(R32(a[1] + 0x44));
     v.doppler_factor = F32(R32(a[1] + 0x48));
-    return Apply(v, a[2]);
+    return Move(v, a[2]);
 }
 // (this, points, count, apply)
 BUFFER(SetRolloffCurve, 4) {
@@ -3262,7 +3273,7 @@ STREAM(SetMinDistance, 3) {
 }
 STREAM(SetPosition, 5) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
-    return Apply(v, a[4]);
+    return Move(v, a[4]);
 }
 STREAM(SetVelocity, 5) {
     for (int i = 0; i < 3; i++) v.velocity[i] = F32(a[1 + i]);
@@ -3274,7 +3285,7 @@ STREAM(SetRolloffFactor, 3) {
 }
 STREAM(SetMode, 3) {
     v.mode = a[1];
-    return Apply(v, a[2]);
+    return Move(v, a[2]);
 }
 // (this, inner, outer, apply)
 STREAM(SetConeAngles, 4) {
