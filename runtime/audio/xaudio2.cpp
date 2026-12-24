@@ -234,6 +234,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     Clock::time_point last_pass = Clock::now();
     Clock::time_point changed = last_pass;
     bool stopped = false;
+    bool full = false;  // the device grabs the first buffers in one go, that isn't running dry
     for (;;) {
         if (g_device.lost) return;
         if (g_mode_changed.exchange(false)) ApplyMatrix(out);
@@ -254,9 +255,14 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             least = std::min(least, st.BuffersQueued);
         }
         queued = st.BuffersQueued;
-        if (!queued) g_starved++;
+        if (queued >= ahead) full = true;
+        bool ran_dry = full && !queued;
+        if (ran_dry) {
+            g_starved++;
+            full = false;
+        }
         // a starved voice crackles: queue 10 ms more each time, drop what went unused for a while
-        bool starved = !queued && ahead < kMostAhead;
+        bool starved = ran_dry && ahead < kMostAhead;
         if (starved) {
             ahead += kPass;
             LOGR("audio: output starved, queueing %u ms", ahead * kBufferFrames * 1000 / kRate);
