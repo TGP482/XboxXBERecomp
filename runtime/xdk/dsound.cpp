@@ -325,6 +325,7 @@ struct Voice {
     bool released = false;                // stream: that release is over
     bool stopped = false;                 // stream: dsound::StopStream, until its next flush
     bool leaving = false;                 // stopped or run out, the chip lets go of it with its next frame
+    bool faded = false;                   // stream: its packets ran out in a fade, the next one starts it anew
     bool (*muted)() = nullptr;            // stream: dsound::MuteStream
     double pos = 0;  // frames
     int32_t pitch = 0;  // 1/4096 octaves from 48 kHz
@@ -967,7 +968,7 @@ void CutStream(Voice& v, bool stay_silent = false) {
     v.has_read = false;
     v.released = stay_silent;
     v.stay_silent = false;
-    v.leaving = false;
+    v.leaving = v.faded = false;
     Deactivate(v);
     StopGroup(v);
 }
@@ -1012,7 +1013,8 @@ std::optional<Cursor> StreamFrame(Voice& v) {
     }
     if (v.packets.empty()) {
         v.pos = 0;
-        if (v.ending || v.envelope.Ended()) CutStream(v, v.stay_silent);
+        v.faded |= v.has_read && v.envelope.Released();
+        if (v.ending || v.envelope.Ended() || (v.faded && v.stay_silent)) CutStream(v, v.stay_silent);
         return std::nullopt;
     }
     return Cursor{v.packets.front().data, f};
@@ -3170,7 +3172,8 @@ STREAM(GetStatus, 2) {
 STREAM(Process, 3) {
     uint32_t in = a[1];
     if (!in) return 0;
-    if (v.leaving && !v.envelope.Ended()) CutStream(v);  // this packet starts it anew, after a fade it is dropped
+    // a packet starts it over, but one that comes after the whole fade is dropped
+    if ((v.leaving || v.faded) && !v.envelope.Ended()) CutStream(v);
     if (!TakesPacket(v)) return kInvalidCall;
     Packet pk{R32(in), R32(in + 4), R32(in + 8), R32(in + 12), R32(in + 16)};
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
@@ -3200,8 +3203,8 @@ STREAM(FlushEx, 4) {
         return 0;
     }
     if (!v.active) return 0;
-    v.stay_silent = a[3] & kFadeOutAndStay;
     if (a[3] & (kFadeOut | kFadeOutAndStay)) {
+        v.stay_silent = a[3] & kFadeOutAndStay;
         v.envelope.Release();
         v.leaving = v.envelope.Ended() && !IsHeard(v);  // nobody mixes a held stream to its end
     } else {
