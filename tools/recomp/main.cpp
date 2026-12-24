@@ -5,12 +5,18 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
+#include <set>
 
 #include "analysis.h"
 #include "codegen.h"
 
 namespace fs = std::filesystem;
+
+namespace kernel {
+const char* OrdinalName(uint32_t ordinal);  // runtime/kernel/ordinals.cpp
+}
 
 static uint32_t ParseAddr(std::string_view s) { return uint32_t(std::stoul(std::string(s), nullptr, 0)); }
 
@@ -212,6 +218,52 @@ static bool CheckOverrides(const Analysis& an) {
     return ok;
 }
 
+// ordinals the host's sources register
+static std::set<uint32_t> HostExports(const fs::path& sources) {
+    std::set<uint32_t> exports;
+    for (auto& e : fs::directory_iterator(sources)) {
+        if (e.path().extension() != ".cpp") continue;
+        std::ifstream f(e.path(), std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        for (std::string macro : {"KERNEL_EXPORT(", "KERNEL_FASTCALL(", "KERNEL_DATA(", "RegisterExport("})
+            for (size_t at = text.find(macro); at != std::string::npos; at = text.find(macro, at + 1))
+                exports.insert(uint32_t(std::strtoul(text.c_str() + at + macro.size(), nullptr, 0)));
+    }
+    return exports;
+}
+
+// kernel imports the host does not have, with the first few instructions using each
+static void ReportMissingImports(const Analysis& an, const fs::path& xdk_dir) {
+    constexpr size_t kUses = 3;
+    fs::path sources = xdk_dir.parent_path() / "runtime" / "kernel";
+    if (!fs::is_directory(sources)) return;  // the player's PC, which has no SDK
+    std::set<uint32_t> exports = HostExports(sources);
+    std::map<uint32_t, std::set<uint32_t>> missing;  // by slot
+    uint32_t import = 0;
+    for (uint32_t slot = an.img.kernel_thunk; an.img.Read32(slot, import) && import; slot += 4)
+        if (!exports.count(import & 0x7FFFFFFF)) missing[slot];
+    if (missing.empty()) return;
+    for (auto& [va, unused] : an.insns_) {
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!an.Decode(va, insn, ops)) continue;
+        for (uint32_t i = 0; i < insn.operand_count_visible; i++) {
+            if (ops[i].type != ZYDIS_OPERAND_TYPE_MEMORY || ops[i].mem.base != ZYDIS_REGISTER_NONE) continue;
+            auto slot = missing.find(uint32_t(ops[i].mem.disp.value));
+            if (slot != missing.end()) slot->second.insert(va);
+        }
+    }
+    std::fprintf(stderr, "kernel functions the SDK does not have yet, the game crashes if it calls one:\n");
+    for (auto& [slot, uses] : missing) {
+        an.img.Read32(slot, import);
+        std::fprintf(stderr, "  %u %s, used at", import & 0x7FFFFFFF, kernel::OrdinalName(import & 0x7FFFFFFF));
+        size_t shown = 0;
+        for (uint32_t va : uses)
+            if (shown++ < kUses) std::fprintf(stderr, " %08X", va);
+        std::fprintf(stderr, "\n");
+    }
+}
+
 int main(int argc, char** argv) {
     std::vector<std::string> args;
     fs::path xdk_dir;
@@ -274,6 +326,7 @@ int main(int argc, char** argv) {
     Analysis an(img, cfg);
     an.Run();
     if (!CheckOverrides(an)) return 1;
+    ReportMissingImports(an, xdk_dir);
     fs::create_directories(out_dir);
     CodeGen gen(an, out_dir);
     return gen.Run() ? 0 : 1;

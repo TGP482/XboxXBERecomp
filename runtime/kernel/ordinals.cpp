@@ -1,5 +1,5 @@
 // Public xboxkrnl export names by ordinal, so an import the SDK lacks is reported by name
-#include "kernel/kernel.h"
+#include <cstdint>
 
 namespace kernel {
 
