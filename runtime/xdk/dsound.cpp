@@ -829,9 +829,12 @@ void WorkOut(Voice& v) {
 // CommitDeferredSettings. An image without that call has nothing to wait for.
 bool Waits(uint32_t apply) { return HAS_IDirectSound_CommitDeferredSettings && apply & 1; }
 
+// later libraries leave a stopped sound for its start
+bool IsLeft(const Voice& v) { return XDK_Listener_Unsent && !IsStarted(v); }
+
 uint32_t Apply(Voice& v, uint32_t apply) {
     v.changed = true;
-    if (!Waits(apply)) WorkOut(v);
+    if (!Waits(apply) && !IsLeft(v)) WorkOut(v);
     return 0;
 }
 
@@ -864,7 +867,6 @@ void RepeatRoom() {
     g_taken.now++;
 }
 
-// later libraries pass the stopped sounds by
 void ApplyToAll(uint32_t apply = 0) {
     g_listener_waits = Waits(apply);
     if (g_listener_waits) return;
@@ -872,7 +874,7 @@ void ApplyToAll(uint32_t apply = 0) {
     g_reverb_waits = false;
     TurnListener();
     for (auto& [obj, v] : g_voices) {
-        if (IsStarted(v) || !XDK_Listener_Unsent) WorkOut(v);
+        if (!IsLeft(v)) WorkOut(v);
     }
 }
 
