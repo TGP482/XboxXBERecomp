@@ -10,6 +10,10 @@ void StopStream(uint32_t stream);
 // silences a host stream for as long as muted says, asked each block; its packets still play out
 void MuteStream(uint32_t stream, bool (*muted)());
 
+// How long a title's frames are on the console, for one that sends the reverb its room every frame: each room starts the
+// reverb's delays over, and more often than that it crackles. 0 takes every room as it comes
+void SetRoomPace(float seconds);
+
 constexpr uint32_t kMixBins = 32;  // DSMIXBIN 0 to 31, the speakers first in audio::kChannels' order
 
 // changes the mix on the output thread, before the speakers' bins go out: frames of kMixBins interleaved at 48 kHz

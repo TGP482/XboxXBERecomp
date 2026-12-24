@@ -401,6 +401,15 @@ float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;  // DSI3DL2LISTENER, the library's defaults
 float g_reverb[12] = {};  // all of it, for the reverb effect
 bool g_reverb_waits = false;
+float g_room_pace = 0;  // SetRoomPace's
+// the room the reverb has, times in steps of kFrame samples
+struct {
+    float room[12] = {};
+    bool again = false;  // the title sent the same one again
+    double now = 0;
+    double sent = 0;  // the last time it did
+    double due = 0;   // the next time the reverb takes it
+} g_taken;
 bool g_listener_waits = false;  // for its commit
 bool g_headphones = false;  // the title's choice
 dsound::HrtfTables g_hrtf;
@@ -825,11 +834,33 @@ uint32_t Apply(Voice& v, uint32_t apply) {
     return 0;
 }
 
+double RoomPace() { return g_room_pace * double(audio::kRate) / kFrame; }
+
+// a new room goes to the reverb at once, the same one again when RepeatRoom says so
+void SendRoom() {
+    g_taken.again = std::ranges::equal(g_reverb, g_taken.room);
+    g_taken.sent = g_taken.now;
+    if (g_taken.again && g_taken.now < g_taken.due + RoomPace()) return;
+    std::ranges::copy(g_reverb, g_taken.room);
+    dsp::SetListener(g_reverb);
+    g_taken.due = g_taken.now + RoomPace();
+}
+
+// a title that let two of its frames go by has stopped sending
+void RepeatRoom() {
+    double pace = RoomPace();
+    if (g_taken.again && g_taken.now >= g_taken.due && g_taken.now < g_taken.sent + 2 * pace) {
+        dsp::SetListener(g_taken.room);
+        g_taken.due += pace;
+    }
+    g_taken.now++;
+}
+
 // later libraries pass the stopped sounds by
 void ApplyToAll(uint32_t apply = 0) {
     g_listener_waits = Waits(apply);
     if (g_listener_waits) return;
-    if (g_reverb_waits) dsp::SetListener(g_reverb);
+    if (g_reverb_waits) SendRoom();
     g_reverb_waits = false;
     TurnListener();
     for (auto& [obj, v] : g_voices) {
@@ -1555,6 +1586,7 @@ void ListVoices(uint32_t frames) {
 
 // the console's frame: a pass of the voices, then the effects
 void Mix(float* bins) {
+    RepeatRoom();
     std::vector<Voice*> sent;
     for (auto& [obj, v] : g_voices) {
         if (v.leaving && v.stream) CutStream(v, v.stay_silent);
@@ -3262,6 +3294,11 @@ bool dsound::StreamPlaying(uint32_t stream) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Voice* v = Find(stream);
     return v && v->active && !v->paused && !v->stopped;
+}
+
+void dsound::SetRoomPace(float seconds) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_room_pace = seconds;
 }
 
 void dsound::SetMixHook(MixHook hook, bool effects) {
