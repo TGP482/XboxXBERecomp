@@ -99,6 +99,21 @@ target_include_directories(xbe_optional SYSTEM PRIVATE ${imgui_SOURCE_DIR})
 target_compile_options(xbe_optional PRIVATE -fno-strict-aliasing)
 target_compile_definitions(xbe_optional PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 
+# A quoted or whole number value of a config's [xbe] table, empty when it has none.
+function(xbe_config_value out config key)
+    set(value)
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/config/${config})
+        file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/config/${config} line REGEX "^${key} *=" LIMIT_COUNT 1 ENCODING UTF-8)
+        string(REPLACE "\\;" ";" line "${line}")  # file(STRINGS) escapes semicolons
+        if(line MATCHES "= *\"([^\"]*)\"")
+            set(value "${CMAKE_MATCH_1}")
+        elseif(line MATCHES "= *([0-9]+)")
+            set(value "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    set(${out} "${value}" PARENT_SCOPE)
+endfunction()
+
 # The folder a config's [xbe] path keeps the game in: assets, or another when one repository holds two games.
 function(xbe_assets_dir out config)
     set(dir assets)

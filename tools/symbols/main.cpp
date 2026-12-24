@@ -1517,6 +1517,60 @@ uint32_t Partitions(const Image& img) {
     return parts;
 }
 
+// The game's name, from the xbe's certificate
+
+void AppendUtf8(std::string& s, uint16_t c) {
+    if (c < 0x80) {
+        s += char(c);
+    } else if (c < 0x800) {
+        s += char(0xC0 | c >> 6);
+        s += char(0x80 | (c & 0x3F));
+    } else {
+        s += char(0xE0 | c >> 12);
+        s += char(0x80 | (c >> 6 & 0x3F));
+        s += char(0x80 | (c & 0x3F));
+    }
+}
+
+std::string CertificateTitle(const xbe::Image& x) {
+    constexpr uint32_t kTitleOffset = 12;  // after the size, the date and the title id
+    constexpr uint32_t kTitleChars = 40;
+    size_t at = size_t(x.cert - x.base) + kTitleOffset;
+    std::string title;
+    if (at + kTitleChars * 2 > x.file.size()) return title;
+    for (uint32_t i = 0; i < kTitleChars; i++) {
+        uint16_t c = uint16_t(x.file[at + i * 2] | x.file[at + i * 2 + 1] << 8);
+        if (!c) break;
+        AppendUtf8(title, c);
+    }
+    return title;
+}
+
+// the title as the window shows it: no trademark signs, single spaces, nothing a quoted string has to escape
+std::string CleanTitle(std::string s) {
+    for (std::string mark : {"\u2122", "\u00AE", "\u00A9", "(TM)", "(R)", "(C)"})
+        for (size_t p = s.find(mark); p != std::string::npos; p = s.find(mark)) s.erase(p, mark.size());
+    std::string title;
+    for (char c : s) {
+        if (uint8_t(c) < ' ') c = ' ';
+        if (c == '"') c = '\'';
+        bool extra_space = c == ' ' && (title.empty() || title.back() == ' ');
+        if (c != '\\' && !extra_space) title += c;
+    }
+    if (title.ends_with(' ')) title.pop_back();
+    return title.empty() ? "Game" : title;
+}
+
+// letters and digits alone, as the exe, its DLL and the CMake target are named by it
+std::string ExeName(const std::string& title) {
+    std::string exe;
+    for (char c : title)
+        if (std::isalnum(uint8_t(c))) exe += c;
+    return exe.empty() ? "Game" : exe;
+}
+
+// Scan output
+
 std::string XbeTable(const fs::path& xbe_path, const xbe::Image& x, uint16_t build, const std::string& name,
                      uint32_t parts, const std::vector<std::string>& sections) {
     std::string s = "# Recompiler input for " + xbe_path.filename().string() + ", written by xbe_symbols\n\n[xbe]\n";
@@ -1547,6 +1601,9 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     if (!img.Load(xbe_path)) return 1;
     auto& x = img.x;
     PrintLibraries(xbe_path, x);
+    std::string title = CleanTitle(CertificateTitle(x));
+    std::string dll = library.empty() ? ExeName(title) + ".dll" : library;
+    std::fprintf(stderr, "  named %s, %s\n", title.c_str(), dll.c_str());
 
     uint16_t build = 0;
     fs::path dir = SignatureDir(x, xdk, build);
@@ -1578,7 +1635,8 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     PrintScan(x, symbols, data, report);
 
     std::string s = XbeTable(xbe_path, x, build, name, Partitions(img), sections);
-    s += "library = \"" + library + "\"  # <exe>.dll, which the executable delay loads\n";
+    s += "title_name = \"" + title + "\"  # shown in the window and message boxes\n";
+    s += "library = \"" + dll + "\"  # <exe>.dll, which the executable delay loads\n";
     s += "\n# extra entry points\n[functions]\n";
     s += "\n# functions the host replaces or calls by name, 0 where the image has none\n[symbols]\n" + Table(symbols);
     s += "\n[data]\n" + Table(data);
@@ -1614,9 +1672,9 @@ int main(int argc, char** argv) {
         }
         return Sign(out, std::vector<fs::path>(a.begin() + 1, a.end()), sk);
     }
-    if (a.size() != 2 || library.empty()) {
+    if (a.size() != 2) {
         std::fprintf(stderr,
-                     "usage: xbe_symbols <game.xbe> <sdk>/xdk --library <exe>.dll [--out config/game.toml] [--name game]\n"
+                     "usage: xbe_symbols <game.xbe> <sdk>/xdk [--library <exe>.dll] [--out config/game.toml] [--name game]\n"
                      "       xbe_symbols --sign <config.toml>... --out signatures.toml [--skip name,...]\n");
         return 1;
     }

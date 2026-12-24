@@ -1,4 +1,4 @@
-# Game Title (original Xbox), statically recompiled
+# One original Xbox game, statically recompiled
 
 cmake_minimum_required(VERSION 3.25)
 project(game LANGUAGES C CXX)
@@ -24,16 +24,31 @@ include(${SDK}/cmake/XbeRecomp.cmake)
 file(GLOB XBE_HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
 list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/game/")
 
-# partitions as xbe_symbols wrote them into config/game.toml
+# no config yet: build.bat writes it with xbe_symbols, the change reconfigures
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS config/game.toml)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/config/game.toml)
-    file(STRINGS config/game.toml GAME_PARTITIONS REGEX "^partitions *=")
-    string(REGEX MATCH "[0-9]+" GAME_PARTITIONS "${GAME_PARTITIONS}")
+    file(STRINGS config/game.toml GAME_SYMBOLS REGEX "^\\[symbols\\]")
 endif()
-# no config yet: build.bat writes it with xbe_symbols, the change reconfigures
-if(NOT GAME_PARTITIONS)
-    set(GAME_PARTITIONS 8)
+if(NOT GAME_SYMBOLS)
+    message(STATUS "config/game.toml is not written yet, run build.bat")
+    return()
 endif()
 
-# target name = GAME_EXE in build.bat, xbe = GAME_XBE
-add_xbe_image(Game default.xbe game.toml ${GAME_PARTITIONS} game)
+# the game's names and partitions, as config/game.toml has them
+xbe_config_value(GAME_PATH game.toml path)
+xbe_config_value(GAME_LIBRARY game.toml library)
+xbe_config_value(GAME_TITLE game.toml title_name)
+xbe_config_value(GAME_PARTITIONS game.toml partitions)
+get_filename_component(GAME_XBE "${GAME_PATH}" NAME)
+get_filename_component(GAME_EXE "${GAME_LIBRARY}" NAME_WLE)
+
+# for build.bat and release.bat, and for src/common/game_info.cpp
+file(WRITE ${CMAKE_BINARY_DIR}/game_exe.txt "${GAME_EXE}\n")
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/names/game_names.h @ONLY CONTENT
+"#define GAME_TITLE \"${GAME_TITLE}\"
+#define GAME_EXE \"${GAME_EXE}\"
+#define GAME_XBE \"${GAME_XBE}\"
+")
+
+add_xbe_image(${GAME_EXE} ${GAME_XBE} game.toml ${GAME_PARTITIONS} game)
+target_include_directories(${GAME_EXE} PRIVATE ${CMAKE_BINARY_DIR}/names)

@@ -1,10 +1,11 @@
 # Placeholder. build.bat replaces it on the first build with the config xbe_symbols writes for the game's XBE:
-#   out\build\release\xbe_symbols.exe assets\default.xbe <sdk>\xdk --library Game.dll --out config\game.toml
+#   out\build\release\xbe_symbols.exe assets\default.xbe <sdk>\xdk --out config\game.toml
 # Names left at 0 become trapping stubs; find them in Ghidra
 # (python <sdk>\tools\symbols\xbe2pe.py config\game.toml game.exe) and fill them in by hand.
 [xbe]
 path = "assets/default.xbe"
 out = "generated/game"
+title_name = "Game"  # shown in the window and message boxes
 library = "Game.dll"  # <exe>.dll, which the executable delay loads
 partitions = 64
 

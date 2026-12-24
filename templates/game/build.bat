@@ -1,12 +1,14 @@
 @echo off
 setlocal
-set "GAME_TITLE=Game Title"
+rem the game's main xbe in assets
 set "GAME_XBE=default.xbe"
-set "GAME_EXE=Game"
-title %GAME_TITLE% - Build
 cd /d "%~dp0"
 echo.
-echo   %GAME_TITLE% - build
+rem named after this folder
+for %%i in (.) do (
+    title %%~nxi - Build
+    echo   %%~nxi - build
+)
 echo   ================================================
 echo.
 
@@ -50,16 +52,18 @@ rem the configure step wrote where the SDK is
 if not exist out\build\release\sdk_dir.txt echo       out\build\release\sdk_dir.txt was not written, update the SDK. && goto :fail
 set /p SDK=<out\build\release\sdk_dir.txt
 if not exist config mkdir config
-"%OUT%\xbe_symbols.exe" assets\%GAME_XBE% "%SDK%\xdk" --library %GAME_EXE%.dll --out config\game.toml || goto :fail
+"%OUT%\xbe_symbols.exe" assets\%GAME_XBE% "%SDK%\xdk" --out config\game.toml || goto :fail
 
 rem game
 :game
 echo [3/3] Game code
 echo       first build recompiles %GAME_XBE%, expect 30 to 90 minutes ...
 cmake --build out\build\release || goto :fail
+rem the configure step wrote the exe's name from config\game.toml
+set /p GAME_EXE=<out\build\release\game_exe.txt
 
 echo.
-echo   %GAME_TITLE% built.
+echo   %GAME_EXE% built.
 echo   out\build\release\%GAME_EXE%.exe
 echo.
 if defined CI exit /b 0

@@ -20,9 +20,11 @@ This tool is for making your own port. If you just want to play one, use the lin
 
 ## Game Setup
 ### 1. Name Your Port
-- Set `GAME_TITLE`, `GAME_XBE` and `GAME_EXE` at the top of `build.bat`, and `GAME_EXE` in `release.bat`.
-- Use the same exe and xbe names in the `add_xbe_image` line of `CMakeLists.txt`.
-- Fill in `src/common/game_info.cpp`, which holds the window title, file names and the game's own settings.
+The first build reads the game's name from its `.xbe` and uses it for the exe, the window title and the release zip.
+
+- If the game's main `.xbe` isn't `default.xbe`, set `GAME_XBE` at the top of `build.bat`.
+- To change the names after the first build, edit `title_name` (window title) and `library` (exe name, written as `<exe>.dll`) in `config\game.toml` and build again.
+- Fill in `src/common/game_info.cpp`, which holds the game's own settings.
 
 ### 2. Add the Required Game Files
 Place your extracted game data files in the `assets` folder, with the game's `.xbe` and its folders beside it. Never upload game files, keys or generated code to your repository.
@@ -52,7 +54,7 @@ Changes to the game go in `src/game`.
 - To look through the game in Ghidra, run `python sdk/tools/symbols/xbe2pe.py config/game.toml game.exe` after a build. This makes an exe Ghidra can open, with the recompiled functions already marked.
 
 ### Games With More Than One XBE
-Give each `.xbe` its own config and `add_xbe_image` line. Run `xbe_symbols` with `--name` to set the folder its generated code goes in, which is also the last value in `add_xbe_image`.
+Give each `.xbe` its own config and `add_xbe_image` line. Run `xbe_symbols` with `--name` to set the folder its generated code goes in, which is also the last value in `add_xbe_image`, and with `--library` to give its exe a name of its own.
 
 ### Supported XDK Versions
 Games built with the following XDK versions are supported: 3911, 4039, 4134, 4361, 4432, 4531, 4627, 4721, 4831, 4928, 5028, 5120, 5233, 5344, 5455, 5558, 5659, 5788 and 5849.
