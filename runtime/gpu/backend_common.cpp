@@ -293,6 +293,8 @@ uint64_t MemSig(uint32_t data, uint32_t total) {
     return sig;
 }
 
+uint64_t HashTexture(const TextureDesc& d) { return Hash(kernel::HostPtr(d.data), TotalSize(d)); }
+
 // MemSig samples a big surface and misses small writes (XFONT text): after a Sync every byte is compared
 bool Changed(const TargetBase& t) {
     if (t.drawn || t.read.empty()) return false;

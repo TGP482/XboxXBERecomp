@@ -382,7 +382,6 @@ private:
     ID3D12Resource* BindTargetMips(const TextureDesc& d, Target& t, D3D12_SHADER_RESOURCE_VIEW_DESC& sv);
     bool CreateTargetMips(TargetMips& m, const Target& t, uint32_t levels);
     void ReleaseTargetMips(TargetMips& m);
-    bool StaleTexture(const State& s, int stage, const TextureDesc& d);
     ID3D12Resource* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                      DrawTextures& stages);
     bool CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, uint64_t key);
@@ -2056,7 +2055,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
-            tx.whole = Hash(p, total);
+            tx.whole = HashTexture(d);
             UploadTexture(tx, d, fi, p, colours, same);
             tx.pack_gen = 0;
         }
@@ -2317,15 +2316,6 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     binds_.dc = last_dc_gpu_;
 }
 
-// guest memory no longer holds the bytes uploaded: the change check missed a write
-bool D3D12Backend::StaleTexture(const State& s, int stage, const TextureDesc& d) {
-    StagePalette palette;
-    ReadStagePalette(s, stage, d, palette);
-    auto it = textures_.find(uint64_t(palette.va | d.sign) << 32 | d.data);
-    if (it == textures_.end() || !it->second.whole) return false;
-    return Hash(kernel::HostPtr(d.data), TotalSize(d)) != it->second.whole;
-}
-
 void D3D12Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
     for (int i = 0; i < 4; i++) {
         ID3D12Resource* res = stages.res[i];
@@ -2335,7 +2325,7 @@ void D3D12Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
         fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
                 tg ? " target" : "", res ? "" : " unbound");
         if (res) fprintf(cap_.file, " mips %u", stages.sv[i].Texture2D.MipLevels);
-        if (res && !tg && StaleTexture(s, i, d)) fprintf(cap_.file, " stale");
+        if (res && !stages.rt[i] && StaleTexture(textures_, s, i, d)) fprintf(cap_.file, " stale");
         if (res && !tg && stages.info[i].kind == kTex2D && cap_.seen.insert(d.data).second) {
             cap_tex_.push_back({res, stages.sv[i].Format, d.data, d.width, d.height});
         }

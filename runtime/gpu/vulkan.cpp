@@ -436,6 +436,7 @@ struct Tex {
     uint32_t w = 0;  // as created, BC sizes rounded up to whole blocks
     uint32_t h = 0;
     uint64_t sig = 0;
+    uint64_t whole = 0;  // hash of every byte uploaded, the capture's stale check
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
     Tex* swap = nullptr;        // the texture pack's image drawn in its place
@@ -951,6 +952,7 @@ private:
         uint32_t data;
         uint32_t w;
         uint32_t h;
+        bool depth_bits;  // BindDepthBits' copy instead
     };
     std::vector<CapTex> cap_tex_;
 
@@ -2538,6 +2540,7 @@ VkImageView VulkanBackend::BindGuestTexture(const State& s, int stage, const Tex
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
+            tx.whole = HashTexture(d);
             UploadTexture(tx, d, fi, p, colours);
             tx.pack_gen = 0;
         }
@@ -2988,10 +2991,14 @@ void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) 
         VkImageView view = stages.view[i];
         fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
                 tg ? " target" : "", view ? "" : " unbound");
+        if (view) fprintf(cap_.file, " mips %u", stages.levels[i]);
+        if (view && !stages.rt[i] && StaleTexture(textures_, s, i, d)) fprintf(cap_.file, " stale");
         if (!view || tg || stages.info[i].kind != kTex2D || !cap_.seen.insert(d.data).second) continue;
         StagePalette palette;
         ReadStagePalette(s, i, d, palette);
-        cap_tex_.push_back({uint64_t(palette.va | d.sign) << 32 | d.data, d.data, d.width, d.height});
+        auto z = depth_bits_.find(d.data);
+        bool bits = z != depth_bits_.end() && z->second.view == view;
+        cap_tex_.push_back({uint64_t(palette.va | d.sign) << 32 | d.data, d.data, d.width, d.height, bits});
     }
 }
 
@@ -3390,11 +3397,15 @@ void VulkanBackend::FinishCapture(const Surface& front) {
     CapStep(Surface{});
     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
     for (const CapTex& t : cap_tex_) {
+        char name[32];
+        snprintf(name, sizeof(name), "tex_%08X", t.data);
+        if (t.depth_bits) {
+            CapSave(depth_bits_[t.data], t.w, t.h, 1, name);
+            continue;
+        }
         auto it = textures_.find(t.key);
         if (it == textures_.end()) continue;
         Tex& drawn = it->second.swap ? *it->second.swap : it->second;
-        char name[32];
-        snprintf(name, sizeof(name), "tex_%08X", t.data);
         CapSave(drawn.img, t.w, t.h, 1, name);
     }
     CapCounts();

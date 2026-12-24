@@ -190,6 +190,7 @@ struct Tex {
     uint32_t w = 0;  // as created, BC sizes rounded up to whole blocks
     uint32_t h = 0;
     uint64_t sig = 0;
+    uint64_t whole = 0;  // hash of every byte uploaded, the capture's stale check
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
     const Tex* swap = nullptr;  // the texture pack's image drawn in its place
@@ -1492,6 +1493,7 @@ ID3D11ShaderResourceView* D3D11Backend::BindGuestTexture(const State& s, int sta
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
+            tx.whole = HashTexture(d);
             UploadTexture(tx, d, fi, p, colours);
             tx.pack_gen = 0;
         }
@@ -2054,6 +2056,8 @@ void D3D11Backend::CaptureTextures(const State& s, const DrawTextures& stages) {
         ID3D11ShaderResourceView* srv = stages.srv[i];
         fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height,
                 tg ? " target" : "", srv ? "" : " unbound");
+        if (srv) fprintf(cap_.file, " mips %u", stages.levels[i]);
+        if (srv && !stages.rt[i] && StaleTexture(textures_, s, i, d)) fprintf(cap_.file, " stale");
         if (srv && !tg && stages.info[i].kind == kTex2D && cap_.seen.insert(d.data).second) {
             cap_tex_.push_back({srv, d.data, d.width, d.height});
         }

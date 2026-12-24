@@ -253,6 +253,16 @@ uint32_t GuestPitch(uint32_t width);
 uint32_t SimpleState(const State& s, uint32_t method);
 TexKind TextureKind(const TextureDesc& d);
 void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePalette& palette);
+uint64_t HashTexture(const TextureDesc& d);  // of every byte in guest memory
+// for the capture: guest memory no longer holds the bytes uploaded, the change check missed a write.
+// textures: a renderer's, by data address with the palette's above
+template <class Textures>
+bool StaleTexture(const Textures& textures, const State& s, int stage, const TextureDesc& d) {
+    StagePalette palette;
+    ReadStagePalette(s, stage, d, palette);
+    auto it = textures.find(uint64_t(palette.va | d.sign) << 32 | d.data);
+    return it != textures.end() && it->second.whole && HashTexture(d) != it->second.whole;
+}
 
 // targets
 uint64_t MemSig(uint32_t data, uint32_t total);
