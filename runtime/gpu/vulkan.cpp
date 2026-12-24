@@ -700,6 +700,15 @@ private:
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                   DrawTextures& stages);
+    // a texture drawn level by level: its level targets in one image, by level 0's address
+    struct TargetMips {
+        Image img;
+        uint32_t levels = 0;
+        uint64_t written = 0;  // the newest level write it holds
+    };
+    std::unordered_map<uint32_t, TargetMips> target_mips_;
+    VkImageView BindTargetMips(const TextureDesc& d, Target& t, uint32_t& levels);
+    void CopyToLevel(Image& src, Image& dst, uint32_t level);
     VkImageView BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
     VkImageView BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                  DrawTextures& stages);
@@ -1009,6 +1018,7 @@ VulkanBackend::~VulkanBackend() {
             DestroyImage(t.img);
             DestroyImage(t.fb);
         }
+        for (auto& [data, m] : target_mips_) DestroyImage(m.img);
         for (auto& [data, b] : depth_bits_) DestroyImage(b);
         for (auto& p : pictures_) {
             DestroyImage(p->own);
@@ -2141,7 +2151,9 @@ void VulkanBackend::ReleaseTargets() {
         Retire(t.fb);
     }
     targets_.clear();
+    for (auto& [data, m] : target_mips_) Retire(m.img);
     for (auto& [data, b] : depth_bits_) Retire(b);
+    target_mips_.clear();
     depth_bits_.clear();
     bound_rt_ = bound_ds_ = nullptr;
 }
@@ -2238,6 +2250,7 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     Blit(tex.view, uv, {.alpha = true, .mul = 1 / t.range, .rtv = t.fmt, .over = over});
     t.fb_current = false;
     Retire(tex);
+    t.written = ++writes_;
     t.epoch = DirtyEpoch(t.data);
     t.sig = MemSig(t.data, t.bytes);
 }
@@ -2418,11 +2431,55 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     if (hooks_) hooks_->Sampled(d, &t, 0, info);
     // the console reads the pixels it is about to overwrite: give the draw a copy
     if (feedback) return Feedback(t);
+    bool mipped = !t.depth && d.levels > 1;
+    VkImageView mips = mipped ? BindTargetMips(d, t, stages.levels[stage]) : VK_NULL_HANDLE;
+    if (mips) return mips;
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
     Image* r = Flat(t);
     if (!r) return VK_NULL_HANDLE;
     Transition(*r, kReadOnly);
     return r->view;
+}
+
+// the console keeps a texture's levels in one block and a title may draw each as a surface: the host has a target
+// per level, so the draw reads a texture they are all copied into. Null when level 1 was never drawn
+VkImageView VulkanBackend::BindTargetMips(const TextureDesc& d, Target& t, uint32_t& levels) {
+    DrawnLevels<Target> drawn = FindDrawnLevels(targets_, d, t);
+    if (drawn.count == 1) return VK_NULL_HANDLE;
+    TargetMips& m = target_mips_[d.data];
+    ImageDesc want{Vk(t.fmt), t.w, t.h, kTextureUsage};
+    want.levels = drawn.count;
+    bool same = m.img.w == want.w && m.img.h == want.h && m.img.format == want.format && m.levels == want.levels;
+    if (!same) {
+        Retire(m.img);
+        m = TargetMips{};
+        if (!CreateImage(want, m.img)) return VK_NULL_HANDLE;
+        m.levels = want.levels;
+    }
+    if (m.written != drawn.newest) {
+        for (uint32_t l = 0; l < drawn.count; l++) {
+            Image* src = Flat(*drawn.level[l]);
+            if (!src) return VK_NULL_HANDLE;
+            CopyToLevel(*src, m.img, l);
+        }
+        m.written = drawn.newest;
+    }
+    Transition(m.img, kReadOnly);
+    levels = drawn.count;
+    return m.img.view;
+}
+
+// all of src filtered over a level of dst, left a copy destination
+void VulkanBackend::CopyToLevel(Image& src, Image& dst, uint32_t level) {
+    Transition(src, kCopySource);
+    Transition(dst, kCopyDest);
+    EndRendering();
+    VkImageBlit b{};
+    b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.srcOffsets[1] = {int32_t(src.w), int32_t(src.h), 1};
+    b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+    b.dstOffsets[1] = {int32_t(std::max(dst.w >> level, 1u)), int32_t(std::max(dst.h >> level, 1u)), 1};
+    vkCmdBlitImage(Cmd(), src.image, kCopySource, dst.image, kCopyDest, 1, &b, VK_FILTER_LINEAR);
 }
 
 // z's D24S8 words drawn into a colour copy of the corner d covers, made again when that changes size

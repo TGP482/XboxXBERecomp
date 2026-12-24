@@ -354,6 +354,19 @@ private:
     ID3D11ShaderResourceView* BindTexture(const State& s, int stage, DrawTextures& stages);
     ID3D11ShaderResourceView* BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                                 DrawTextures& stages);
+    // a texture drawn level by level: its level targets in one host texture, by level 0's address
+    struct TargetMips {
+        ComPtr<ID3D11Texture2D> res;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        std::vector<ComPtr<ID3D11RenderTargetView>> views;  // one per level
+        uint32_t w = 0;
+        uint32_t h = 0;
+        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+        uint64_t written = 0;  // the newest level write it holds
+    };
+    std::unordered_map<uint32_t, TargetMips> target_mips_;
+    ID3D11ShaderResourceView* BindTargetMips(const TextureDesc& d, Target& t, uint32_t& levels);
+    bool CreateTargetMips(TargetMips& m, const Target& t, uint32_t levels);
     ID3D11ShaderResourceView* BindDepthBits(const TextureDesc& d, Target& z, int stage, DrawTextures& stages);
     ID3D11ShaderResourceView* BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                                DrawTextures& stages);
@@ -1171,6 +1184,7 @@ void D3D11Backend::UploadTarget(Target& t, const Surface& s) {
     float uv[4] = {0, 0, 1, 1};
     Blit(tex.Get(), uv, {.alpha = true, .mul = 1 / t.range, .rtv = t.fmt, .over = over});
     t.fb_current = false;
+    t.written = ++writes_;
     t.epoch = DirtyEpoch(t.data);
     t.sig = MemSig(t.data, t.bytes);
 }
@@ -1364,8 +1378,54 @@ ID3D11ShaderResourceView* D3D11Backend::BindTargetTexture(const State& s, int st
     if (hooks_) hooks_->Sampled(d, &t, 0, info);
     // the console reads the pixels it is about to overwrite: give the draw a copy
     if (feedback) return Feedback(t);
+    bool mipped = !t.depth && d.levels > 1;
+    ID3D11ShaderResourceView* mips = mipped ? BindTargetMips(d, t, stages.levels[stage]) : nullptr;
+    if (mips) return mips;
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
     return Flat(t);
+}
+
+// one texture of t's host size and format with a view per level
+bool D3D11Backend::CreateTargetMips(TargetMips& m, const Target& t, uint32_t levels) {
+    m = TargetMips{};
+    D3D11_TEXTURE2D_DESC td = Texture2DDesc(t.fmt, t.w, t.h);
+    td.MipLevels = levels;
+    td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    if (FAILED(dev_->CreateTexture2D(&td, nullptr, &m.res))) return false;
+    m.w = t.w;
+    m.h = t.h;
+    m.fmt = t.fmt;
+    m.views.resize(levels);
+    for (uint32_t l = 0; l < levels; l++) {
+        D3D11_RENDER_TARGET_VIEW_DESC rv{};
+        rv.Format = t.fmt;
+        rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rv.Texture2D.MipSlice = l;
+        if (FAILED(dev_->CreateRenderTargetView(m.res.Get(), &rv, &m.views[l]))) return false;
+    }
+    return SUCCEEDED(dev_->CreateShaderResourceView(m.res.Get(), nullptr, &m.srv));
+}
+
+// the console keeps a texture's levels in one block and a title may draw each as a surface: the host has a target
+// per level, so the draw reads a texture they are all blitted into. Null when level 1 was never drawn
+ID3D11ShaderResourceView* D3D11Backend::BindTargetMips(const TextureDesc& d, Target& t, uint32_t& levels) {
+    DrawnLevels<Target> drawn = FindDrawnLevels(targets_, d, t);
+    if (drawn.count == 1) return nullptr;
+    TargetMips& m = target_mips_[d.data];
+    bool same = m.srv && m.w == t.w && m.h == t.h && m.fmt == t.fmt && m.views.size() == drawn.count;
+    if (!same && !CreateTargetMips(m, t, drawn.count)) return nullptr;
+    if (m.written != drawn.newest) {
+        const float whole[4] = {0, 0, 1, 1};
+        for (uint32_t l = 0; l < drawn.count; l++) {
+            ID3D11ShaderResourceView* src = Flat(*drawn.level[l]);
+            if (!src) return nullptr;
+            SetBlitTarget(m.views[l].Get(), std::max(m.w >> l, 1u), std::max(m.h >> l, 1u));
+            Blit(src, whole, {.alpha = true, .rtv = m.fmt});
+        }
+        m.written = drawn.newest;
+    }
+    levels = drawn.count;
+    return m.srv.Get();
 }
 
 // z's D24S8 words drawn into a colour copy of the corner d covers, made again when that changes size
@@ -2530,6 +2590,7 @@ void D3D11Backend::ApplySettings() {
     if (std::fabs(want - scale_) <= 1e-4f && msaa == msaa_set_ && !remake) return;
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     targets_.clear();
+    target_mips_.clear();
     depth_bits_.clear();
     scale_ = want;
     if (msaa != msaa_set_) msaa_ = Samples(msaa);

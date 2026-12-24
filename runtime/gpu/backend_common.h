@@ -12,6 +12,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -273,6 +274,27 @@ auto* FindDepthWords(Targets& targets, const TextureDesc& d, const FormatInfo& f
         if (DirtyEpoch(t.data) <= t.epoch) z = &t;
     }
     return z;
+}
+// a texture's levels drawn one by one as surfaces, each a target of its own, level 0 first
+constexpr uint32_t kDrawnLevelsMax = 16;
+template <class Target>
+struct DrawnLevels {
+    Target* level[kDrawnLevelsMax] = {};
+    uint32_t count = 0;
+    uint64_t newest = 0;  // the last write of any
+};
+// those of d, whose level 0 is t; only that one when level 1 was never drawn
+template <class Targets, class Target>
+DrawnLevels<Target> FindDrawnLevels(Targets& targets, const TextureDesc& d, Target& t) {
+    DrawnLevels<Target> out{.level = {&t}, .count = 1, .newest = t.written};
+    // the host texture has no level past its last halving
+    while (out.count < std::min(d.levels, kDrawnLevelsMax) && std::max(t.w, t.h) >> out.count) {
+        auto it = targets.find(TargetMapKey(d.data + LevelOffset(d, out.count), false));
+        if (it == targets.end() || it->second.fmt != t.fmt) break;
+        out.newest = std::max(out.newest, it->second.written);
+        out.level[out.count++] = &it->second;
+    }
+    return out;
 }
 RECT ScaledRect(const TargetBase& t, int x0, int y0, int x1, int y1);
 RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h);

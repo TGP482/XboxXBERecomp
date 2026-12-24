@@ -1243,6 +1243,7 @@ void D3D12Backend::UploadTarget(Target& t, const Surface& s) {
     float mul = 1 / t.range;
     Blit(tex.Get(), kBgra, uv, {.alpha = true, .mul = mul, .rtv = t.fmt, .over = over}, t.samples);
     CurrentFrame().garbage.push_back(tex);
+    t.written = ++writes_;
     t.epoch = DirtyEpoch(t.data);
     t.sig = MemSig(t.data, t.bytes);
 }
@@ -1849,35 +1850,24 @@ bool D3D12Backend::CreateTargetMips(TargetMips& m, const Target& t, uint32_t lev
 // the console keeps a texture's levels in one block and a title may draw each as a surface: the host has a target
 // per level, so the draw reads a texture they are all blitted into. Null when level 1 was never drawn
 ID3D12Resource* D3D12Backend::BindTargetMips(const TextureDesc& d, Target& t, D3D12_SHADER_RESOURCE_VIEW_DESC& sv) {
-    constexpr uint32_t kMaxLevels = 16;
-    Target* level[kMaxLevels] = {&t};
-    uint32_t levels = 1;
-    uint64_t newest = t.written;
-    // the host texture has no level past its last halving
-    while (levels < std::min(d.levels, kMaxLevels) && std::max(t.w, t.h) >> levels) {
-        uint32_t gw = std::max(d.width >> levels, 1u);
-        uint32_t gh = std::max(d.height >> levels, 1u);
-        auto it = targets_.find(SizedTargetKey(d.data + LevelOffset(d, levels), false, gw, gh));
-        if (it == targets_.end() || it->second.fmt != t.fmt) break;
-        newest = std::max(newest, it->second.written);
-        level[levels++] = &it->second;
-    }
+    DrawnLevels<Target> drawn = FindDrawnLevels(targets_, d, t);
+    uint32_t levels = drawn.count;
     if (levels == 1) return nullptr;
     TargetMips& m = target_mips_[d.data];
     if (m.res && (m.w != t.w || m.h != t.h || m.fmt != t.fmt || m.views.size() != levels)) ReleaseTargetMips(m);
     if (!m.res && !CreateTargetMips(m, t, levels)) return nullptr;
-    if (m.written != newest) {
+    if (m.written != drawn.newest) {
         const float whole[4] = {0, 0, 1, 1};
         Transition(m.res.Get(), m.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
         for (uint32_t l = 0; l < levels; l++) {
-            Target& src = *level[l];
+            Target& src = *drawn.level[l];
             Readable r = ReadableResource(src);
             if (!r.res) return nullptr;
             Transition(r.res, *r.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             SetBlitTarget(Cpu(rtv_heap_.Get(), m.views[l], rtv_inc_), std::max(m.w >> l, 1u), std::max(m.h >> l, 1u));
             Blit(r.res, src.fmt, whole, BlitOptions{.alpha = true, .rtv = m.fmt});
         }
-        m.written = newest;
+        m.written = drawn.newest;
     }
     Transition(m.res.Get(), m.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     sv.Texture2D.MipLevels = levels;

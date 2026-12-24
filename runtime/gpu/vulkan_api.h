@@ -105,6 +105,7 @@ namespace gpu {
     X(vkCmdClearColorImage)          \
     X(vkCmdClearDepthStencilImage)   \
     X(vkCmdCopyImage)                \
+    X(vkCmdBlitImage)                \
     X(vkCmdCopyBufferToImage)        \
     X(vkCmdCopyImageToBuffer)        \
     X(vkCmdResolveImage)             \
