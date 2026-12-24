@@ -1163,7 +1163,7 @@ void CaptureSources() {
     for (const Segment& s : g_effect_states) dsound::g_capture.Keep(s.at, s.bytes);
     for (const auto& [obj, v] : g_voices) {
         if (!IsHeard(v)) continue;
-        if (!v.stream) dsound::g_capture.Keep(v.data, v.bytes);
+        if (!v.stream) dsound::g_capture.Keep(v.data + v.play_start, v.play_len);
         for (const Packet& pk : v.packets) dsound::g_capture.Keep(pk.data, pk.size);
     }
 }
@@ -1513,10 +1513,11 @@ void ListFile(const Voice& v, const std::string& file) {
 // as they are at its start, a title may write on while it plays
 void SaveBuffer(const Voice& v) {
     if (v.stream || v.mix_in || v.effect_bin || !v.data) return;
-    std::vector<uint8_t> bytes = ReadGuest(v.data, v.bytes);
+    uint32_t at = v.data + v.play_start;
+    std::vector<uint8_t> bytes = ReadGuest(at, v.play_len);
     std::string& file = g_saved_buffers[{dsound::Hash(bytes), v.rate}];
     if (file.empty()) {
-        file = AddFile(v, v.data);
+        file = AddFile(v, at);
         g_saved[file].bytes = std::move(bytes);
     }
     ListFile(v, file);
