@@ -86,6 +86,25 @@ target_include_directories(xbe_symbols PRIVATE ${XBE_SDK_DIR}/runtime)
 target_compile_definitions(xbe_symbols PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(xbe_symbols PRIVATE Zydis tomlplusplus::tomlplusplus)
 
+# The target `symbols`: scans <xbe> in assets and writes the config, or adds what it lacks. Runs again when the scanner,
+# the SDK's xdk folders or the config change.
+function(add_xbe_scan xbe config)
+    set(path ${CMAKE_CURRENT_SOURCE_DIR}/config/${config})
+    set(stamp ${CMAKE_BINARY_DIR}/${config}.scanned)
+    file(GLOB sets CONFIGURE_DEPENDS ${XBE_SDK_DIR}/xdk/*/*.toml)
+    if(EXISTS ${path})
+        list(APPEND sets ${path})
+    endif()
+    add_custom_command(
+        OUTPUT ${stamp}
+        COMMAND xbe_symbols ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe} ${XBE_SDK_DIR}/xdk --out ${path}
+        COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
+        DEPENDS xbe_symbols ${sets}
+        COMMENT "Scanning ${xbe}"
+        VERBATIM)
+    add_custom_target(symbols DEPENDS ${stamp})
+endfunction()
+
 set(XBE_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp

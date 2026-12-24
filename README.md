@@ -44,6 +44,7 @@ Install [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) and 
 ### 4. Build the Project
 - Run `build.bat`. The first build recompiles the entire game and can take 30 to 90 minutes on weaker systems.
 - The first build also runs `xbe_symbols`, which finds the Xbox library functions in your game and writes them to `config\game.toml`. Any it couldn't find are listed and set to 0, and the game stops with an error if it calls one. You can fill these in by hand.
+- After an SDK update, `build.bat` scans the game again and adds any names it can find now. Your own changes are kept, and only a `0` marked `# not found` is filled in, so remove that comment if a name should stay at 0.
 - When it finishes, run the exe in `out\build\release`.
 - If the game reaches code the recompiler missed, it closes and leaves the address in `missed.txt` beside the exe. Run `build.bat` again to add it, which happens by itself if you started the game from there. The addresses are kept in `config\missed.txt`, so include it in your repository.
 

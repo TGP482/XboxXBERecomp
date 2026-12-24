@@ -1046,6 +1046,120 @@ std::vector<std::string> GuessCode(const xbe::Image& x) {
     return r;
 }
 
+std::string Address(uint32_t va) {
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%06X", va);
+    return b;
+}
+
+// Config already written: what the scan finds and it lacks is added, every other line stays
+
+constexpr const char* kNotFound = "0  # not found";  // a 0 of the scan's own, which a later scan may fill in
+
+struct ConfigFile {
+    std::vector<std::string> lines;
+    std::string line_end = "\n";
+
+    explicit ConfigFile(const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        for (std::string line; std::getline(f, line);) {
+            if (line.ends_with('\r')) {
+                line.pop_back();
+                line_end = "\r\n";
+            }
+            lines.push_back(line);
+        }
+    }
+
+    bool Save(const fs::path& p) const {
+        std::ofstream f(p, std::ios::binary);
+        for (auto& line : lines) f << line << line_end;
+        return bool(f.flush());
+    }
+
+    size_t Header(const std::string& section) const {
+        size_t i = 0;
+        while (i < lines.size() && !lines[i].starts_with("[" + section + "]")) i++;
+        return i;
+    }
+
+    size_t End(size_t header) const {
+        size_t i = header + 1;
+        while (i < lines.size() && !lines[i].starts_with('[')) i++;
+        return i;
+    }
+
+    std::string* Find(const std::string& section, const std::string& key) {
+        size_t header = Header(section);
+        size_t end = End(header);
+        for (size_t i = header + 1; i < end; i++)
+            if (lines[i].substr(0, lines[i].find_first_of(" =")) == key) return &lines[i];
+        return nullptr;
+    }
+
+    void Set(const std::string& section, const std::string& key, const std::string& value) {
+        if (std::string* line = Find(section, key)) {
+            *line = line->substr(0, line->find('=') + 1) + " " + value;
+            return;
+        }
+        size_t header = Header(section);
+        if (header == lines.size()) lines.insert(lines.end(), {"", "[" + section + "]"});
+        header = Header(section);
+        // after the last entry, its = in the same column
+        size_t at = header + 1;
+        size_t column = 0;
+        for (size_t i = at; i < End(header); i++) {
+            size_t equals = lines[i].find('=');
+            if (equals == std::string::npos || lines[i].starts_with('#')) continue;
+            at = i + 1;
+            column = equals;
+        }
+        std::string name = key;
+        if (name.size() + 1 < column) name.resize(column - 1, ' ');
+        lines.insert(lines.begin() + std::ptrdiff_t(at), name + " = " + value);
+    }
+};
+
+std::vector<std::string> AddNames(ConfigFile& file, const std::string& section,
+                                  const std::map<std::string, uint32_t>& have,
+                                  const std::map<std::string, uint32_t>& scan) {
+    std::vector<std::string> added;
+    for (auto& [name, va] : scan) {
+        if (!va) continue;
+        auto own = have.find(name);
+        std::string* line = file.Find(section, name);
+        if (own != have.end() && !(line && line->ends_with(kNotFound))) {
+            if (own->second && own->second != va)
+                std::fprintf(stderr, "  kept %s = %s, the scan finds %s\n", name.c_str(), Address(own->second).c_str(),
+                             Address(va).c_str());
+            continue;
+        }
+        auto other = std::find_if(have.begin(), have.end(), [va = va](auto& h) { return h.second == va; });
+        if (other != have.end()) {
+            std::fprintf(stderr, "  not added: %s is at %s, which the config names %s\n", name.c_str(),
+                         Address(va).c_str(), other->first.c_str());
+            continue;
+        }
+        file.Set(section, name, Address(va));
+        std::fprintf(stderr, "  added %s = %s\n", name.c_str(), Address(va).c_str());
+        added.push_back(name);
+    }
+    return added;
+}
+
+int AddToConfig(const fs::path& path, const std::map<std::string, uint32_t>& symbols,
+                const std::map<std::string, uint32_t>& data, const std::map<std::string, std::string>& abi) {
+    Config cfg;
+    if (!LoadConfig(path, cfg)) return 1;
+    ConfigFile file(path);
+    std::vector<std::string> functions = AddNames(file, "symbols", cfg.symbols, symbols);
+    for (auto& name : functions)
+        if (abi.count(name) && !cfg.abi.count(name)) file.Set("abi", name, abi.at(name));
+    size_t added = functions.size() + AddNames(file, "data", cfg.data, data).size();
+    std::fprintf(stderr, "  %zu names added to %s\n", added, path.string().c_str());
+    return !added || file.Save(path) ? 0 : 1;
+}
+
 std::string Table(const std::map<std::string, uint32_t>& m) {
     std::vector<std::string> keys;
     size_t w = 0;
@@ -1055,11 +1169,8 @@ std::string Table(const std::map<std::string, uint32_t>& m) {
     }
     std::sort(keys.begin(), keys.end(), [](auto& a, auto& b) { return Lower(a) < Lower(b); });
     std::string s;
-    for (auto& k : keys) {
-        char b[16];
-        std::snprintf(b, sizeof b, m.at(k) ? "0x%06X" : "0", m.at(k));
-        s += k + std::string(w - k.size() + 1, ' ') + "= " + b + "\n";
-    }
+    for (auto& k : keys)
+        s += k + std::string(w - k.size() + 1, ' ') + "= " + (m.at(k) ? Address(m.at(k)) : kNotFound) + "\n";
     return s;
 }
 
@@ -1649,6 +1760,17 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     if (!img.Load(xbe_path)) return 1;
     auto& x = img.x;
     PrintLibraries(xbe_path, x);
+    // a config without [symbols] is the template's placeholder
+    bool written = false;
+    if (fs::exists(out)) {
+        std::optional<toml::table> config = ParseToml(out);
+        if (!config) return 1;
+        written = config->contains("symbols");
+        if (written && (*config)["xbe"]["entry"].value_or(int64_t(x.entry)) != int64_t(x.entry)) {
+            std::fprintf(stderr, "  %s was written for another xbe\n", out.string().c_str());
+            return 1;
+        }
+    }
     std::string title = CleanTitle(CertificateTitle(x));
     std::string dll = library.empty() ? ExeName(title) + ".dll" : library;
     std::fprintf(stderr, "  named %s, %s\n", title.c_str(), dll.c_str());
@@ -1684,6 +1806,10 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     std::map<std::string, std::string> abi = CheckConventions(img, bounds, sf, symbols, loose, report);
 
     std::map<std::string, uint32_t> data = ResolveData(img, sf, found, loose, report);
+    if (written) {
+        for (auto& r : report) std::fprintf(stderr, "%s\n", r.c_str());
+        return AddToConfig(out, symbols, data, abi);
+    }
     PrintScan(x, symbols, data, report);
 
     std::string s = XbeTable(xbe_path, x, build, name, Partitions(img), sections);

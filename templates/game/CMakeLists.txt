@@ -24,7 +24,12 @@ include(${SDK}/cmake/XbeRecomp.cmake)
 file(GLOB XBE_HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
 list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/game/")
 
-# no config yet: build.bat writes it with xbe_symbols, the change reconfigures
+# build.bat passes GAME_XBE and scans it with the target `symbols`
+if(GAME_XBE)
+    add_xbe_scan(${GAME_XBE} game.toml)
+endif()
+
+# no config yet: the scan writes it, the change reconfigures
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS config/game.toml)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/config/game.toml)
     file(STRINGS config/game.toml GAME_SYMBOLS REGEX "^\\[symbols\\]")
