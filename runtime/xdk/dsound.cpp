@@ -2841,7 +2841,7 @@ BUFFER(Play, 4) {
     }
     v.playing = true;
     v.looping = a[3] & 1 || v.effect_bin;
-    if (a[3] & 2) v.pos = 0;
+    if (a[3] & 2 && !XDK_MixBins_Mask) v.pos = 0;  // 3911 knows no start over
     return 0;
 }
 BUFFER(Stop, 1) {
