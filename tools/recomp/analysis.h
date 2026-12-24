@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "xbe/xbe.h"
@@ -32,6 +33,7 @@ struct Config {
     std::vector<std::string> code_prefixes;
     uint32_t partitions = 128;
     std::map<uint32_t, std::string> functions;  // extra entry points
+    std::set<std::pair<uint32_t, uint32_t>> missed;  // an image's entry point, code the game reached in it unrecompiled
     // names the host binds to: functions it replaces and data it reads; 0 = not in this image
     std::map<std::string, uint32_t> symbols, data;
     // [xbe] named: the [symbols] and [names] functions take those names, not their address, so one executable binds

@@ -45,6 +45,7 @@ Install [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) and 
 - Run `build.bat`. The first build recompiles the entire game and can take 30 to 90 minutes on weaker systems.
 - The first build also runs `xbe_symbols`, which finds the Xbox library functions in your game and writes them to `config\game.toml`. Any it couldn't find are listed and set to 0, and the game stops with an error if it calls one. You can fill these in by hand.
 - When it finishes, run the exe in `out\build\release`.
+- If the game reaches code the recompiler missed, it closes and leaves the address in `missed.txt` beside the exe. Run `build.bat` again to add it, which happens by itself if you started the game from there. The addresses are kept in `config\missed.txt`, so include it in your repository.
 
 ### 5. Change the Game's Code
 Changes to the game go in `src/game`.
@@ -104,7 +105,7 @@ Signatures only store the length and hash of each function, never any library co
 - **Debug Options** - Set `XBE_PERF` to log frame timing, or `XBE_D3D12_DEBUG` to turn on the Direct3D 12 debug layer.
 
 ### Recompiler
-- **Automatic Function Search** - Finds the game's functions and switch tables for you. Anything it gets wrong can be corrected in the config with `[[function]]`, `[[switch]]` and `data_ranges`.
+- **Automatic Function Search** - Finds the game's functions and switch tables for you, and adds any it missed once the game reaches them. Anything else it gets wrong can be corrected in the config with `[[function]]`, `[[switch]]` and `data_ranges`.
 - **Automatic XDK Setup** - Finds the Xbox library functions in a new game and writes its config, including games built with link time code generation.
 - **Full CPU Support** - Translates x87, MMX and SSE code, and C++ exceptions work as they do on the Xbox. x87 precision follows the game's own setting.
 - **Replaceable Functions** - Any function in the game can be replaced or hooked without editing the generated code.

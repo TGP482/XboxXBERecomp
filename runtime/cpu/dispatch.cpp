@@ -10,10 +10,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <unordered_set>
 #include <vector>
 
+#include "app/app.h"
 #include "core/log.h"
 #include "cpu/x86_ops.h"
 #include "kernel/kernel.h"
@@ -121,6 +123,13 @@ uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordina
 
 }  // namespace dispatch
 
+// beside the executable, where the next build takes it from (cmake/XbeRecomp.cmake)
+static void RecordMissed(uint32_t target) {
+    std::ofstream f(app::ExeDir() / "missed.txt", std::ios::app);
+    f << std::hex << g_entry << " " << target << "\n";
+    LOGE("%08X is in missed.txt now, build again to recompile it", target);
+}
+
 void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     ctx.last_icall = target;
     if (target >= g_lo && target < g_hi && g_continuation[target - g_lo]) throw X86Resume{target, ctx.esp};
@@ -146,7 +155,7 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     }
     uint32_t ret = kernel::R32(ctx.esp);
     LOGE("indirect call to %08X has no recompiled function (return address %08X, esp %08X)", target, ret, ctx.esp);
-    LOGE("add 0x%X to [functions] in the image's config/*.toml and rebuild", target);
+    if (dispatch::InCode(target)) RecordMissed(target);
     x86_trap(ctx, ret, "indirect call to unknown code");
 }
 

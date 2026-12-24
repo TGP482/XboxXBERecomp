@@ -44,6 +44,7 @@ if not defined TOOLS_OK (
 for /f "tokens=*" %%v in ('clang++ --version ^| findstr /i version') do echo       %%v
 
 rem symbols
+:symbols
 echo [2/3] XDK symbols
 cmake --preset release >nul || goto :fail
 findstr /b /l /c:"[symbols]" config\game.toml >nul 2>nul && echo       config\game.toml already written && goto :game
@@ -68,8 +69,14 @@ echo   out\build\release\%GAME_EXE%.exe
 echo.
 if defined CI exit /b 0
 choice /c YN /n /m "  Play now? [Y/N] "
-if not errorlevel 2 (start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe") else (pause)
-exit /b 0
+if errorlevel 2 (pause & exit /b 0)
+start "" /wait /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
+rem left by the game when it reaches code the recompiler missed, the configure step takes it
+if not exist "%OUT%\missed.txt" exit /b 0
+echo.
+echo   The game reached code the recompiler missed. Building again with it.
+echo.
+goto :symbols
 
 rem helpers
 :setuptools

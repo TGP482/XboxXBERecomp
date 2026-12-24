@@ -178,9 +178,20 @@ static bool LoadConfig(const fs::path& path, Config& cfg, const fs::path& xdk_di
     return true;
 }
 
+// config/missed.txt, as the executable wrote it (runtime/cpu/dispatch.cpp)
+static void LoadMissed(const fs::path& path, Config& cfg) {
+    std::ifstream f(path);
+    uint32_t entry = 0;
+    uint32_t va = 0;
+    while (f >> std::hex >> entry >> va) cfg.missed.emplace(entry, va);
+}
+
 // overrides that analysis could not apply are config mistakes
 static bool CheckOverrides(const Analysis& an) {
     bool ok = true;
+    for (auto& [entry, va] : an.cfg.missed)
+        if (entry == an.img.entry && !an.functions.count(va))
+            std::fprintf(stderr, "missed.txt: %08X is not code, the game called a bad pointer\n", va);
     for (auto& [at, end] : an.cfg.function_ends)
         if (!an.functions.count(at) || (end && end <= at)) {
             std::fprintf(stderr, "[[function]] %08X: not decodable code or end not above it\n", at);
@@ -217,6 +228,7 @@ int main(int argc, char** argv) {
     Config cfg;
     fs::path cfg_path = args[0];
     if (!LoadConfig(cfg_path, cfg, xdk_dir)) return 1;
+    LoadMissed(cfg_path.parent_path() / "missed.txt", cfg);
     if (cfg.library.empty()) {
         std::fprintf(stderr, "%s: [xbe] needs library = \"<exe>.dll\", the game code DLL the executable loads\n", args[0].c_str());
         return 1;

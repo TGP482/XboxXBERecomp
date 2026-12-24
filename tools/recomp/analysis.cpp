@@ -506,6 +506,8 @@ void Analysis::Run() {
     std::deque<uint32_t> q;
     q.push_back(img.entry);
     for (auto& f : cfg.functions) q.push_back(f.first);
+    for (auto& [entry, va] : cfg.missed)
+        if (entry == img.entry) q.push_back(va);
     auto drain = [&] {
         while (!q.empty()) {
             uint32_t f = q.front();
