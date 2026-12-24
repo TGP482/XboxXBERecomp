@@ -783,7 +783,7 @@ void WorkOut(Voice& v) {
     static const float kUp[3] = {0, 1, 0};
     if (!v.is3d) return;
     v.changed = false;
-    bool moved = std::exchange(v.moved, false) || (g_listener_waits && XDK_Listener_Unsent);
+    bool moved = std::exchange(v.moved, false) || g_listener_waits;
     VoiceData& at = v.data3d;
     VoiceData last = std::exchange(at, {});
     if (v.mode == 2) {  // 3D off: straight ahead at full level, both crosstalk pairs alike
@@ -876,7 +876,7 @@ void RepeatRoom() {
     g_taken.now++;
 }
 
-void ApplyToAll(uint32_t apply = 0) {
+void ApplyToAll(uint32_t apply = 0, bool moved = true) {
     g_listener_waits = Waits(apply);
     if (g_listener_waits) return;
     if (g_reverb_waits) SendRoom();
@@ -884,7 +884,7 @@ void ApplyToAll(uint32_t apply = 0) {
     TurnListener();
     for (auto& [obj, v] : g_voices) {
         if (IsLeft(v)) continue;
-        v.moved = true;
+        v.moved |= moved;
         WorkOut(v);
     }
 }
@@ -2522,7 +2522,7 @@ DEVICE(SetMixBinHeadroom, 3) {
         if (XDK_MixBins_Mask ? a[1] >> bin & 1 : a[1] == bin) g_bin_headroom[bin] = a[2] & 7;
     }
 }
-DEVICE(CommitDeferredSettings, 1) { ApplyToAll(); }
+DEVICE(CommitDeferredSettings, 1) { ApplyToAll(0, g_listener_waits); }
 DEVICE(SetDopplerFactor, 3) {
     g_doppler_factor = F32(a[1]);
     ApplyToAll(a[2]);
