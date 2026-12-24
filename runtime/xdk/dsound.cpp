@@ -763,7 +763,8 @@ float Doppler(const Voice& v, const float d[3], float dist) {
 }
 
 void FindEars(Place& at) {
-    const uint8_t* pair = g_hrtf.Pair(std::fabs(at.azimuth), at.elevation, g_light_hrtf, IsSurround());
+    bool surround = IsSurround() && (XDK_Listener_Unsent || !g_headphones);  // XDK 5344 on ignores headphones here
+    const uint8_t* pair = g_hrtf.Pair(std::fabs(at.azimuth), at.elevation, g_light_hrtf, surround);
     bool on_the_left = at.azimuth < 0;
     at.ear_row[on_the_left] = pair;
     at.ear_row[!on_the_left] = pair ? pair + dsound::HrtfTables::kRowBytes : nullptr;
@@ -1696,10 +1697,9 @@ void ReadReverb(const void* listener, float* p) {
 void FindTables() {
     g_hrtf.Find(g_image->file);
     if (g_light_hrtf) g_centre_shares = SharesCentre(SYM(DirectSoundUseLightHRTF), 2);
-    if (!XDK_Listener_Unsent) return;
     const uint8_t* room = dsound::FindTable(g_image->file, sizeof(g_reverb), 0x166FD9A3DAE6406E, 0x327AA872F0B59F06);
     if (room) ReadReverb(room, g_reverb);
-    g_reverb_waits = room;
+    g_reverb_waits = room && XDK_Listener_Unsent;
 }
 
 void Start() {
@@ -2515,8 +2515,12 @@ HLE_STDCALL(IDirectSound_SetEffectData, 6) {
 // a sound follows with its next 3D setting
 DEVICE(EnableHeadphones, 2) {
     bool on = a[1] != 0;
-    if (on != g_headphones) dsp::SetHeadphones(on);
+    if (on == g_headphones) return;
     g_headphones = on;
+    dsp::SetHeadphones(on);
+    if (XDK_Listener_Unsent) return;
+    g_reverb_waits = true;  // before XDK 5344 the room goes out again and every sound is placed anew
+    ApplyToAll();
 }
 // (this, mix bin, headroom), a mask of bins in XDK 3911
 DEVICE(SetMixBinHeadroom, 3) {
