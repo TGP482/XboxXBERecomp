@@ -60,7 +60,7 @@ struct MenuRow {
     std::string value;
 };
 std::vector<MenuRow> SettingsRows();
-void StepSettingsRow(const std::string& label, int step);  // -1 or 1. The display rows apply at once
+void StepSettingsRow(const std::string& label, int step);  // -1 or 1. Rows that wait for Apply on F10 apply at once
 
 // What a tab draws with
 
