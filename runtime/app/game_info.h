@@ -43,7 +43,7 @@ struct GameInfo {
     bool (*frame_colour)(float m[9]);
     uint32_t (*language)();  // the console's language, an XC_LANGUAGE id, null for English
     const wchar_t* hdd;      // hard disk folder beside the exe, null for "hdd"
-    // the refresh rate cap is the rate the title asks Direct3D for, its speed isn't proven above it
+    // locked to the rate the title asks Direct3D for, with no MAX FRAME RATE setting: its speed isn't proven above it
     bool title_frame_rate;
 };
 extern const GameInfo kGame;

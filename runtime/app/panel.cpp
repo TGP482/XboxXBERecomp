@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <iterator>
 #include <map>
 #include <string>
@@ -72,6 +73,7 @@ enum class RowId {
     Vsync,
     HdrOutput,
     MaxFps,
+    FpsCounter,
     ColourBlind,
     Renderer,
     Msaa,
@@ -97,6 +99,7 @@ constexpr Row kRows[] = {
     {RowId::Vsync, "VERTICAL SYNC"},
     {RowId::HdrOutput, "HDR OUTPUT"},
     {RowId::MaxFps, "MAX FRAME RATE"},
+    {RowId::FpsCounter, "FPS COUNTER"},
     {RowId::ColourBlind, "COLOUR BLIND MODE"},
     {RowId::Heading, "GRAPHICS"},
     {RowId::Renderer, "RENDERER"},
@@ -231,6 +234,7 @@ bool* ToggleFlag(Settings& s, RowId id) {
     switch (id) {
         case RowId::Vsync: return &s.vsync;
         case RowId::HdrOutput: return &s.hdr_output;
+        case RowId::FpsCounter: return &s.fps_counter;
         case RowId::PauseOnFocusLoss: return &s.pause_on_focus_loss;
         case RowId::TextureReplacement: return &s.custom_textures;
         case RowId::TextureDumping: return &s.dump_textures;
@@ -293,7 +297,6 @@ void Step(RowId id, int step, Settings& s) {
 }
 
 std::string FpsCapText(uint32_t cap) {
-    if (cap == kFpsCapRefresh && TitleRate()) return "GAME RATE (" + std::to_string(TitleRate()) + ")";
     if (cap == kFpsCapRefresh) return "REFRESH RATE";
     return cap ? std::to_string(cap) : "UNLIMITED";
 }
@@ -381,6 +384,13 @@ bool Greyed(RowId id) {
     return id == RowId::DumpFormat && !Get().dump_textures;
 }
 
+// left out where the game keeps its own frame rate or has an FPS counter of its own
+bool Hidden(RowId id) {
+    if (id == RowId::MaxFps) return kGame.title_frame_rate;
+    auto counter = [](const Option& o) { return std::string_view(o.key) == "fps_counter"; };
+    return id == RowId::FpsCounter && std::any_of(kGame.options.begin(), kGame.options.end(), counter);
+}
+
 // Drawing
 
 constexpr float kValueEms = 12.0f;  // the value column's width
@@ -436,7 +446,7 @@ void DrawRow(const Row& r) {
 
 void DrawRows() {
     for (const Row& r : kRows) {
-        DrawRow(r);
+        if (!Hidden(r.id)) DrawRow(r);
         for (const Rows& rows : g_game_rows) {
             if (std::string_view(rows.after) == r.label) rows.draw();
         }
@@ -536,6 +546,21 @@ int PushColors() {
     };
     for (const auto& [slot, color] : colors) ImGui::PushStyleColor(slot, color);
     return int(std::size(colors));
+}
+
+// top left, 12 high and 8 in on a frame 480 high, as the other recomps draw theirs
+void DrawFpsCounter(double fps) {
+    constexpr float kSize = 12;
+    constexpr float kMargin = 8;
+    float unit = ImGui::GetIO().DisplaySize.y / 480;
+    char text[32];
+    std::snprintf(text, sizeof(text), "FPS: %.1f", fps);
+    auto draw = [&](float at, ImU32 colour) {
+        ImVec2 pos(at * unit, at * unit);
+        ImGui::GetForegroundDrawList()->AddText(ImGui::GetFont(), kSize * unit, pos, colour, text);
+    };
+    draw(kMargin + 1, IM_COL32_BLACK);
+    draw(kMargin, IM_COL32_WHITE);
 }
 
 void DrawTitle(const char* title) {
@@ -679,15 +704,15 @@ void Toggle() {
     g_display_held = false;
 }
 
-void Draw(double) {
+void Draw(double fps) {
     ImGuiIO& io = ImGui::GetIO();
     // the cursor is ImGui's only over the panel
     if (IsOpen()) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
     io.FontGlobalScale = std::max(1.0f, io.DisplaySize.y / 720.0f);
-    if (!IsOpen()) return;
-    DrawPanel();
+    if (Get().fps_counter && !Hidden(RowId::FpsCounter)) DrawFpsCounter(fps);
+    if (IsOpen()) DrawPanel();
 }
 
 // F10 is a system key, so Windows' menu key handling is kept away from it

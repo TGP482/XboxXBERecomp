@@ -10,7 +10,6 @@
 #include <timeapi.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -251,18 +250,14 @@ uint32_t RefreshRate() {
     return rate;
 }
 
-std::atomic<uint32_t> g_title_rate{0};
-
 }  // namespace
-
-uint32_t TitleRate() { return kGame.title_frame_rate ? g_title_rate.load() : 0; }
 
 void Pace(uint32_t title_rate) {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
-    g_title_rate = title_rate;
     uint32_t cap = Get().fps_cap;
-    if (cap == kFpsCapRefresh) cap = TitleRate() ? TitleRate() : RefreshRate();
+    if (cap == kFpsCapRefresh) cap = RefreshRate();
+    if (kGame.title_frame_rate && title_rate) cap = title_rate;
     auto now = clock::now();
     if (!cap) {
         next = now;

@@ -26,8 +26,8 @@ struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
     uint32_t render_percent = 100;   // of the output height
-    // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
-    uint32_t fps_cap = kGame.title_frame_rate ? kFpsCapRefresh : 60;
+    uint32_t fps_cap = 60;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+    bool fps_counter = false;        // drawn by the F10 panel, games with their own menu draw theirs
     uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
@@ -98,7 +98,6 @@ std::recursive_mutex& UiLock();
 
 // sleeps out the rest of the frame for the fps cap; the rate the title asks Direct3D for, 0 when not known
 void Pace(uint32_t title_rate = 0);
-uint32_t TitleRate();  // that rate, 0 without GameInfo::title_frame_rate
 void WaitForFocus();  // the title's thread, before a present: pause_on_focus_loss
 
 }  // namespace app

@@ -23,5 +23,5 @@ const app::GameInfo app::kGame = {
     .ui = app::panel::Draw,               // ImGui drawing each frame, the settings panel on F10
     .pad = app::panel::Pad,               // changes a polled pad
     .rumble = nullptr,                    // changes a rumble before it is set
-    .title_frame_rate = true,             // no faster than the game asks for, drop it once its speed is proven above
+    .title_frame_rate = true,             // locked to the game's own rate; drop it once its speed is proven above
 };
