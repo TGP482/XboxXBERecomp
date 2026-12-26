@@ -91,6 +91,7 @@ Signatures only store the length and hash of each function, never any library co
 
 ### Input
 - **Controller** - Supports Xbox, PlayStation and Switch controllers through SDL3, with hot plugging and rumble.
+- **Input Devices** - Picks which controller each player uses, or keyboard and mouse when your port supports them.
 
 ### General
 - **Settings Overlay** - Opened with F10, and lets you change these settings while the game is running. Your port can give it the game's own colours and add its own pages.

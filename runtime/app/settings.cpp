@@ -10,8 +10,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <sstream>
+#include <string>
+#include <utility>
 
 #include <toml++/toml.hpp>
 
@@ -40,6 +43,43 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
+using Port = Settings::Port;
+constexpr int kPorts = Settings::kPorts;
+
+// "keyboard", "controllerN", both joined by '+', or "none"
+std::string PortName(const Port& p) {
+    std::string name = p.keyboard ? "keyboard" : "";
+    if (p.pad >= 0) name += (name.empty() ? "controller" : "+controller") + std::to_string(p.pad + 1);
+    return name.empty() ? "none" : name;
+}
+
+Port ParsePort(const std::string& name, Port fallback) {
+    Port p;
+    p.keyboard = name.find("keyboard") != std::string::npos;
+    if (size_t at = name.find("controller"); at != std::string::npos && at + 10 < name.size()) {
+        int n = name[at + 10] - '0';  // the digit after "controller"
+        if (n >= 1 && n <= kPorts) p.pad = n - 1;
+    }
+    return p.keyboard || p.pad >= 0 || name == "none" ? p : fallback;
+}
+
+std::string PlayerKey(int port) { return "player" + std::to_string(port + 1); }
+
+// a device sits on one port only, the first that names it; player 1 drives single player, so never empty
+void LoadPlayers(const toml::table& t, Settings& s) {
+    Port read[kPorts];
+    for (int i = 0; i < kPorts; i++) {
+        std::string name = t[PlayerKey(i)].value_or(PortName(s.players[i]));
+        read[i] = ParsePort(name, s.players[i]);
+        for (int j = 0; j < i; j++) {
+            if (read[j].keyboard) read[i].keyboard = false;
+            if (read[j].pad == read[i].pad) read[i].pad = -1;
+        }
+    }
+    for (int i = 1; i < kPorts && !read[0].keyboard && read[0].pad < 0; i++) std::swap(read[0], read[i]);
+    std::copy(std::begin(read), std::end(read), s.players);
+}
+
 }  // namespace
 
 // Wine and Proton run Vulkan natively and Direct3D through a translation layer
@@ -51,6 +91,21 @@ Renderer DefaultRenderer() {
 Settings& Get() {
     static Settings s;
     return s;
+}
+
+bool GameKeepsPlayers() {
+    static const bool keeps = [] {
+        toml::table game;
+        if (kGame.save) kGame.save(&game);
+        return game.contains(PlayerKey(0));
+    }();
+    return keeps;
+}
+
+int KeyboardPort() {
+    for (int port = 0; port < kPorts; port++)
+        if (Get().players[port].keyboard) return port;
+    return -1;
 }
 
 void Load() {
@@ -88,6 +143,7 @@ void Load() {
         else *o.value = t[o.key].value_or(*o.value);
     }
     if (kGame.load) kGame.load(&t);
+    if (!GameKeepsPlayers()) LoadPlayers(t, s);
     audio::SetOutputMode(s.audio_output);
 }
 
@@ -115,6 +171,8 @@ toml::table Table() {
                   {"join_ip", s.join_ip},
                   {"pause_on_focus_loss", s.pause_on_focus_loss},
                   {"audio_output", int64_t(s.audio_output)}};
+    if (!GameKeepsPlayers())
+        for (int i = 0; i < kPorts; i++) t.insert(PlayerKey(i), PortName(s.players[i]));
     // a game setting under a runtime key is the one kept
     for (const Option& o : kGame.options) {
         if (o.flag) t.insert_or_assign(o.key, *o.flag);

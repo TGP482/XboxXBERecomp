@@ -22,6 +22,13 @@ inline const char* RendererName(Renderer r) {
 Renderer DefaultRenderer();  // Vulkan on Wine and Proton, Direct3D 12 where it runs, else Direct3D 11
 
 struct Settings {
+    // what a player's controller port has plugged in: the keyboard and mouse, a controller, or both
+    struct Port {
+        bool keyboard = false;
+        int pad = -1;  // controller slot 0-3, -1 for none
+    };
+    static constexpr int kPorts = 4;
+
     std::string monitor;  // a Monitor::device, empty for the primary
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
@@ -40,12 +47,15 @@ struct Settings {
     bool async_shaders = true;         // draws wait for new shaders off the render thread, settings file only
     bool pause_on_focus_loss = true;   // the game and its sound stop while the window is in the background
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
+    Port players[kPorts] = {{true, 0}, {false, 1}, {false, 2}, {false, 3}};  // guest ports 0 to 3
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
 };
 
 Settings& Get();
 void Load();
 void Save();
+bool GameKeepsPlayers();  // GameInfo::save writes player1 itself: the runtime then leaves the ports alone
+int KeyboardPort();       // the port the settings give the keyboard and mouse, -1 for none
 void LogSettings();  // every setting, as the settings file has them
 void LogSystem();    // the machine and the settings, at a run's start
 void ApplyDisplay();  // any thread

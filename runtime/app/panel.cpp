@@ -80,6 +80,11 @@ enum class RowId {
     Aniso,
     PauseOnFocusLoss,
     AudioOutput,
+    InputDevices,  // its heading, then the four in order
+    Player1,
+    Player2,
+    Player3,
+    Player4,
     TextureReplacement,
     TextureDumping,
     DumpFormat,
@@ -108,6 +113,11 @@ constexpr Row kRows[] = {
     {RowId::Heading, "GENERAL"},
     {RowId::PauseOnFocusLoss, "PAUSE ON FOCUS LOSS"},
     {RowId::AudioOutput, "AUDIO MODE"},
+    {RowId::InputDevices, "INPUT DEVICES"},
+    {RowId::Player1, "PLAYER 1"},
+    {RowId::Player2, "PLAYER 2"},
+    {RowId::Player3, "PLAYER 3"},
+    {RowId::Player4, "PLAYER 4"},
     {RowId::Heading, "TEXTURES"},
     {RowId::TextureReplacement, "TEXTURE REPLACEMENT"},
     {RowId::TextureDumping, "TEXTURE DUMPING"},
@@ -274,6 +284,66 @@ std::string DisplayText(RowId id, const DisplayChoice& d) {
     return ModeText(ShownMode(d));
 }
 
+using Port = Settings::Port;
+constexpr int kPorts = Settings::kPorts;
+
+int PlayerOf(RowId id) { return int(id) - int(RowId::Player1); }
+
+// the player who had the controller gets this one's old one
+void StepPlayer(Settings& s, int player, int step) {
+    int old = s.players[player].pad;
+    int pad = Wrap(old, step, kPorts);
+    for (Port& p : s.players) {
+        if (p.pad == pad) p.pad = old;
+    }
+    s.players[player].pad = pad;
+}
+
+bool Empty(const Port& p) { return !p.keyboard && p.pad < 0; }
+
+// a port's devices without those a choice takes
+Port Without(Port p, const Port& choice) {
+    if (choice.keyboard) p.keyboard = false;
+    if (choice.pad == p.pad) p.pad = -1;
+    return p;
+}
+
+// a choice takes its devices from the other players. One that leaves player 1 none hands over the chooser's old ones,
+// and is refused when there are none
+bool SetPlayer(Settings& s, int player, const Port& choice) {
+    Port next[kPorts];
+    for (int i = 0; i < kPorts; i++) next[i] = i == player ? choice : Without(s.players[i], choice);
+    if (Empty(next[0])) next[0] = Without(s.players[player], choice);
+    if (Empty(next[0])) return false;
+    std::copy(std::begin(next), std::end(next), s.players);
+    return true;
+}
+
+// with the keyboard among the devices. An unplugged controller is left out unless the player has it now
+void StepDevices(Settings& s, int player, int step) {
+    Port now = s.players[player];
+    std::vector<Port> list;
+    int index = 0;
+    for (bool keyboard : {true, false}) {
+        for (int pad : {0, 1, 2, 3, -1}) {
+            Port p{keyboard, pad};
+            if (player == 0 && Empty(p)) continue;
+            bool current = keyboard == now.keyboard && pad == now.pad;
+            if (current) index = int(list.size());
+            if (current || pad < 0 || input::PadConnected(pad)) list.push_back(p);
+        }
+    }
+    for (size_t tries = 1; tries < list.size(); tries++) {
+        index = Wrap(index, step, int(list.size()));
+        if (SetPlayer(s, player, list[size_t(index)])) return;
+    }
+}
+
+// a motor left running on a controller that changes port would be nobody's to stop
+void StopMotors() {
+    for (int port = 0; port < kPorts; port++) input::Rumble(port, 0, 0);
+}
+
 void Step(RowId id, int step, Settings& s) {
     if (bool* flag = ToggleFlag(s, id)) {
         *flag = !*flag;
@@ -291,6 +361,14 @@ void Step(RowId id, int step, Settings& s) {
             StepTable(kAudioOutputs, s.audio_output, step);
             audio::SetOutputMode(s.audio_output);
             break;
+        case RowId::Player1:
+        case RowId::Player2:
+        case RowId::Player3:
+        case RowId::Player4:
+            StopMotors();
+            if (kGame.keyboard) StepDevices(s, PlayerOf(id), step);
+            else StepPlayer(s, PlayerOf(id), step);
+            break;
         case RowId::DumpFormat: s.texture_dump_format = uint32_t(Wrap(int(s.texture_dump_format), step, 2)); break;
         default: break;
     }
@@ -307,6 +385,14 @@ std::string RenderText(const Settings& s) {
     return std::to_string(s.render_percent) + "% (" + ModeText(render) + ")";
 }
 
+std::string PlayerText(const Port& p) {
+    bool keyboard = kGame.keyboard && p.keyboard;
+    if (p.pad < 0) return keyboard ? "KEYBOARD" : "NOT CONNECTED";
+    std::string name = "CONTROLLER " + std::to_string(p.pad + 1);
+    if (keyboard) return "KEYBOARD + " + name;
+    return input::PadConnected(p.pad) ? name : name + " (UNPLUGGED)";
+}
+
 std::string Text(RowId id, Settings& s) {
     if (id == RowId::HdrOutput && !gpu::HdrOn()) return "NOT SUPPORTED";
     if (bool* flag = ToggleFlag(s, id)) return *flag ? "ON" : "OFF";
@@ -317,6 +403,10 @@ std::string Text(RowId id, Settings& s) {
         case RowId::Msaa: return kMsaaNames[NearestIndex(kMsaaValues, s.msaa)];
         case RowId::Aniso: return kAnisoNames[NearestIndex(kAnisoValues, s.aniso)];
         case RowId::AudioOutput: return kAudioOutputNames[NearestIndex(kAudioOutputs, s.audio_output)];
+        case RowId::Player1:
+        case RowId::Player2:
+        case RowId::Player3:
+        case RowId::Player4: return PlayerText(s.players[PlayerOf(id)]);
         case RowId::DumpFormat: return kDumpFormatNames[std::min(s.texture_dump_format, 1u)];
         default: return "";
     }
@@ -366,6 +456,7 @@ void ChangeRow(RowId id, int step) {
 
 void RestoreDefaults() {
     std::string join_ip = Get().join_ip;  // no row on the panel
+    StopMotors();
     Get() = Settings{};
     Get().join_ip = join_ip;
     audio::SetOutputMode(Get().audio_output);
@@ -384,16 +475,17 @@ bool Greyed(RowId id) {
     return id == RowId::DumpFormat && !Get().dump_textures;
 }
 
-// left out where the game keeps its own frame rate or has an FPS counter of its own
+// left out where the game keeps its own frame rate, or has an FPS counter or player ports of its own
 bool Hidden(RowId id) {
     if (id == RowId::MaxFps) return kGame.title_frame_rate;
+    if (id >= RowId::InputDevices && id <= RowId::Player4) return GameKeepsPlayers();
     auto counter = [](const Option& o) { return std::string_view(o.key) == "fps_counter"; };
     return id == RowId::FpsCounter && std::any_of(kGame.options.begin(), kGame.options.end(), counter);
 }
 
 // Drawing
 
-constexpr float kValueEms = 12.0f;  // the value column's width
+constexpr float kValueEms = 13.0f;  // the value column's width
 
 // the last item's background when it is the focused row
 bool FillFocused() {
@@ -430,7 +522,7 @@ int ValueBlock(const RowBox& box, const char* value) {
 }
 
 void DrawRow(const Row& r) {
-    if (r.id == RowId::Heading) {
+    if (r.id == RowId::Heading || r.id == RowId::InputDevices) {
         Section(r.label);
         return;
     }
