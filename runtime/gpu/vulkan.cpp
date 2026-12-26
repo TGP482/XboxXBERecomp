@@ -3633,7 +3633,7 @@ void VulkanBackend::DrawHdr10Frame(const Image* shown, Image& bb) {
 }
 
 void VulkanBackend::BlitFrame(const Image& shown) {
-    float aspect = app::FrameAspect();
+    float aspect = g_shown_aspect;
     float w = float(bb_w_);
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);

@@ -225,6 +225,7 @@ public:
         auto t = Clock::now();
         Cmd c{Op::Present};
         c.a = capture;
+        c.f = app::FrameAspect();
         c.s1 = front;
         c.s1.header = Header(front.header);
         cur_->cmds.push_back(c);
@@ -601,6 +602,7 @@ private:
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c, c.f, c.g); break;
             case Op::Present:
                 if (c.a) g_capture = true;
+                g_shown_aspect = c.f;
                 inner_->Present(c.s1);
                 if (c.a) g_capture = false;  // a renderer already capturing leaves it
                 break;

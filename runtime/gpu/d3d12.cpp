@@ -2907,7 +2907,7 @@ void D3D12Backend::UploadGammaRamp() {
 }
 
 void D3D12Backend::BlitFrame(Pic& shown) {
-    float aspect = app::FrameAspect();
+    float aspect = g_shown_aspect;
     float w = float(bb_w_);
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);

@@ -54,7 +54,8 @@ struct GameInfo {
     void (*rumble)(int port, uint16_t& left, uint16_t& right);
     // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
     std::vector<std::pair<const char*, const char*>> releases;
-    float (*frame_aspect)();  // any thread: a wider shape the title draws for, null for the console's
+    // the title's thread, once per presented frame: a wider shape it was drawn for, null for the console's
+    float (*frame_aspect)();
     // render thread: a 3x3 matrix on the shown frame's linear colour, false for none; null for the colour blind setting
     bool (*frame_colour)(float m[9]);
     uint32_t (*language)();  // the console's language, an XC_LANGUAGE id, null for English
