@@ -11,7 +11,7 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 
 - Put your game files in the `assets` folder. This can be an ISO, or the extracted data files.
 - Run `Game.exe`. The first start compiles the game's code for your PC, this only happens once.
-- Recomp settings can be adjusted through the Settings overlay, which is opened with F10 by default.
+- Recomp settings can be adjusted through the Settings overlay, which is opened with F10, or Back and Start together on a controller.
 
 ## Features
 
@@ -35,8 +35,8 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 - **Texture Dumping** - Saves every texture the game uses into the textures\dumps folder beside the exe.
 - **Dump Format** - Choose between PNG or DDS, which keeps the original compression and mipmaps.
 
-### Controller
-Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
+### Input
+- **Controller** - Controller with SDL3 support.
 
 ### General
 - **Pause On Focus Loss** - Pauses the game and its sound while the window is in the background or minimized.

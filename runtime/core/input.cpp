@@ -19,6 +19,7 @@ namespace {
 std::mutex g_lock;
 bool g_sdl = false;
 SDL_Gamepad* g_pads[4] = {};
+thread_local uint16_t t_polled = 0;
 
 void AddPad(SDL_JoystickID id) {
     for (SDL_Gamepad* pad : g_pads)
@@ -115,11 +116,14 @@ Pad Poll(int port) {
             p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
         }
     }
+    t_polled = p.buttons;
     // the keyboard and mouse stand in for a controller on their port, so the title never sees it unplugged
     if (app::kGame.keyboard && port == app::KeyboardPort()) p.connected = true;
     if (app::kGame.pad) app::kGame.pad(port, p);
     return p;
 }
+
+uint16_t PolledButtons() { return t_polled; }
 
 bool AnyController() { return SDL_HasGamepad(); }
 
@@ -130,14 +134,19 @@ bool PadConnected(int slot) {
 }
 
 uint16_t HeldOnAnyController() {
-    constexpr std::pair<SDL_GamepadButton, uint16_t> kFaceButtons[] = {
+    constexpr std::pair<SDL_GamepadButton, uint16_t> kButtons[] = {
+        {SDL_GAMEPAD_BUTTON_DPAD_UP, 0x0001},   {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0x0002},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0x0004}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0x0008},
+        {SDL_GAMEPAD_BUTTON_START, 0x0010},     {SDL_GAMEPAD_BUTTON_BACK, 0x0020},
+        {SDL_GAMEPAD_BUTTON_LEFT_STICK, 0x0040}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, 0x0080},
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0x0100}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 0x0200},
         {SDL_GAMEPAD_BUTTON_SOUTH, 0x1000}, {SDL_GAMEPAD_BUTTON_EAST, 0x2000},
         {SDL_GAMEPAD_BUTTON_WEST, 0x4000},  {SDL_GAMEPAD_BUTTON_NORTH, 0x8000}};
     std::lock_guard lock(g_lock);
     UpdatePads();
     uint16_t held = 0;
     for (SDL_Gamepad* pad : g_pads)
-        for (auto [button, mask] : kFaceButtons)
+        for (auto [button, mask] : kButtons)
             if (pad && SDL_GetGamepadButton(pad, button)) held |= mask;
     return held;
 }

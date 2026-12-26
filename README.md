@@ -94,7 +94,7 @@ Signatures only store the length and hash of each function, never any library co
 - **Input Devices** - Picks which controller each player uses, or keyboard and mouse when your port supports them.
 
 ### General
-- **Settings Overlay** - Opened with F10, and lets you change these settings while the game is running. Your port can give it the game's own colours and add its own pages.
+- **Settings Overlay** - Opened with F10, or Back and Start together on a controller, and lets you change these settings while the game is running. Your port can give it the game's own colours and add its own pages.
 - **Pause On Focus Loss** - Pauses the game and its sound while the window is in the background or minimized.
 - **Audio Mode** - Choose between Automatic, which follows your speakers, Mono, Stereo and 5.1 Surround.
 - **ISO Support** - Plays from an ISO in the `assets` folder, or from the extracted data files.

@@ -3,9 +3,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +24,8 @@
 #endif
 #include <windows.h>
 
+#include <imgui_internal.h>
+
 #include "app/app.h"
 #include "audio/audio.h"
 #include "core/input.h"
@@ -30,6 +37,7 @@ namespace app::panel {
 namespace {
 
 std::atomic<bool> g_open{false};
+std::atomic<bool> g_confirming{false};  // Defaults is asking first
 Colors g_colors;
 std::vector<Tab> g_tabs;
 std::vector<Rows> g_game_rows;
@@ -483,6 +491,141 @@ bool Hidden(RowId id) {
     return id == RowId::FpsCounter && std::any_of(kGame.options.begin(), kGame.options.end(), counter);
 }
 
+// The controller. SDL's pads, as ImGui's own support only knows the first XInput one
+
+// XINPUT_GAMEPAD button masks
+enum Button : uint16_t {
+    kDpadUp = 0x0001,
+    kDpadDown = 0x0002,
+    kDpadLeft = 0x0004,
+    kDpadRight = 0x0008,
+    kStart = 0x0010,
+    kBack = 0x0020,
+    kLeftShoulder = 0x0100,
+    kRightShoulder = 0x0200,
+    kA = 0x1000,
+    kB = 0x2000,
+    kX = 0x4000,
+};
+constexpr uint16_t kOpenButtons = kBack | kStart;  // held together, F10
+uint16_t g_held_buttons = 0;
+uint16_t g_sent_buttons = 0;     // to ImGui as keys
+uint16_t g_pressed_buttons = 0;  // went down this frame
+bool g_on_option = false;        // the focused row is an option
+std::atomic<bool> g_controller{false};  // used last, not the keyboard or mouse
+
+bool Pressed(Button button) { return g_pressed_buttons & button; }
+
+bool OpenHeld(uint16_t buttons) { return (buttons & kOpenButtons) == kOpenButtons; }
+
+// F10, Escape or the buttons; a question is taken back first
+void Switch() {
+    if (g_confirming) g_confirming = false;
+    else Toggle();
+}
+
+// the dpad and A as the keys ImGui moves and presses with
+void SendKeys(uint16_t buttons) {
+    constexpr std::pair<Button, ImGuiKey> kKeys[] = {
+        {kDpadUp, ImGuiKey_UpArrow},
+        {kDpadDown, ImGuiKey_DownArrow},
+        {kDpadLeft, ImGuiKey_LeftArrow},
+        {kDpadRight, ImGuiKey_RightArrow},
+        {kA, ImGuiKey_Space},
+    };
+    // changes only, or an idle controller would let go of the keyboard's keys
+    for (auto [button, key] : kKeys) {
+        if ((buttons ^ g_sent_buttons) & button) ImGui::GetIO().AddKeyEvent(key, buttons & button);
+    }
+    g_sent_buttons = buttons;
+}
+
+void ReadController() {
+    bool front = GetForegroundWindow() == static_cast<HWND>(Window());
+    uint16_t held = front ? input::HeldOnAnyController() : 0;
+    uint16_t pressed = held & ~g_held_buttons;
+    g_held_buttons = held;
+    if (pressed) g_controller = true;
+    if (OpenHeld(held) && (pressed & kOpenButtons)) Switch();
+    g_pressed_buttons = IsOpen() ? pressed : 0;
+    // a button held since before the panel opened does nothing on it
+    SendKeys(IsOpen() ? held & (g_sent_buttons | pressed) : 0);
+}
+
+// what the game gets from a port. Back and Start come late, so the first one down waits to see if the other follows
+constexpr std::chrono::milliseconds kOpenWait{100};
+
+struct Change {
+    std::chrono::steady_clock::time_point at;
+    uint16_t buttons;
+};
+struct GamePort {
+    std::mutex lock;
+    bool kept = false;  // nothing until every button is let go
+    uint16_t now = 0;
+    uint16_t shown = 0;
+    std::deque<Change> waiting;
+};
+GamePort g_ports[kPorts];
+
+// not the triggers, which can rest a little off zero
+bool AnyHeld(const input::Pad& pad) {
+    return pad.buttons || std::any_of(pad.analog, pad.analog + 6, [](uint8_t v) { return v != 0; });
+}
+
+uint16_t Late(GamePort& p, uint16_t buttons) {
+    auto time = std::chrono::steady_clock::now();
+    if (buttons != p.now) p.waiting.push_back({time, buttons});
+    p.now = buttons;
+    // one a poll, so the game never misses a short tap
+    if (!p.waiting.empty() && time - p.waiting.front().at >= kOpenWait) {
+        p.shown = p.waiting.front().buttons;
+        p.waiting.pop_front();
+    }
+    return p.shown;
+}
+
+// window thread
+void NoteMouseKeyboard(uint32_t msg, intptr_t lp) {
+    constexpr int kNudge = 4;  // pixels; a controller rumbling on the desk moves the mouse
+    static int rest_x = 0;
+    static int rest_y = 0;
+    switch (msg) {
+        case WM_MOUSEMOVE: {
+            int x = int16_t(lp);
+            int y = int16_t(lp >> 16);
+            if (g_controller && std::abs(x - rest_x) + std::abs(y - rest_y) <= kNudge) return;
+            g_controller = false;
+            rest_x = x;
+            rest_y = y;
+            break;
+        }
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+        case WM_MOUSEWHEEL: g_controller = false; break;
+    }
+}
+
+// the panel's cursor goes, and nothing lights up under it, while the controller is used
+void UpdateCursor() {
+    static bool hidden = false;
+    bool hide = IsOpen() && g_controller;
+    ImGuiIO& io = ImGui::GetIO();
+    if (hide) {
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    } else {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+    }
+    // Windows only asks for the cursor once the mouse moves
+    HWND hwnd = static_cast<HWND>(Window());
+    if (hide != hidden) PostMessageW(hwnd, WM_SETCURSOR, WPARAM(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    hidden = hide;
+}
+
 // Drawing
 
 constexpr float kValueEms = 13.0f;  // the value column's width
@@ -495,11 +638,9 @@ bool FillFocused() {
     return true;
 }
 
-// the focused row's arrow keys and dpad, as a step
+// the focused row's arrow keys, as a step
 int FocusedStep() {
-    bool left = ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft);
-    bool right = ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight);
-    return int(right) - int(left);
+    return int(ImGui::IsKeyPressed(ImGuiKey_RightArrow)) - int(ImGui::IsKeyPressed(ImGuiKey_LeftArrow));
 }
 
 // the value centred between its arrows; a click on one is a step
@@ -530,9 +671,10 @@ void DrawRow(const Row& r) {
     if (WaitsForApply(r.id)) value = DisplayText(r.id, g_display_held ? g_held : CurrentDisplay());
     bool greyed = Greyed(r.id);
     bool dimmed = greyed && !t_reading;
-    if (dimmed) ImGui::BeginDisabled();
+    // no BeginDisabled: ImGui would jump over the row, the last one included
+    if (dimmed) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().DisabledAlpha);
     int step = OptionRow(r.label, value.c_str());
-    if (dimmed) ImGui::EndDisabled();
+    if (dimmed) ImGui::PopStyleVar();
     if (step && !greyed) ChangeRow(r.id, step);
 }
 
@@ -564,16 +706,23 @@ bool WentAround(int step) {
 // Pages, the settings first and then the game's tabs
 
 int g_page = 0;
+bool g_focus_first = true;  // the page's first row takes the focus
 
 int PageCount() { return int(g_tabs.size()) + 1; }
+
+const char* PageTitle(int page) { return page ? g_tabs[size_t(page - 1)].title : "RECOMP SETTINGS"; }
 
 const Tab* GameTab() { return g_page ? &g_tabs[size_t(g_page - 1)] : nullptr; }
 
 // one tab a page, as wide as they share the line; LB / RB step them
 void DrawTabs() {
     int count = PageCount();
-    int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) - ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false);
-    if (step) g_page = Wrap(g_page, step, count);
+    int step = int(Pressed(kRightShoulder)) - int(Pressed(kLeftShoulder));
+    if (count < 2 || g_confirming) step = 0;
+    if (step) {
+        g_page = Wrap(g_page, step, count);
+        g_focus_first = true;
+    }
     ImGui::PushStyleColor(ImGuiCol_Tab, g_colors.tab);
     ImGui::PushStyleColor(ImGuiCol_TabHovered, g_colors.tab_hovered);
     ImGui::PushStyleColor(ImGuiCol_TabSelected, g_colors.selected);
@@ -585,8 +734,8 @@ void DrawTabs() {
         for (int i = 0; i < count; i++) {
             ImGui::SetNextItemWidth(w);
             ImGui::PushStyleColor(ImGuiCol_Text, i == g_page ? g_colors.heading : g_colors.text);
-            const char* title = i ? g_tabs[size_t(i - 1)].title : "RECOMP SETTINGS";
-            if (ImGui::BeginTabItem(title, nullptr, step && i == g_page ? ImGuiTabItemFlags_SetSelected : 0)) {
+            ImGuiTabItemFlags select = step && i == g_page ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem(PageTitle(i), nullptr, select)) {
                 if (!step) g_page = i;
                 ImGui::EndTabItem();
             }
@@ -603,7 +752,34 @@ void RestorePage() {
     else RestoreDefaults();
 }
 
-// Back, Defaults and Apply on the right
+void DrawConfirm() {
+    constexpr const char* kPopup = "##confirm";
+    if (g_confirming && !ImGui::IsPopupOpen(kPopup)) ImGui::OpenPopup(kPopup);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::BeginPopupModal(kPopup, nullptr, kFlags)) return;
+    float em = ImGui::GetFontSize();
+    ImGui::Text("Reset %s to default?", PageTitle(g_page));
+    ImGui::Dummy(ImVec2(0, em * 0.5f));
+    ImVec2 size(em * 10, 0);
+    bool reset = ImGui::Button("Reset", size);
+    ImGui::SetItemDefaultFocus();
+    ImGui::SameLine();
+    bool cancel = ImGui::Button("Cancel", size) || Pressed(kB);
+    if (reset) RestorePage();
+    if (reset || cancel) g_confirming = false;
+    if (!g_confirming) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+// with the button that does the same while the controller is used
+bool FooterButton(const char* label, const char* button, float width) {
+    std::string text = g_controller ? std::string(label) + " (" + button + ")" : label;
+    return ImGui::Button((text + "###" + label).c_str(), ImVec2(width, 0));
+}
+
+// B, X and A press them too. On anything but an option A is that item's own press
 void DrawButtons() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(g_hint);
@@ -615,20 +791,26 @@ void DrawButtons() {
     float gaps = ImGui::GetStyle().ItemSpacing.x * float(count - 1);
     float pad = ImGui::GetContentRegionAvail().x - bw * float(count) - gaps;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(pad, 0.0f));
-    if (ImGui::Button("Back", ImVec2(bw, 0))) Toggle();
+    bool asking = g_confirming;
+    bool back = FooterButton("Back", "B", bw);
+    if (back || (Pressed(kB) && !asking)) Toggle();
     if (!settings) return;
     ImGui::SameLine();
-    if (ImGui::Button("Defaults", ImVec2(bw, 0))) RestorePage();
+    bool defaults = FooterButton("Defaults", "X", bw);
+    if (defaults || Pressed(kX)) g_confirming = true;
     ImGui::SameLine();
     ImGui::BeginDisabled(!g_display_held);
-    if (ImGui::Button("Apply", ImVec2(bw, 0))) ApplyHeld();
+    bool apply = FooterButton("Apply", "A", bw);
     ImGui::EndDisabled();
+    if (Pressed(kA) && g_on_option && !asking) apply = true;
+    if (apply && g_display_held) ApplyHeld();
 }
 
 int PushColors() {
     const Colors& c = g_colors;
     const std::pair<ImGuiCol, ImVec4> colors[] = {
-        {ImGuiCol_WindowBg, c.background}, {ImGuiCol_Border, c.border}, {ImGuiCol_Text, c.text},
+        {ImGuiCol_WindowBg, c.background}, {ImGuiCol_PopupBg, c.background}, {ImGuiCol_Border, c.border},
+        {ImGuiCol_Text, c.text},
         {ImGuiCol_Header, c.selected}, {ImGuiCol_HeaderHovered, c.selected}, {ImGuiCol_HeaderActive, c.selected},
         {ImGuiCol_Button, c.button}, {ImGuiCol_ButtonHovered, c.button_hovered},
         {ImGuiCol_ButtonActive, c.button_hovered}, {ImGuiCol_FrameBg, c.tab}, {ImGuiCol_FrameBgHovered, c.tab_hovered},
@@ -661,6 +843,25 @@ void DrawTitle(const char* title) {
     ImGui::TextUnformatted(title);
 }
 
+// at the ends of the title's line, over the tabs they step
+void DrawShoulders() {
+    if (PageCount() < 2 || !g_controller) return;
+    float left = ImGui::GetCursorPosX();
+    float right = left + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("RB").x;
+    float y = ImGui::GetCursorPosY();
+    ImGui::TextUnformatted("LB");
+    ImGui::SetCursorPos(ImVec2(right, y));
+    ImGui::TextUnformatted("RB");
+    ImGui::SetCursorPos(ImVec2(left, y));
+}
+
+// the first row brings the heading above it into view
+void ShowTopHeading() {
+    const ImGuiWindow* rows = ImGui::GetCurrentWindow();
+    bool moved = ImGui::GetCurrentContext()->NavJustMovedToId && ImGui::IsWindowFocused();
+    if (moved && rows->NavRectRel[ImGuiNavLayer_Main].Min.y < ImGui::GetFontSize() * 3) ImGui::SetScrollY(0);
+}
+
 void DrawPanel() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     float em = ImGui::GetFontSize();
@@ -674,16 +875,31 @@ void DrawPanel() {
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar;
     if (ImGui::Begin("##settings", nullptr, kFlags)) {
+        // a controller has its own buttons for the tabs and the footer
+        bool rows_only = g_controller;
+        DrawShoulders();
         DrawTitle("SETTINGS");
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, rows_only);
         DrawTabs();
+        ImGui::PopItemFlag();
         float footer = ImGui::GetFrameHeightWithSpacing() + em;
         ImGui::BeginChild("##rows", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
         g_hint = "";
+        g_on_option = false;
+        bool off_rows = rows_only && !g_confirming && !ImGui::IsWindowFocused();
+        if (g_focus_first || off_rows) ImGui::SetKeyboardFocusHere();
+        g_focus_first = false;
         if (const Tab* tab = GameTab()) tab->draw();
         else DrawRows();
+        // past the last row is the first; the keyboard reaches the tabs and the footer there instead
+        ImGui::NavMoveRequestTryWrapping(ImGui::GetCurrentWindow(), ImGuiNavMoveFlags_LoopY);
+        ShowTopHeading();
         ImGui::EndChild();
         ImGui::Separator();
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, rows_only);
         DrawButtons();
+        ImGui::PopItemFlag();
+        DrawConfirm();
     }
     ImGui::End();
     ImGui::PopStyleVar(4);
@@ -752,12 +968,12 @@ void Section(const char* title) {
         return;
     }
     float em = ImGui::GetFontSize();
-    ImGui::Dummy(ImVec2(0, em * 0.5f));
+    ImGui::Dummy(ImVec2(0, std::round(em * 0.5f)));
     ImGui::PushStyleColor(ImGuiCol_Text, g_colors.heading);
     ImGui::TextUnformatted(title);
     ImGui::PopStyleColor();
     ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, em * 0.2f));
+    ImGui::Dummy(ImVec2(0, std::round(em * 0.2f)));
 }
 
 int OptionRow(const char* label, const char* value) {
@@ -769,7 +985,10 @@ int OptionRow(const char* label, const char* value) {
     ImGui::PushID(label);
     int step = 0;
     ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(box.row_w, box.row_h));
-    if (FillFocused()) step = FocusedStep();
+    if (FillFocused()) {
+        step = FocusedStep();
+        g_on_option = true;
+    }
     RowLabel(box, label);
     if (int clicked = ValueBlock(box, value)) step = clicked;
     ImGui::PopID();
@@ -798,30 +1017,52 @@ void Toggle() {
 
 void Draw(double fps) {
     ImGuiIO& io = ImGui::GetIO();
+    ReadController();
     // the cursor is ImGui's only over the panel
     if (IsOpen()) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
-    io.FontGlobalScale = std::max(1.0f, io.DisplaySize.y / 720.0f);
+    // whole pixels, or the rows' rounding makes the list longer as it scrolls and its end is never reached
+    float font = ImGui::GetFont()->FontSize;
+    io.FontGlobalScale = std::round(font * std::max(1.0f, io.DisplaySize.y / 720.0f)) / font;
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;  // ReadController does it
+    ImGui::GetStyle().Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.5f);
+    UpdateCursor();
     if (Get().fps_counter && !Hidden(RowId::FpsCounter)) DrawFpsCounter(fps);
     if (IsOpen()) DrawPanel();
 }
 
 // F10 is a system key, so Windows' menu key handling is kept away from it
 bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
+    NoteMouseKeyboard(msg, lp);
     if (msg == WM_SYSKEYUP && wp == VK_F10) {
         *result = 0;
         return true;
     }
     bool pressed = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lp & (1 << 30));  // bit 30: a held key's repeat
     if (!pressed || (wp != VK_F10 && !(wp == VK_ESCAPE && IsOpen()))) return false;
-    Toggle();
+    Switch();
     *result = 0;
     return true;
 }
 
-void Pad(int, input::Pad& pad) {
-    if (IsOpen()) pad = input::Pad{.connected = pad.connected};
+void Pad(int port, input::Pad& pad) {
+    if (port < 0 || port >= kPorts) return;
+    GamePort& p = g_ports[port];
+    std::lock_guard lock(p.lock);
+    // the controller's own: a key the game puts on Start doesn't wait
+    uint16_t open = pad.buttons & input::PolledButtons() & kOpenButtons;
+    // the buttons that opened or closed the panel stay from the game until they are let go
+    if (IsOpen() || OpenHeld(open)) p.kept = true;
+    else if (!AnyHeld(pad)) p.kept = false;
+    if (p.kept) {
+        p.waiting.clear();
+        p.now = 0;
+        p.shown = 0;
+        pad = input::Pad{.connected = pad.connected};
+        return;
+    }
+    pad.buttons = uint16_t((pad.buttons & ~open) | Late(p, open));
 }
 
 }  // namespace app::panel

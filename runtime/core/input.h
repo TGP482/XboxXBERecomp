@@ -14,9 +14,10 @@ struct Pad {
 void Init();  // window thread, before boot; the game code window starts it earlier
 bool AnyController();  // one is connected
 bool PadConnected(int slot);  // controller slot 0-3
-uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
+uint16_t HeldOnAnyController();  // as XINPUT_GAMEPAD masks, triggers, sticks and GameInfo::pad left out
 // the controller the settings put on that port, then GameInfo::pad
 Pad Poll(int port);
+uint16_t PolledButtons();  // for GameInfo::pad: Pad::buttons as the controller had them, before the game's keys
 void Rumble(int port, uint16_t left, uint16_t right);
 
 }  // namespace input
