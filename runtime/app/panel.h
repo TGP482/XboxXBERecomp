@@ -32,6 +32,7 @@ struct Colors {
     ImVec4 tab_hovered{0.12f, 0.25f, 0.18f, 1.0f};
     ImVec4 button{0.06f, 0.14f, 0.10f, 1.0f};
     ImVec4 button_hovered{0.17f, 0.35f, 0.26f, 1.0f};
+    ImVec4 selected_text{};  // on the selected colour, left out it's text and the open tab's is heading
 };
 void SetColors(const Colors& colors);
 const Colors& GetColors();
@@ -64,6 +65,8 @@ void StepSettingsRow(const std::string& label, int step);  // -1 or 1. Rows that
 
 // What a tab draws with
 
+const ImVec4& TextOn(bool selected);  // the text colour, on the selected colour or not
+bool ItemFocused();  // ImGui::IsItemFocused, false while the mouse is used
 void Section(const char* title);
 int OptionRow(const char* label, const char* value);  // -1 or 1 when stepped, else 0
 bool ButtonRow(const char* label);                    // true when picked

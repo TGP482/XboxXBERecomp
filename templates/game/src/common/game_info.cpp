@@ -23,6 +23,7 @@ const app::GameInfo app::kGame = {
     .ui = app::panel::Draw,               // ImGui drawing each frame, the settings panel on F10
     .pad = app::panel::Pad,               // changes a polled pad
     .rumble = nullptr,                    // changes a rumble before it is set
+    .font = nullptr,                      // reads a .ttf from the game's files for the F10 panel
     .title_frame_rate = true,             // locked to the game's own rate; drop it once its speed is proven above
     .keyboard = false,                    // src feeds it the keyboard and mouse, INPUT DEVICES offers them
 };

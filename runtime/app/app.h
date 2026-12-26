@@ -103,6 +103,11 @@ bool StartHandover();   // window thread, at launch; true: the game window start
 bool HandingOver();
 void FinishHandover();  // any thread but the window thread's: opens the game window, lets the old instance go
 
+// ui_font.cpp: the game's own .ttf for ImGui, sized for the screen. At boot, before a renderer takes ImGui's texture;
+// none keeps ImGui's
+void LoadUiFont(std::vector<uint8_t> ttf);
+float PanelTextPixels(float screen_height);
+
 // held around ImGui: the window thread's messages and the renderer's frame
 std::recursive_mutex& UiLock();
 

@@ -513,6 +513,9 @@ uint16_t g_sent_buttons = 0;     // to ImGui as keys
 uint16_t g_pressed_buttons = 0;  // went down this frame
 bool g_on_option = false;        // the focused row is an option
 std::atomic<bool> g_controller{false};  // used last, not the keyboard or mouse
+std::atomic<bool> g_show_focus{false};  // the controller or arrow keys pick the row, not the mouse
+bool g_hidden_focus = false;            // a row in view has the focus and nothing shows it
+bool g_first_arrow = false;             // this frame's key only showed the focus
 
 bool Pressed(Button button) { return g_pressed_buttons & button; }
 
@@ -545,7 +548,7 @@ void ReadController() {
     uint16_t held = front ? input::HeldOnAnyController() : 0;
     uint16_t pressed = held & ~g_held_buttons;
     g_held_buttons = held;
-    if (pressed) g_controller = true;
+    if (pressed) g_controller = g_show_focus = true;
     if (OpenHeld(held) && (pressed & kOpenButtons)) Switch();
     g_pressed_buttons = IsOpen() ? pressed : 0;
     // a button held since before the panel opened does nothing on it
@@ -594,26 +597,31 @@ void NoteMouseKeyboard(uint32_t msg, intptr_t lp) {
         case WM_MOUSEMOVE: {
             int x = int16_t(lp);
             int y = int16_t(lp >> 16);
-            if (g_controller && std::abs(x - rest_x) + std::abs(y - rest_y) <= kNudge) return;
-            g_controller = false;
+            if (g_show_focus && std::abs(x - rest_x) + std::abs(y - rest_y) <= kNudge) return;
+            g_controller = g_show_focus = false;
             rest_x = x;
             rest_y = y;
             break;
         }
         case WM_KEYDOWN:
-        case WM_SYSKEYDOWN:
+        case WM_SYSKEYDOWN: g_controller = false; break;
         case WM_LBUTTONDOWN:
         case WM_RBUTTONDOWN:
         case WM_MBUTTONDOWN:
-        case WM_MOUSEWHEEL: g_controller = false; break;
+        case WM_MOUSEWHEEL: g_controller = g_show_focus = false; break;
     }
 }
 
 // the panel's cursor goes, and nothing lights up under it, while the controller is used
 void UpdateCursor() {
-    static bool hidden = false;
-    bool hide = IsOpen() && g_controller;
+    static bool was_open = false;
+    static bool was_hidden = false;
+    bool open = IsOpen();
+    bool hide = open && g_controller;
     ImGuiIO& io = ImGui::GetIO();
+    // the cursor is ImGui's only over the panel
+    if (open) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+    else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     if (hide) {
         io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
@@ -622,17 +630,35 @@ void UpdateCursor() {
     }
     // Windows only asks for the cursor once the mouse moves
     HWND hwnd = static_cast<HWND>(Window());
-    if (hide != hidden) PostMessageW(hwnd, WM_SETCURSOR, WPARAM(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
-    hidden = hide;
+    if (open != was_open || hide != was_hidden) {
+        PostMessageW(hwnd, WM_SETCURSOR, WPARAM(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    }
+    was_open = open;
+    was_hidden = hide;
+}
+
+// an arrow key with no row lit only shows the one it starts from
+void UpdateFocus() {
+    bool arrow = false;
+    for (ImGuiKey key : {ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_LeftArrow, ImGuiKey_RightArrow}) {
+        arrow |= ImGui::IsKeyPressed(key);
+    }
+    g_first_arrow = arrow && !g_show_focus && g_hidden_focus;
+    if (g_first_arrow) ImGui::NavMoveRequestCancel();
+    if (arrow) g_show_focus = true;
+    ImGui::GetCurrentContext()->NavDisableHighlight = !g_show_focus;
 }
 
 // Drawing
 
 constexpr float kValueEms = 13.0f;  // the value column's width
 
+// the last item has the selected colour, focused or under the mouse
+bool Lit() { return ItemFocused() || ImGui::IsItemHovered(); }
+
 // the last item's background when it is the focused row
 bool FillFocused() {
-    if (!ImGui::IsItemFocused()) return false;
+    if (!ItemFocused()) return false;
     ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
                                               ImGui::GetColorU32(ImGuiCol_Header));
     return true;
@@ -640,24 +666,33 @@ bool FillFocused() {
 
 // the focused row's arrow keys, as a step
 int FocusedStep() {
+    if (g_first_arrow) return 0;
     return int(ImGui::IsKeyPressed(ImGuiKey_RightArrow)) - int(ImGui::IsKeyPressed(ImGuiKey_LeftArrow));
 }
 
+// lit as under the mouse while the focused row's key or dpad is held
+bool Arrow(const char* id, ImGuiDir dir, bool lit) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(lit ? ImGuiCol_ButtonHovered : ImGuiCol_Button));
+    bool clicked = ImGui::ArrowButton(id, dir);
+    ImGui::PopStyleColor();
+    return clicked;
+}
+
 // the value centred between its arrows; a click on one is a step
-int ValueBlock(const RowBox& box, const char* value) {
+int ValueBlock(const RowBox& box, const char* value, const ImVec4& text, bool focused) {
     const ImGuiStyle& style = ImGui::GetStyle();
     int step = 0;
     ImGui::PushItemFlag(ImGuiItemFlags_NoNav | ImGuiItemFlags_ButtonRepeat, true);  // held arrows keep stepping
     float block_x = box.row_x + box.row_w - box.block_w;
     ImGui::SetCursorPos(ImVec2(block_x, box.row_y));
-    if (ImGui::ArrowButton("##dec", ImGuiDir_Left)) step = -1;
+    if (Arrow("##dec", ImGuiDir_Left, focused && ImGui::IsKeyDown(ImGuiKey_LeftArrow))) step = -1;
     float value_x = block_x + box.row_h + style.ItemSpacing.x;
     float pad = (box.value_w - ImGui::CalcTextSize(value).x) * 0.5f;
     ImGui::SetCursorPos(ImVec2(value_x + std::max(pad, 0.0f), box.row_y));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(value);
+    ImGui::TextColored(text, "%s", value);
     ImGui::SetCursorPos(ImVec2(value_x + box.value_w + style.ItemSpacing.x, box.row_y));
-    if (ImGui::ArrowButton("##inc", ImGuiDir_Right)) step = 1;
+    if (Arrow("##inc", ImGuiDir_Right, focused && ImGui::IsKeyDown(ImGuiKey_RightArrow))) step = 1;
     ImGui::PopItemFlag();
     return step;
 }
@@ -706,7 +741,7 @@ bool WentAround(int step) {
 // Pages, the settings first and then the game's tabs
 
 int g_page = 0;
-bool g_focus_first = true;  // the page's first row takes the focus
+std::atomic<bool> g_focus_first{true};  // the page's first row takes the focus
 
 int PageCount() { return int(g_tabs.size()) + 1; }
 
@@ -728,12 +763,14 @@ void DrawTabs() {
     ImGui::PushStyleColor(ImGuiCol_TabSelected, g_colors.selected);
     ImGui::PushStyleColor(ImGuiCol_TabSelectedOverline, g_colors.border);
     ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_TabBarBorderSize, 0.0f);  // the line under the tabs sticks out past them
     if (ImGui::BeginTabBar("##pages")) {
         float gaps = ImGui::GetStyle().ItemInnerSpacing.x * float(count - 1);
         float w = (ImGui::GetContentRegionAvail().x - gaps) / float(count);
         for (int i = 0; i < count; i++) {
             ImGui::SetNextItemWidth(w);
-            ImGui::PushStyleColor(ImGuiCol_Text, i == g_page ? g_colors.heading : g_colors.text);
+            const ImVec4& open = g_colors.selected_text.w > 0 ? g_colors.selected_text : g_colors.heading;
+            ImGui::PushStyleColor(ImGuiCol_Text, i == g_page ? open : g_colors.text);
             ImGuiTabItemFlags select = step && i == g_page ? ImGuiTabItemFlags_SetSelected : 0;
             if (ImGui::BeginTabItem(PageTitle(i), nullptr, select)) {
                 if (!step) g_page = i;
@@ -743,7 +780,7 @@ void DrawTabs() {
         }
         ImGui::EndTabBar();
     }
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
 }
 
@@ -886,6 +923,7 @@ void DrawPanel() {
         ImGui::BeginChild("##rows", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
         g_hint = "";
         g_on_option = false;
+        g_hidden_focus = false;
         bool off_rows = rows_only && !g_confirming && !ImGui::IsWindowFocused();
         if (g_focus_first || off_rows) ImGui::SetKeyboardFocusHere();
         g_focus_first = false;
@@ -962,6 +1000,19 @@ void EndRow(const RowBox& box) {
     ImGui::Dummy(ImVec2(box.row_w, box.row_h));
 }
 
+bool ItemFocused() {
+    // the arrow keys start from the row under the mouse, its own arrows included
+    bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+    if (hovered && !g_show_focus) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+    if (!ImGui::IsItemFocused()) return false;
+    g_hidden_focus = ImGui::IsItemVisible() && !hovered;
+    return g_show_focus;
+}
+
+const ImVec4& TextOn(bool selected) {
+    return selected && g_colors.selected_text.w > 0 ? g_colors.selected_text : g_colors.text;
+}
+
 void Section(const char* title) {
     if (t_reading) {
         t_reading->section = title;
@@ -985,12 +1036,16 @@ int OptionRow(const char* label, const char* value) {
     ImGui::PushID(label);
     int step = 0;
     ImGui::Selectable("##row", false, ImGuiSelectableFlags_AllowOverlap, ImVec2(box.row_w, box.row_h));
-    if (FillFocused()) {
+    const ImVec4& text = TextOn(Lit());
+    bool focused = FillFocused();
+    if (focused) {
         step = FocusedStep();
         g_on_option = true;
     }
+    ImGui::PushStyleColor(ImGuiCol_Text, text);
     RowLabel(box, label);
-    if (int clicked = ValueBlock(box, value)) step = clicked;
+    ImGui::PopStyleColor();
+    if (int clicked = ValueBlock(box, value, text, focused)) step = clicked;
     ImGui::PopID();
     EndRow(box);
     return step;
@@ -1001,8 +1056,11 @@ bool ButtonRow(const char* label) {
     RowBox box = MeasureRow();
     ImGui::PushID(label);
     bool picked = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(box.row_w, box.row_h));
+    const ImVec4& text = TextOn(Lit());
     FillFocused();
+    ImGui::PushStyleColor(ImGuiCol_Text, text);
     RowLabel(box, label);
+    ImGui::PopStyleColor();
     ImGui::PopID();
     EndRow(box);
     return picked;
@@ -1011,6 +1069,10 @@ bool ButtonRow(const char* label) {
 bool IsOpen() { return g_open.load(std::memory_order_relaxed); }
 
 void Toggle() {
+    if (!IsOpen()) {
+        g_focus_first = true;
+        g_show_focus = g_controller.load();
+    }
     g_open.store(!IsOpen(), std::memory_order_relaxed);
     g_display_held = false;
 }
@@ -1018,16 +1080,13 @@ void Toggle() {
 void Draw(double fps) {
     ImGuiIO& io = ImGui::GetIO();
     ReadController();
-    // the cursor is ImGui's only over the panel
-    if (IsOpen()) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
-    else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
     // whole pixels, or the rows' rounding makes the list longer as it scrolls and its end is never reached
-    float font = ImGui::GetFont()->FontSize;
-    io.FontGlobalScale = std::round(font * std::max(1.0f, io.DisplaySize.y / 720.0f)) / font;
+    io.FontGlobalScale = PanelTextPixels(io.DisplaySize.y) / ImGui::GetFont()->FontSize;
     io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;  // ReadController does it
     ImGui::GetStyle().Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.5f);
     UpdateCursor();
+    if (IsOpen()) UpdateFocus();
     if (Get().fps_counter && !Hidden(RowId::FpsCounter)) DrawFpsCounter(fps);
     if (IsOpen()) DrawPanel();
 }
