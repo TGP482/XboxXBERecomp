@@ -2,6 +2,7 @@
 #include "core/input.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iterator>
 #include <mutex>
 #include <utility>
@@ -133,6 +134,15 @@ bool PadConnected(int slot) {
     return slot >= 0 && slot < 4 && g_pads[slot];
 }
 
+// the dpad's up or down while the left stick is pushed that way
+static uint16_t StickUpOrDown(SDL_Gamepad* pad) {
+    constexpr int kFar = 0x4000;  // half way out
+    int x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+    int y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);  // y down
+    if (std::abs(y) < kFar || std::abs(x) > std::abs(y)) return 0;
+    return y < 0 ? 0x0001 : 0x0002;
+}
+
 uint16_t HeldOnAnyController() {
     constexpr std::pair<SDL_GamepadButton, uint16_t> kButtons[] = {
         {SDL_GAMEPAD_BUTTON_DPAD_UP, 0x0001},   {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0x0002},
@@ -145,9 +155,12 @@ uint16_t HeldOnAnyController() {
     std::lock_guard lock(g_lock);
     UpdatePads();
     uint16_t held = 0;
-    for (SDL_Gamepad* pad : g_pads)
+    for (SDL_Gamepad* pad : g_pads) {
+        if (!pad) continue;
+        held |= StickUpOrDown(pad);
         for (auto [button, mask] : kButtons)
-            if (pad && SDL_GetGamepadButton(pad, button)) held |= mask;
+            if (SDL_GetGamepadButton(pad, button)) held |= mask;
+    }
     return held;
 }
 

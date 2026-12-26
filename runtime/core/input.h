@@ -14,7 +14,8 @@ struct Pad {
 void Init();  // window thread, before boot; the game code window starts it earlier
 bool AnyController();  // one is connected
 bool PadConnected(int slot);  // controller slot 0-3
-uint16_t HeldOnAnyController();  // as XINPUT_GAMEPAD masks, triggers, sticks and GameInfo::pad left out
+// as XINPUT_GAMEPAD masks, the left stick's up and down as the dpad's; triggers and GameInfo::pad left out
+uint16_t HeldOnAnyController();
 // the controller the settings put on that port, then GameInfo::pad
 Pad Poll(int port);
 uint16_t PolledButtons();  // for GameInfo::pad: Pad::buttons as the controller had them, before the game's keys

@@ -169,6 +169,7 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
 
     MountDefaults(game_dir, data_dir);
     if (app::kGame.font) app::LoadUiFont(app::kGame.font());
+    if (app::kGame.picture_font) app::LoadUiFont(app::kGame.picture_font());
 
     // a quick reboot into this title left its launch data page behind
     g_launch_file = data_dir + "/launch.bin";
