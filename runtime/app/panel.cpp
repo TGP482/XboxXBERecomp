@@ -41,7 +41,11 @@ std::atomic<bool> g_confirming{false};  // Defaults is asking first
 Colors g_colors;
 std::vector<Tab> g_tabs;
 std::vector<Rows> g_game_rows;
+SettingsPage g_settings_page{};  // the game's, empty without one
+std::string (*g_translate)(std::string_view) = nullptr;
 const char* g_hint = "";
+
+std::string Translate(std::string_view text) { return g_translate ? g_translate(text) : std::string(text); }
 
 // the settings page being read, and one of its rows stepped, in place of being drawn
 struct Reading {
@@ -453,6 +457,13 @@ void ApplyHeld() {
     Save();
 }
 
+bool Held() { return g_settings_page.held ? g_settings_page.held() : g_display_held.load(); }
+
+void Apply() {
+    if (g_settings_page.apply) g_settings_page.apply();
+    else ApplyHeld();
+}
+
 void ChangeRow(RowId id, int step) {
     if (WaitsForApply(id)) {
         HoldDisplay(id, step);
@@ -772,7 +783,8 @@ void DrawTabs() {
             const ImVec4& open = g_colors.selected_text.w > 0 ? g_colors.selected_text : g_colors.heading;
             ImGui::PushStyleColor(ImGuiCol_Text, i == g_page ? open : g_colors.text);
             ImGuiTabItemFlags select = step && i == g_page ? ImGuiTabItemFlags_SetSelected : 0;
-            if (ImGui::BeginTabItem(PageTitle(i), nullptr, select)) {
+            std::string title = Translate(PageTitle(i)) + "###" + PageTitle(i);
+            if (ImGui::BeginTabItem(title.c_str(), nullptr, select)) {
                 if (!step) g_page = i;
                 ImGui::EndTabItem();
             }
@@ -786,7 +798,13 @@ void DrawTabs() {
 
 void RestorePage() {
     if (const Tab* tab = GameTab()) tab->restore();
+    else if (g_settings_page.restore) g_settings_page.restore();
     else RestoreDefaults();
+}
+
+std::string RestoreQuestion() {
+    std::string text = Translate("Reset * to default?");
+    return text.replace(text.find('*'), 1, Translate(PageTitle(g_page)));
 }
 
 void DrawConfirm() {
@@ -797,13 +815,13 @@ void DrawConfirm() {
                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize;
     if (!ImGui::BeginPopupModal(kPopup, nullptr, kFlags)) return;
     float em = ImGui::GetFontSize();
-    ImGui::Text("Reset %s to default?", PageTitle(g_page));
+    ImGui::TextUnformatted(RestoreQuestion().c_str());
     ImGui::Dummy(ImVec2(0, em * 0.5f));
     ImVec2 size(em * 10, 0);
-    bool reset = ImGui::Button("Reset", size);
+    bool reset = ImGui::Button(Translate("Reset").c_str(), size);
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
-    bool cancel = ImGui::Button("Cancel", size) || Pressed(kB);
+    bool cancel = ImGui::Button(Translate("Cancel").c_str(), size) || Pressed(kB);
     if (reset) RestorePage();
     if (reset || cancel) g_confirming = false;
     if (!g_confirming) ImGui::CloseCurrentPopup();
@@ -812,14 +830,15 @@ void DrawConfirm() {
 
 // with the button that does the same while the controller is used
 bool FooterButton(const char* label, const char* button, float width) {
-    std::string text = g_controller ? std::string(label) + " (" + button + ")" : label;
+    std::string text = Translate(label);
+    if (g_controller) text += std::string(" (") + button + ")";
     return ImGui::Button((text + "###" + label).c_str(), ImVec2(width, 0));
 }
 
 // B, X and A press them too. On anything but an option A is that item's own press
 void DrawButtons() {
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(g_hint);
+    ImGui::TextUnformatted(Translate(g_hint).c_str());
     ImGui::SameLine();
     const Tab* tab = GameTab();
     bool settings = !tab || tab->restore;
@@ -836,11 +855,11 @@ void DrawButtons() {
     bool defaults = FooterButton("Defaults", "X", bw);
     if (defaults || Pressed(kX)) g_confirming = true;
     ImGui::SameLine();
-    ImGui::BeginDisabled(!g_display_held);
+    ImGui::BeginDisabled(!Held());
     bool apply = FooterButton("Apply", "A", bw);
     ImGui::EndDisabled();
     if (Pressed(kA) && g_on_option && !asking) apply = true;
-    if (apply && g_display_held) ApplyHeld();
+    if (apply && Held()) Apply();
 }
 
 int PushColors() {
@@ -915,7 +934,7 @@ void DrawPanel() {
         // a controller has its own buttons for the tabs and the footer
         bool rows_only = g_controller;
         DrawShoulders();
-        DrawTitle("SETTINGS");
+        DrawTitle(Translate("SETTINGS").c_str());
         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, rows_only);
         DrawTabs();
         ImGui::PopItemFlag();
@@ -928,6 +947,7 @@ void DrawPanel() {
         if (g_focus_first || off_rows) ImGui::SetKeyboardFocusHere();
         g_focus_first = false;
         if (const Tab* tab = GameTab()) tab->draw();
+        else if (g_settings_page.draw) g_settings_page.draw();
         else DrawRows();
         // past the last row is the first; the keyboard reaches the tabs and the footer there instead
         ImGui::NavMoveRequestTryWrapping(ImGui::GetCurrentWindow(), ImGuiNavMoveFlags_LoopY);
@@ -953,6 +973,10 @@ const Colors& GetColors() { return g_colors; }
 void AddTab(const Tab& tab) { g_tabs.push_back(tab); }
 
 void AddRows(const Rows& rows) { g_game_rows.push_back(rows); }
+
+void SetSettingsPage(const SettingsPage& page) { g_settings_page = page; }
+
+void SetTranslation(std::string (*translate)(std::string_view english)) { g_translate = translate; }
 
 std::vector<MenuRow> SettingsRows() { return ReadRows("", 0); }
 
@@ -992,7 +1016,7 @@ RowBox MeasureRow() {
 void RowLabel(const RowBox& box, const char* label) {
     ImGui::SetCursorPos(ImVec2(box.row_x + ImGui::GetStyle().ItemInnerSpacing.x, box.row_y));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
+    ImGui::TextUnformatted(Translate(label).c_str());
 }
 
 void EndRow(const RowBox& box) {
@@ -1021,7 +1045,7 @@ void Section(const char* title) {
     float em = ImGui::GetFontSize();
     ImGui::Dummy(ImVec2(0, std::round(em * 0.5f)));
     ImGui::PushStyleColor(ImGuiCol_Text, g_colors.heading);
-    ImGui::TextUnformatted(title);
+    ImGui::TextUnformatted(Translate(title).c_str());
     ImGui::PopStyleColor();
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, std::round(em * 0.2f)));
@@ -1045,7 +1069,7 @@ int OptionRow(const char* label, const char* value) {
     ImGui::PushStyleColor(ImGuiCol_Text, text);
     RowLabel(box, label);
     ImGui::PopStyleColor();
-    if (int clicked = ValueBlock(box, value, text, focused)) step = clicked;
+    if (int clicked = ValueBlock(box, Translate(value).c_str(), text, focused)) step = clicked;
     ImGui::PopID();
     EndRow(box);
     return step;
@@ -1075,6 +1099,7 @@ void Toggle() {
     }
     g_open.store(!IsOpen(), std::memory_order_relaxed);
     g_display_held = false;
+    if (g_settings_page.drop) g_settings_page.drop();
 }
 
 void Draw(double fps) {

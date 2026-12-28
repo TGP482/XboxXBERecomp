@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <imgui.h>
@@ -52,6 +53,20 @@ struct Rows {
     void (*restore)();  // on Defaults, may be null
 };
 void AddRows(const Rows& rows);
+
+// A game's own settings page in place of the rows here. The changes it holds wait for Apply, closing the panel drops
+// them
+struct SettingsPage {
+    void (*draw)();
+    void (*restore)();  // the Defaults button
+    bool (*held)();
+    void (*apply)();
+    void (*drop)();
+};
+void SetSettingsPage(const SettingsPage& page);
+
+// the player's language for all the panel's text, rows, tabs and hints included; English without one
+void SetTranslation(std::string (*translate)(std::string_view english));
 
 // The settings page for a game's own options menu, on any thread
 
