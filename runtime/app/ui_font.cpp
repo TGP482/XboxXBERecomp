@@ -49,6 +49,28 @@ uint8_t Coverage(const PictureFont::Letter& l, float x0, float y0, float x1, flo
     return uint8_t(std::min(255.0f, sum / ((x1 - x0) * (y1 - y0)) + 0.5f));
 }
 
+float Ink(const PictureFont::Letter& l, int x, int y) {
+    if (x < 0 || y < 0 || x >= l.right - l.left || y >= l.bottom - l.top) return 0;
+    return float(g_picture.alpha[size_t(l.top + y) * g_picture.width + size_t(l.left + x)]) / 255.0f;
+}
+
+// ink at a point of a letter shown larger than its picture, read between the four pixels around it. The edge is
+// tightened to about a screen pixel, so the letter is neither blocky nor blurry
+uint8_t Enlarged(const PictureFont::Letter& l, float x, float y, float scale) {
+    constexpr float kTighten = 0.8f;
+    float left = std::floor(x - 0.5f);
+    float top = std::floor(y - 0.5f);
+    float across = x - 0.5f - left;
+    float down = y - 0.5f - top;
+    int col = int(left);
+    int row = int(top);
+    float above = std::lerp(Ink(l, col, row), Ink(l, col + 1, row), across);
+    float below = std::lerp(Ink(l, col, row + 1), Ink(l, col + 1, row + 1), across);
+    float ink = std::lerp(above, below, down);
+    ink = (ink - 0.5f) * std::max(1.0f, scale * kTighten) + 0.5f;
+    return uint8_t(std::clamp(ink, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
 // into ImGui's texture, UiLock held
 void DrawLetters(ImFontAtlas& atlas) {
     unsigned char* texels = nullptr;
@@ -62,7 +84,9 @@ void DrawLetters(ImFontAtlas& atlas) {
         for (int y = 0; y < rect.Height; y++) {
             for (int x = 0; x < rect.Width; x++) {
                 float from = float(x) * step - before;
-                uint8_t ink = Coverage(p.letter, from, float(y) * step, from + step, float(y + 1) * step);
+                uint8_t ink;
+                if (p.scale > 1) ink = Enlarged(p.letter, from + step / 2, (float(y) + 0.5f) * step, p.scale);
+                else ink = Coverage(p.letter, from, float(y) * step, from + step, float(y + 1) * step);
                 const uint8_t texel[] = {255, 255, 255, ink};
                 std::memcpy(texels + (size_t(rect.Y + y) * size_t(width) + size_t(rect.X + x)) * 4, texel, 4);
             }
