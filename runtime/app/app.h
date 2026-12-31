@@ -54,6 +54,9 @@ struct Settings {
 Settings& Get();
 void Load();
 void Save();
+// set by core/keys.cpp when the game links it: the settings file's toml::table
+inline void (*g_load_keys)(const void* table) = nullptr;
+inline void (*g_save_keys)(void* table) = nullptr;
 bool GameKeepsPlayers();  // GameInfo::save writes player1 itself: the runtime then leaves the ports alone
 int KeyboardPort();       // the port the settings give the keyboard and mouse, -1 for none
 void LogSettings();  // every setting, as the settings file has them

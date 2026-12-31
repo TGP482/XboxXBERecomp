@@ -142,6 +142,7 @@ void Load() {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
         else *o.value = t[o.key].value_or(*o.value);
     }
+    if (g_load_keys) g_load_keys(&t);
     if (kGame.load) kGame.load(&t);
     if (!GameKeepsPlayers()) LoadPlayers(t, s);
     audio::SetOutputMode(s.audio_output);
@@ -181,6 +182,7 @@ toml::table Table() {
     toml::table game;
     if (kGame.save) kGame.save(&game);
     for (const auto& [key, value] : game) t.insert_or_assign(key, value);
+    if (g_save_keys) g_save_keys(&t);
     return t;
 }
 

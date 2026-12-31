@@ -67,6 +67,7 @@ void SetSettingsPage(const SettingsPage& page);
 
 // the player's language for all the panel's text, rows, tabs and hints included; English without one
 void SetTranslation(std::string (*translate)(std::string_view english));
+std::string Translate(std::string_view text);
 
 // The settings page for a game's own options menu, on any thread
 

@@ -91,7 +91,8 @@ Signatures only store the length and hash of each function, never any library co
 
 ### Input
 - **Controller** - Supports Xbox, PlayStation and Switch controllers through SDL3, with hot plugging and rumble.
-- **Input Devices** - Picks which controller each player uses, or keyboard and mouse when your port supports them.
+- **Mouse and Keyboard** - Basic keyboard and mouse support for any game, with rebindable controls. This is meant to be used until your port has its own support. Once it does, set `.keyboard = true` in `src/common/game_info.cpp` to use that instead.
+- **Input Devices** - Picks which devices each player uses, from the keyboard and mouse and the connected controllers.
 
 ### General
 - **Settings Overlay** - Opened with F10, or Back and Start together on a controller, and lets you change these settings while the game is running. Your port can give it the game's own colours and add its own pages.

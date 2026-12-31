@@ -27,8 +27,10 @@
 #include <imgui_internal.h>
 
 #include "app/app.h"
+#include "app/keys_page.h"
 #include "audio/audio.h"
 #include "core/input.h"
+#include "core/keys.h"
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
 
@@ -45,7 +47,6 @@ SettingsPage g_settings_page{};  // the game's, empty without one
 std::string (*g_translate)(std::string_view) = nullptr;
 const char* g_hint = "";
 
-std::string Translate(std::string_view text) { return g_translate ? g_translate(text) : std::string(text); }
 
 // the settings page being read, and one of its rows stepped, in place of being drawn
 struct Reading {
@@ -378,7 +379,7 @@ void Step(RowId id, int step, Settings& s) {
         case RowId::Player3:
         case RowId::Player4:
             StopMotors();
-            if (kGame.keyboard) StepDevices(s, PlayerOf(id), step);
+            if (kGame.keyboard.has_value()) StepDevices(s, PlayerOf(id), step);
             else StepPlayer(s, PlayerOf(id), step);
             break;
         case RowId::DumpFormat: s.texture_dump_format = uint32_t(Wrap(int(s.texture_dump_format), step, 2)); break;
@@ -398,7 +399,7 @@ std::string RenderText(const Settings& s) {
 }
 
 std::string PlayerText(const Port& p) {
-    bool keyboard = kGame.keyboard && p.keyboard;
+    bool keyboard = kGame.keyboard.has_value() && p.keyboard;
     if (p.pad < 0) return keyboard ? "KEYBOARD" : "NOT CONNECTED";
     std::string name = "CONTROLLER " + std::to_string(p.pad + 1);
     if (keyboard) return "KEYBOARD + " + name;
@@ -978,6 +979,8 @@ void SetSettingsPage(const SettingsPage& page) { g_settings_page = page; }
 
 void SetTranslation(std::string (*translate)(std::string_view english)) { g_translate = translate; }
 
+std::string Translate(std::string_view text) { return g_translate ? g_translate(text) : std::string(text); }
+
 std::vector<MenuRow> SettingsRows() { return ReadRows("", 0); }
 
 void StepSettingsRow(const std::string& label, int step) {
@@ -1098,11 +1101,16 @@ void Toggle() {
         g_show_focus = g_controller.load();
     }
     g_open.store(!IsOpen(), std::memory_order_relaxed);
+    keys::Hold(IsOpen());
     g_display_held = false;
     if (g_settings_page.drop) g_settings_page.drop();
 }
 
 void Draw(double fps) {
+    static bool started = false;
+    if (!std::exchange(started, true) && keys::On()) {
+        AddTab({"MOUSE AND KEYBOARD", DrawKeysPage, RestoreKeysPage});
+    }
     ImGuiIO& io = ImGui::GetIO();
     ReadController();
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
@@ -1119,12 +1127,13 @@ void Draw(double fps) {
 // F10 is a system key, so Windows' menu key handling is kept away from it
 bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     NoteMouseKeyboard(msg, lp);
+    if (keys::Message(msg, wp, lp, result)) return true;
     if (msg == WM_SYSKEYUP && wp == VK_F10) {
         *result = 0;
         return true;
     }
     bool pressed = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lp & (1 << 30));  // bit 30: a held key's repeat
-    if (!pressed || (wp != VK_F10 && !(wp == VK_ESCAPE && IsOpen()))) return false;
+    if (!pressed || (wp != VK_F10 && !(wp == VK_ESCAPE && IsOpen() && !BindingKey()))) return false;
     Switch();
     *result = 0;
     return true;
@@ -1147,6 +1156,7 @@ void Pad(int port, input::Pad& pad) {
         return;
     }
     pad.buttons = uint16_t((pad.buttons & ~open) | Late(p, open));
+    keys::Apply(port, pad);
 }
 
 }  // namespace app::panel

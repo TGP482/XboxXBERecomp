@@ -18,7 +18,7 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 ### Display
 - **Monitor** - Picks the monitor the game shows on, for Fullscreen and Borderless (and where Windowed opens). Lists every connected monitor by its Windows number and desktop resolution.
 - **Display Mode** - Switch between Fullscreen, Borderless and Windowed.
-- **Resolution** - Defaults to your desktop resolution, replacing the original 640x480 resolution.
+- **Resolution** - Lists every mode your monitor reports and defaults to your desktop resolution, replacing the original 640x480 resolution.
 - **Render Resolution** - Renders the game at 20% to 200% of the output resolution, allowing supersampling or downscaling independent of the window size.
 - **V-Sync** - Reduces screen tearing.
 - **HDR Output** - Enables HDR10 output on displays with Windows HDR turned on, detected automatically. Highlights extend up to the display's peak brightness.
@@ -26,21 +26,23 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 - **Colour Blind Mode** - Adjusts the colours for Protanopia, Deuteranopia or Tritanopia.
 
 ### Graphics
-- **Renderer** - Choose between DirectX 12, DirectX 11 and Vulkan.
+- **Renderer** - Choose between DirectX 12, DirectX 11 and Vulkan, which can be switched while the game is running.
 - **Multisample Antialiasing (MSAA)** - Enables 2x, 4x or 8x MSAA to smooth jagged edges while preserving a sharp image.
 - **Anisotropic Filtering** - Forces the selected anisotropic filtering level on all textures.
 
 ### Textures
-- **Texture Replacement** - Replaces the game's textures with the .dds or .png images in the textures\replacement folder beside the exe.
-- **Texture Dumping** - Saves every texture the game uses into the textures\dumps folder beside the exe.
+- **Texture Replacement** - Replaces the game's textures with the `.dds` or `.png` images in the `textures\replacement` folder beside the exe.
+- **Texture Dumping** - Saves every texture the game uses into the `textures\dumps` folder beside the exe as you play.
 - **Dump Format** - Choose between PNG or DDS, which keeps the original compression and mipmaps.
 
 ### Input
-- **Controller** - Controller with SDL3 support.
+- **Mouse and Keyboard** - Basic keyboard and mouse support with rebindable controls.
+- **Controller** - Supports Xbox, PlayStation and Switch controllers through SDL3, with hot plugging and rumble.
+- **Input Devices** - Picks which devices each player uses, from the keyboard and mouse and the connected controllers.
 
 ### General
 - **Pause On Focus Loss** - Pauses the game and its sound while the window is in the background or minimized.
-- **Audio Mode** - Plays in 5.1 surround, stereo or mono, picked automatically by default.
+- **Audio Mode** - Choose between Automatic, which follows your speakers, Mono, Stereo and 5.1 Surround.
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
@@ -50,7 +52,13 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 ### Minimum
 - **OS**
   - Windows 10 64-bit
-- **GPU** with support for Direct3D 12, Direct3D 11 or Vulkan 1.3
+- **CPU** with support for SSE4.2 and POPCNT
+  - Intel Nehalem (Intel Core 1st Generation)
+  - AMD Bulldozer (AMD FX series)
+- **GPU** with support for Direct3D 11, Direct3D 12 or Vulkan 1.3
+  - NVIDIA GeForce GT 630 (Kepler)
+  - AMD Radeon HD 7750
+  - Intel HD Graphics 510 (Skylake)
 
 ## Building
 
@@ -59,6 +67,9 @@ Clone this repository using [Git](https://git-scm.com/).
 
 ### 2. Add the Required Game Files
 Place your extracted game data files in the `assets` folder. `default.xbe` must be there, with the game's folders beside it.
+
+> [!NOTE]
+> Building does not support the ISO format, so the files must be extracted. ISOs only work for playing.
 
 ### 3. Install Dependencies
 Install Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows** (`build.bat` offers to add the last two).
@@ -70,4 +81,4 @@ Run `build.bat`. The first build recompiles the game and takes a while. The exe 
 
 - [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp), the recompiler and runtime this is built on.
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the overridable function layout and instruction hooks.
-- [Zydis](https://github.com/zyantific/zydis) for decoding x86 instructions, [toml++](https://github.com/marzer/tomlplusplus) for the configs, [Dear ImGui](https://github.com/ocornut/imgui) for the settings overlay and [SDL](https://github.com/libsdl-org/SDL) for the window, input and controllers.
+- [Zydis](https://github.com/zyantific/zydis) for decoding x86 instructions, [toml++](https://github.com/marzer/tomlplusplus) for the configs, [Dear ImGui](https://github.com/ocornut/imgui) for the settings overlay and [SDL](https://github.com/libsdl-org/SDL) for controllers.
