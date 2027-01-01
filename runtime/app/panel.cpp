@@ -904,19 +904,26 @@ void DrawTitle(const char* title) {
 void DrawShoulders() {
     if (PageCount() < 2 || !g_controller) return;
     float left = ImGui::GetCursorPosX();
-    float right = left + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("RB").x;
+    float right = left + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("(RB)").x;
     float y = ImGui::GetCursorPosY();
-    ImGui::TextUnformatted("LB");
+    ImGui::TextUnformatted("(LB)");
     ImGui::SetCursorPos(ImVec2(right, y));
-    ImGui::TextUnformatted("RB");
+    ImGui::TextUnformatted("(RB)");
     ImGui::SetCursorPos(ImVec2(left, y));
 }
 
-// the first row brings the heading above it into view
-void ShowTopHeading() {
-    const ImGuiWindow* rows = ImGui::GetCurrentWindow();
-    bool moved = ImGui::GetCurrentContext()->NavJustMovedToId && ImGui::IsWindowFocused();
-    if (moved && rows->NavRectRel[ImGuiNavLayer_Main].Min.y < ImGui::GetFontSize() * 3) ImGui::SetScrollY(0);
+// a page starts at its top, and the first row brings the heading above it into view. Before the rows are drawn, or they
+// show where they were for a frame
+void UpdateScroll() {
+    static int shown = 0;
+    bool turned = std::exchange(shown, g_page) != g_page;
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiWindow* rows = g.NavWindow;
+    bool focused = rows && (rows->Flags & ImGuiWindowFlags_ChildWindow) &&
+                   rows->ParentWindow == ImGui::GetCurrentWindow();
+    bool first = focused && g.NavJustMovedToId &&
+                 rows->NavRectRel[ImGuiNavLayer_Main].Min.y < ImGui::GetFontSize() * 3;
+    if (turned || g_focus_first || first) ImGui::SetNextWindowScroll(ImVec2(-1, 0));
 }
 
 void DrawPanel() {
@@ -940,7 +947,12 @@ void DrawPanel() {
         DrawTabs();
         ImGui::PopItemFlag();
         float footer = ImGui::GetFrameHeightWithSpacing() + em;
+        UpdateScroll();
         ImGui::BeginChild("##rows", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
+        // a page too short to scroll keeps the scrollbar's room, so the rows are as wide on every page
+        ImGuiWindow* rows = ImGui::GetCurrentWindow();
+        if (!rows->ScrollbarY) rows->ContentRegionRect.Max.x -= ImGui::GetStyle().ScrollbarSize;
+        rows->WorkRect.Max.x = rows->ContentRegionRect.Max.x;
         g_hint = "";
         g_on_option = false;
         g_hidden_focus = false;
@@ -952,7 +964,6 @@ void DrawPanel() {
         else DrawRows();
         // past the last row is the first; the keyboard reaches the tabs and the footer there instead
         ImGui::NavMoveRequestTryWrapping(ImGui::GetCurrentWindow(), ImGuiNavMoveFlags_LoopY);
-        ShowTopHeading();
         ImGui::EndChild();
         ImGui::Separator();
         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, rows_only);
