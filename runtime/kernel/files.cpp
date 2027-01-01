@@ -321,6 +321,15 @@ bool ReadGameFile(const std::string& xbox_path, std::vector<uint8_t>& out) {
     return true;
 }
 
+bool ReadGameFile(const std::string& xbox_path, uint64_t at, uint32_t size, std::vector<uint8_t>& out) {
+    Target t = Resolve(xbox_path, 0);
+    out.resize(size);
+    if (t.disc) return t.entry && !t.entry->dir && MountedDisc()->Read(*t.entry, at, out.data(), size) == size;
+    std::ifstream f(t.host, std::ios::binary);
+    f.seekg(std::streamoff(at));
+    return bool(f.read(reinterpret_cast<char*>(out.data()), std::streamsize(size)));
+}
+
 // FILE_WRITE_DATA, FILE_APPEND_DATA, MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_WRITE
 constexpr uint32_t kWriteAccess = 0x2 | 0x4 | 0x02000000 | 0x10000000 | 0x40000000;
 
