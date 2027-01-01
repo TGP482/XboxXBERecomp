@@ -67,7 +67,11 @@ echo.
 if defined CI exit /b 0
 choice /c YN /n /m "  Play now? [Y/N] "
 if errorlevel 2 (pause & exit /b 0)
-start "" /wait /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
+start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
+rem a game can start its exe again to load a level, this waits for the last one
+:playing
+timeout /t 2 /nobreak >nul
+tasklist /nh /fo csv /fi "imagename eq %GAME_EXE%.exe" | findstr /i /c:"%GAME_EXE%.exe" >nul && goto :playing
 rem the configure step adds the pipelines the game recorded to config\pipelines.txt
 if not exist "%OUT%\missed.txt" (cmake --preset release >nul & exit /b 0)
 rem left by the game when it reaches code the recompiler missed, the configure step takes it
