@@ -408,6 +408,16 @@ std::string TexUv(const TexInfo& t, int i, const std::string& uv) {
     return n + F(" + rtshift[%d] * (", i) + step + ")";
 }
 
+// moves stage i's coordinates by the signed du dv in stage from, through matrix m
+std::string BumpCoords(int i, uint32_t from, int m) {
+    std::string s = F("float2 duv%d = sbyte(t%u.bgr, 0, 256, 127).xy;\n", i, from);
+    return s + F("tc%d.xy += float2(dot(bumpmat[%d].xz, duv%d), dot(bumpmat[%d].yw, duv%d));\n", i, m, i, m, i);
+}
+
+std::string BumpLuminance(int i, uint32_t from, int m) {
+    return F("t%d *= bumplum[%d].x * t%u.r + bumplum[%d].y;\n", i, m, from, m);
+}
+
 // texture shader stage i, per its mode
 std::string TexFetch(const PixelKey& k, int i) {
     uint32_t mode = (k.tex_modes >> (i * 5)) & 0x1F;
@@ -460,9 +470,8 @@ std::string TexFetch(const PixelKey& k, int i) {
             return s;
         case 6:
         case 7:  // bump env map: signed du dv through the 2x2 matrix, 7 scales by luminance
-            s = F("float2 duv%d = sbyte(t%u.bgr, 0, 256, 127).xy;\n", i, in);
-            s += put(sample2(F("%s.xy + float2(dot(bumpmat[%d].xz, duv%d), dot(bumpmat[%d].yw, duv%d))", q, i, i, i, i)));
-            if (mode == 7) s += F("t%d *= bumplum[%d].x * t%u.r + bumplum[%d].y;\n", i, i, in, i);
+            s = BumpCoords(i, in, i) + put(sample2(tc + ".xy"));
+            if (mode == 7) s += BumpLuminance(i, in, i);
             return s;
         case 9: return dp(i, i, dm, in) + put(sample2(F("float2(dp%d, dp%d)", i - 1, i)));
         case 0xA:
@@ -951,7 +960,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
         s += "    float4 ip = float4(" + v(0, "float4(0,0,0,1)") + ".xyz, 1);\n";
         s += "    precise float4 cp = mul(ip, wvp);\n";
         s += "    float3 vp = mul(ip, wv).xyz;\n";
-        s += "    float3 vn = mul(float4(" + v(2, "float4(0,0,0,0)") + ".xyz, 0), wvn).xyz;\n";
+        s += "    float3 vn = mul(float4(" + v(2, "attr[2]") + ".xyz, 0), wvn).xyz;\n";
         if (f.light & 8) s += "    vn = dot(vn, vn) > 0 ? normalize(vn) : vn;\n";
     }
     if (lit) {
@@ -1110,7 +1119,12 @@ std::string PixelHlsl(const PixelKey& k) {
             const uint32_t* f = k.ff[i];
             if (f[0] <= 1) break;
             const TexInfo& t = k.tex[i];
-            std::string uv = TexUv(t, i, (k.proj >> i) & 1 ? F("tc%d.xy / tc%d.w", i, i) : F("tc%d.xy", i));
+            // D3D sets a bump matrix on the stage that holds du dv, the one before the stage it moves
+            uint32_t before = i ? k.ff[i - 1][0] : 0;
+            bool bumped = t.kind && before >= kTopBumpEnvMap;
+            if (bumped) body += BumpCoords(i, i - 1, i - 1);
+            bool projected = (k.proj >> i) & 1 && !bumped;
+            std::string uv = TexUv(t, i, projected ? F("tc%d.xy / tc%d.w", i, i) : F("tc%d.xy", i));
             std::string cube;
             if (t.shadow)
                 body += F("float4 t%d = shadow(tex%d, smp%d, ", i, i, i) + TexUv(t, i, F("tc%d.xy / tc%d.w", i, i)) +
@@ -1123,6 +1137,7 @@ std::string PixelHlsl(const PixelKey& k) {
             else body += F("float4 t%d = float4(1,1,1,1);\n", i);
             body += Hooks().Fetched(t, i);
             body += UnflipSigns(t, i);
+            if (bumped && before == kTopBumpEnvMapLuminance) body += BumpLuminance(i, i - 1, i - 1);
             if ((k.cutout >> i) & 1) body += F("if (t%d.a > 0) t%d.rgb /= t%d.a;\n", i, i, i);
             if ((k.alphakill >> i) & 1) body += F("if (t%d.a == 0) discard;\n", i);
             const char* dst = f[8] == 5 ? "tmp" : "cur";

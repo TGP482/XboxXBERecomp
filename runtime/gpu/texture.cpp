@@ -314,7 +314,12 @@ bool Describe(uint32_t header, TextureDesc& d) {
 bool DescribeStage(const State& s, int stage, TextureDesc& d) {
     uint32_t header = s.textures[size_t(stage)];
     if (!header || !Describe(header, d)) return false;
-    if (Format(d.format).host == Host::BGRA8) d.sign = s.tss[size_t(stage)][kTssColorSign] >> 28;
+    if (Format(d.format).host == Host::BGRA8) {
+        const auto& t = s.tss[size_t(stage)];
+        constexpr uint32_t kGreenBlue = 0xC;
+        // the library ignores COLORSIGN on a bump stage and reads du and dv signed
+        d.sign = t[kTssColorOp] >= kTopBumpEnvMap ? kGreenBlue : t[kTssColorSign] >> 28;
+    }
     return true;
 }
 

@@ -125,6 +125,10 @@ enum : uint32_t {
     kTssBumpEnvLScale, kTssBumpEnvLOffset, kTssTexCoordIndex, kTssBorderColor, kTssColorKeyColor, kTssCount = 32
 };
 
+// D3DTOP values that bend the next stage's coordinates
+constexpr uint32_t kTopBumpEnvMap = 25;
+constexpr uint32_t kTopBumpEnvMapLuminance = 26;
+
 struct VertexShader {
     uint32_t handle = 0;       // guest handle, record address | 1
     std::vector<uint32_t> decl;
