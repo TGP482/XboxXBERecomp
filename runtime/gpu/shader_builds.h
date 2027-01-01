@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -22,6 +23,9 @@ namespace gpu {
 
 // longest a frame missing draws keeps the last whole frame on screen
 constexpr auto kHoldMax = std::chrono::milliseconds(200);
+
+// shadercache\<exe><suffix> beside the executable, its folder made
+std::filesystem::path CacheFile(const wchar_t* suffix);
 
 // runs job on a build thread
 void PostBuild(std::function<void()> job);

@@ -18,6 +18,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -29,6 +30,7 @@
 #include "core/log.h"
 #include "gpu/backend_common.h"
 #include "gpu/capture.h"
+#include "gpu/pipeline_list.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
 #include "gpu/spirv.h"
@@ -883,6 +885,7 @@ private:
     std::vector<std::pair<uint64_t, VkPipeline>> built_;  // under built_lock_
     std::atomic<bool> built_ready_{false};
     bool unfinished_ = false;  // this frame skipped a draw
+    bool new_pipeline_ = false;  // for RecordPipeline
     std::chrono::steady_clock::time_point shown_t_{};  // the last frame shown
     std::unordered_map<uint64_t, VkPipeline> pass_pipelines_;  // null when a pass's shaders failed
     std::unordered_map<uint64_t, VkSampler> samplers_;
@@ -1276,12 +1279,7 @@ bool VulkanBackend::CreateLayouts() {
 
 // shadercache beside the exe, one file per exe; without one every pipeline is made from nothing
 void VulkanBackend::OpenPipelineCache() {
-    std::error_code ec;
-    std::filesystem::path dir = app::ExeDir() / "shadercache";
-    std::filesystem::create_directories(dir, ec);
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    cache_file_ = dir / (std::filesystem::path(exe).stem().wstring() + L"_vulkan.bin");
+    cache_file_ = CacheFile(L"_vulkan.bin");
     std::vector<uint8_t> data;
     if (FILE* f = _wfopen(cache_file_.c_str(), L"rb")) {
         std::fseek(f, 0, SEEK_END);
@@ -2730,12 +2728,14 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
     }
     PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
+    new_pipeline_ = true;
     return pipelines_[h] = CreatePipeline(k);
 }
 
 void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
     if (!building_.insert(hash).second) return;
+    new_pipeline_ = true;
     PostBuild([this, k, hash] {
         VkPipeline p = CreatePipeline(k);
         std::lock_guard lock(built_lock_);
@@ -3094,6 +3094,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
     // a quad is a picture or a pass over the screen: left out it shows what lies under it, so it waits
     VkPipeline pipeline = EnsurePipeline(k, count <= kQuadVertices);
+    if (std::exchange(new_pipeline_, false)) {
+        RecordPipeline({s, a, sh, pk, k, bound_rt_, bound_ds_, {guest_w_, guest_h_}});
+    }
     if (!pipeline) return skip("shader or pipeline failed");
 
     // constants, texture views and samplers, then the draw in its targets' instance

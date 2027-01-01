@@ -44,6 +44,26 @@ if(EXISTS ${CMAKE_BINARY_DIR}/missed.txt)
     file(REMOVE ${CMAKE_BINARY_DIR}/missed.txt)
 endif()
 
+# pipelines the last runs drew with (runtime/gpu/pipeline_list.h): config/pipelines.txt takes the new ones
+file(GLOB recorded ${CMAKE_BINARY_DIR}/shadercache/*_pipelines.txt)
+if(recorded)
+    set(pipelines ${CMAKE_CURRENT_SOURCE_DIR}/config/pipelines.txt)
+    set(known)
+    if(EXISTS ${pipelines})
+        file(STRINGS ${pipelines} known)
+    endif()
+    set(lines ${known})
+    foreach(path IN LISTS recorded)
+        file(STRINGS ${path} more)
+        list(APPEND lines ${more})
+    endforeach()
+    list(REMOVE_DUPLICATES lines)
+    if(NOT lines STREQUAL known)
+        list(JOIN lines "\n" lines)
+        file(WRITE ${pipelines} "${lines}\n")
+    endif()
+endif()
+
 # What the game needs to build its code on the player's PC (runtime/app/game_code.cpp), beside the executables: the
 # recompiler, clang and lld from the toolchain building this, the game's configs, the XDK layouts they include and the
 # headers the generated code includes

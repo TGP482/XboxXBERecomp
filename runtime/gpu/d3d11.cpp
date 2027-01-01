@@ -23,6 +23,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -34,6 +35,7 @@
 #include "core/log.h"
 #include "gpu/backend_common.h"
 #include "gpu/capture.h"
+#include "gpu/pipeline_list.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
 #include "gpu/texturedumper.h"
@@ -501,6 +503,7 @@ private:
     // async shaders: a draw whose shaders are on the build threads is skipped until they are back
     std::unordered_set<uint64_t> building_;  // by programs_' key
     bool unfinished_ = false;                // this frame skipped a draw
+    bool new_pipeline_ = false;              // for RecordPipeline
     std::chrono::steady_clock::time_point shown_t_{};  // the last frame shown
     std::unordered_map<uint64_t, States> states_;     // by StateKey
     std::unordered_map<uint64_t, Samplers> samplers_;
@@ -1698,6 +1701,7 @@ const Program* D3D11Backend::EnsureProgram(const PsoKey& k, bool wait) {
     }
     PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
+    new_pipeline_ = true;
     Program& p = programs_[key];
     ID3DBlob* vs = shaders_.Code(k.vs);
     ID3DBlob* ps = shaders_.Code(k.ps);
@@ -1737,6 +1741,7 @@ const States& D3D11Backend::EnsureStates(const PsoKey& k) {
     auto it = states_.find(key);
     if (it != states_.end()) return it->second;
     if (states_.size() >= kStateObjectsMax) states_.clear();
+    new_pipeline_ = true;
     States& st = states_[key];
     D3D11_BLEND_DESC bd{};
     auto& b = bd.RenderTarget[0];
@@ -2018,6 +2023,9 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // a quad is a picture or a pass over the screen: left out it shows what lies under it, so it waits
     if (!BindProgram(k, count <= kQuadVertices)) return skip("shader failed");
     ApplyStates(s, k, stencil_ref);
+    if (std::exchange(new_pipeline_, false)) {
+        RecordPipeline({s, a, sh, pk, k, bound_rt_, bound_ds_, {guest_w_, guest_h_}});
+    }
 
     // constants, texture views and samplers, viewport and scissor
     GuestExtent size;

@@ -68,8 +68,9 @@ if defined CI exit /b 0
 choice /c YN /n /m "  Play now? [Y/N] "
 if errorlevel 2 (pause & exit /b 0)
 start "" /wait /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
+rem the configure step adds the pipelines the game recorded to config\pipelines.txt
+if not exist "%OUT%\missed.txt" (cmake --preset release >nul & exit /b 0)
 rem left by the game when it reaches code the recompiler missed, the configure step takes it
-if not exist "%OUT%\missed.txt" exit /b 0
 echo.
 echo   The game reached code the recompiler missed. Building again with it.
 echo.

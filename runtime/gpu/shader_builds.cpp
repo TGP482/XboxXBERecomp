@@ -96,13 +96,7 @@ size_t ReadRecords(const std::vector<uint8_t>& file, std::unordered_map<uint64_t
 }
 
 void OpenSavedCode(SavedCode& saved) {
-    std::error_code ec;
-    std::filesystem::path dir = app::ExeDir() / "shadercache";
-    std::filesystem::create_directories(dir, ec);
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::filesystem::path path = dir / (std::filesystem::path(exe).stem().wstring() + L"_shaders.bin");
-
+    std::filesystem::path path = CacheFile(L"_shaders.bin");
     std::vector<uint8_t> file;
     if (std::ifstream f{path, std::ios::binary | std::ios::ate}) {
         file.resize(size_t(f.tellg()));
@@ -110,6 +104,7 @@ void OpenSavedCode(SavedCode& saved) {
         if (!f.read(reinterpret_cast<char*>(file.data()), std::streamsize(file.size()))) file.clear();
     }
     size_t good = ReadRecords(file, saved.code);
+    std::error_code ec;
     if (good < file.size()) std::filesystem::resize_file(path, good, ec);
 
     // append access only, so a second copy of the game can add to the same file
@@ -151,6 +146,15 @@ void Save(uint64_t hash, ID3DBlob* code) {
 }
 
 }  // namespace
+
+std::filesystem::path CacheFile(const wchar_t* suffix) {
+    std::error_code ec;
+    std::filesystem::path dir = app::ExeDir() / "shadercache";
+    std::filesystem::create_directories(dir, ec);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return dir / (std::filesystem::path(exe).stem().wstring() + suffix);
+}
 
 void PostBuild(std::function<void()> job) {
     Pool& p = Builds();
