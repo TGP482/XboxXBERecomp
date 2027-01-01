@@ -1312,10 +1312,8 @@ void D3D11Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawSh
         sh.vh = vit->second;
         return;
     }
-    std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
-    if (sh.quad) src = QuadHlsl(std::move(src));
     g_perf.shaders++;
-    sh.vh = shaders_.Register(std::move(src), "main", "vs_5_0");
+    sh.vh = shaders_.Register(VertexSource(s, a, sh), "main", "vs_5_0");
     shader_src_[sh.vkey] = sh.vh;
 }
 

@@ -2,8 +2,12 @@
 // The pipelines a game draws with, as lines of text: config\pipelines.txt in the game's repo. Its vertex programs and
 // pixel shaders are named by hash only, and the player's settings are left out.
 #include <cstdint>
+#include <memory>
+#include <vector>
 
+#include "app/app.h"
 #include "gpu/backend_common.h"
+#include "gpu/shader_builds.h"
 
 namespace gpu {
 
@@ -47,5 +51,21 @@ struct DrawnPipeline {
 // writes a new pipeline to shadercache\<exe>_pipelines.txt, which the next build adds to the list. Render thread, before
 // the draw changes its targets
 void RecordPipeline(const DrawnPipeline& d);
+
+// the list as one renderer draws it. Shaders the xbe doesn't hold are left out, and the pipelines that need them
+struct PipelineList {
+    app::Renderer renderer;
+    std::unique_ptr<ShaderBuilds> builds;
+    std::vector<uint64_t> unbuilt;          // in builds, no earlier run compiled them
+    std::vector<PipelineRecipe> pipelines;  // vs and ps: source hashes
+};
+PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>& xbe);
+
+// kept from the start for the renderer, which gets none when it isn't the one the list was read for
+void KeepPipelines(PipelineList list);
+const std::vector<PipelineRecipe>& ListedPipelines(app::Renderer renderer);
+
+// the key a draw has under these settings
+PsoKey HostKey(const PipelineRecipe& r, float scale, uint32_t msaa);
 
 }  // namespace gpu

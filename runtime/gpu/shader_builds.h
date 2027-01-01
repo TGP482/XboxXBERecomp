@@ -27,8 +27,8 @@ constexpr auto kHoldMax = std::chrono::milliseconds(200);
 // shadercache\<exe><suffix> beside the executable, its folder made
 std::filesystem::path CacheFile(const wchar_t* suffix);
 
-// runs job on a build thread
-void PostBuild(std::function<void()> job);
+// runs job on a build thread; background: once no other job waits
+void PostBuild(std::function<void()> job, bool background = false);
 // drops the jobs not started and waits for the running ones, before the renderer they reach goes
 void DropBuilds();
 
@@ -43,6 +43,7 @@ public:
     uint64_t Register(std::string src, const char* entry, const char* profile);
     ID3DBlob* Code(uint64_t hash);  // null when it does not compile, the errors logged once
     bool Ready(uint64_t hash);      // Code returns at once
+    bool AddSaved(uint64_t hash);   // registers a shader shadercache has, without its source; false when it has none
 
 private:
     static Microsoft::WRL::ComPtr<ID3DBlob> CompileDxbc(const std::string& src, const std::string& entry,

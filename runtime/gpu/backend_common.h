@@ -315,6 +315,8 @@ bool QuadsOneByOne(const State& s, uint32_t prim, uint32_t count);
 void EnsureProgramHash(const State& s);
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh);
+// VertexHlsl as the renderers compile it: with reversed depth, and a quad's edges
+std::string VertexSource(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string SpriteHlsl();
 void KeyBlend(const State& s, PsoKey& k);
 // an unblended draw with no pixel shader or depth test

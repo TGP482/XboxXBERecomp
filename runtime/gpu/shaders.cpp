@@ -690,6 +690,18 @@ bool CutsOutDxt1(const State& s, int stage) {
 
 }  // namespace
 
+void SetTextureModes(PixelKey& k, uint32_t modes) {
+    k.tex_modes = 0;
+    for (int i = 0; i < 4; i++) {
+        uint32_t m = (modes >> (i * 5)) & 0x1F;
+        const TexInfo& t = k.tex[i];
+        if (!t.kind && m != 4 && m != 5 && m != 0xA && m != 0x11) m = 0;
+        else if (m >= 1 && m <= 3) m = t.kind == kTexCube ? 3 : (t.kind == kTex3D || t.shadow) ? 2 : 1;
+        else if (m == 0xD || m == 0xE) m = t.kind == kTexCube ? 0xE : 0xD;
+        k.tex_modes |= m << (i * 5);
+    }
+}
+
 PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     PixelKey k;
     std::memset(&k, 0, sizeof(k));
@@ -715,16 +727,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
         }
         k.final_abcd = reg(kMPsFinalAbcd);
         k.final_efg = reg(kMPsFinalEfgh);
-        // the stage modes follow the bound textures, as D3D's lazy shader stage setup does
-        uint32_t modes = s.rs[kRsPsTextureModes];
-        for (int i = 0; i < 4; i++) {
-            uint32_t m = (modes >> (i * 5)) & 0x1F;
-            const TexInfo& t = tex[i];
-            if (!t.kind && m != 4 && m != 5 && m != 0xA && m != 0x11) m = 0;
-            else if (m >= 1 && m <= 3) m = t.kind == kTexCube ? 3 : (t.kind == kTex3D || t.shadow) ? 2 : 1;
-            else if (m == 0xD || m == 0xE) m = t.kind == kTexCube ? 0xE : 0xD;
-            k.tex_modes |= m << (i * 5);
-        }
+        SetTextureModes(k, s.rs[kRsPsTextureModes]);
         k.dot_mapping = reg(kMPsDotMapping);
         k.input_texture = reg(kMPsInputTexture);
         k.compare_mode = reg(kMPsCompareMode);

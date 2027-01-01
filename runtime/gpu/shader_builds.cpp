@@ -25,6 +25,7 @@ struct Pool {
     std::condition_variable wake;
     std::condition_variable idle;  // running fell to 0
     std::deque<std::function<void()>> jobs;
+    std::deque<std::function<void()>> background;
     bool started = false;
     int running = 0;
 };
@@ -41,9 +42,10 @@ void Run() {
         std::function<void()> job;
         {
             std::unique_lock lock(p.lock);
-            p.wake.wait(lock, [&] { return !p.jobs.empty(); });
-            job = std::move(p.jobs.front());
-            p.jobs.pop_front();
+            p.wake.wait(lock, [&] { return !p.jobs.empty() || !p.background.empty(); });
+            auto& from = p.jobs.empty() ? p.background : p.jobs;
+            job = std::move(from.front());
+            from.pop_front();
             p.running++;
         }
         job();
@@ -156,11 +158,11 @@ std::filesystem::path CacheFile(const wchar_t* suffix) {
     return dir / (std::filesystem::path(exe).stem().wstring() + suffix);
 }
 
-void PostBuild(std::function<void()> job) {
+void PostBuild(std::function<void()> job, bool background) {
     Pool& p = Builds();
     {
         std::lock_guard lock(p.lock);
-        p.jobs.push_back(std::move(job));
+        (background ? p.background : p.jobs).push_back(std::move(job));
         if (!p.started) StartThreads();
         p.started = true;
     }
@@ -171,6 +173,7 @@ void DropBuilds() {
     Pool& p = Builds();
     std::unique_lock lock(p.lock);
     p.jobs.clear();
+    p.background.clear();
     p.idle.wait(lock, [&] { return p.running == 0; });
 }
 
@@ -208,6 +211,18 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* 
 bool ShaderBuilds::Ready(uint64_t hash) {
     std::lock_guard lock(lock_);
     return shaders_[hash].state == State::Done;
+}
+
+bool ShaderBuilds::AddSaved(uint64_t hash) {
+    ComPtr<ID3DBlob> code = FindSaved(hash);
+    if (!code) return false;
+    std::lock_guard lock(lock_);
+    auto [it, fresh] = shaders_.try_emplace(hash);
+    if (fresh) {
+        it->second.code = std::move(code);
+        it->second.state = State::Done;
+    }
+    return true;
 }
 
 ID3DBlob* ShaderBuilds::Code(uint64_t hash) {

@@ -43,6 +43,8 @@ struct PixelKey {
 uint64_t Hash(const void* p, size_t n, uint64_t h = 1469598103934665603ull);
 
 PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
+// the title's D3DRS_PSTEXTUREMODES, following the textures in k.tex as D3D's lazy shader stage setup does
+void SetTextureModes(PixelKey& k, uint32_t modes);
 
 // vertex program microcode to HLSL, regs is the bit mask of v registers the draw supplies
 // decode: VertexDecode per register, 4 bits each, for elements the input assembler hands over raw

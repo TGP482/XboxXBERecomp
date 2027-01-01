@@ -1,17 +1,25 @@
 #include "gpu/pipeline_list.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "core/log.h"
-#include "gpu/shader_builds.h"
+#include "gpu/spirv.h"
+
+extern const char kPipelineList[];  // config\pipelines.txt, written by CMake
 
 namespace gpu {
 
@@ -42,6 +50,21 @@ std::string Line(const char* kind, const T& recipe) {
         line += word;
     }
     return line;
+}
+
+// Line's recipe back; words past its end are 0
+template <class T>
+T ReadRecipe(const std::string& line) {
+    uint32_t words[sizeof(T) / 4] = {};
+    const char* p = line.c_str() + std::strlen(kVertexLine);
+    for (uint32_t& word : words) {
+        char* end;
+        word = std::strtoul(p, &end, 16);
+        p = end;
+    }
+    T recipe;
+    std::memcpy(&recipe, words, sizeof(T));
+    return recipe;
 }
 
 struct RecordedLines {
@@ -93,7 +116,207 @@ float ConsoleSlope(const DrawnPipeline& d) {
     return k.zslope;
 }
 
+uint32_t WordAt(const std::vector<uint8_t>& data, size_t at) {
+    uint32_t word;
+    std::memcpy(&word, &data[at], sizeof(word));
+    return word;
+}
+
+// the xbe's vertex programs among wanted, by VertexShader::hash
+std::unordered_map<uint64_t, std::vector<uint32_t>> FindPrograms(const std::vector<uint8_t>& xbe,
+                                                                 const std::unordered_set<uint64_t>& wanted) {
+    constexpr uint32_t kVertexProgram = 0x2078;  // the header's low half, the instruction count is above it
+    constexpr uint32_t kMaxInstructions = 136;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> found;
+    for (size_t at = 0; at + 4 <= xbe.size(); at += 4) {
+        uint32_t header = WordAt(xbe, at);
+        uint32_t count = header >> 16;
+        if ((header & 0xFFFF) != kVertexProgram || !count || count > kMaxInstructions) continue;
+        size_t bytes = size_t(count) * 16;
+        if (bytes > xbe.size() - at - 4) continue;
+        uint64_t hash = Hash(&xbe[at + 4], bytes) | 1;
+        if (!wanted.contains(hash)) continue;
+        std::vector<uint32_t>& program = found[hash];
+        program.resize(bytes / 4);
+        std::memcpy(program.data(), &xbe[at + 4], bytes);
+    }
+    return found;
+}
+
+// D3DPIXELSHADERDEF, in words
+constexpr size_t kDefWords = 60;
+constexpr size_t kDefAlphaInputs = 0;
+constexpr size_t kDefFinalAbcd = 8;
+constexpr size_t kDefFinalEfg = 9;
+constexpr size_t kDefAlphaOutputs = 26;
+constexpr size_t kDefRgbInputs = 34;
+constexpr size_t kDefCompareMode = 42;
+constexpr size_t kDefRgbOutputs = 45;
+constexpr size_t kDefCombinerCount = 53;
+constexpr size_t kDefTextureModes = 54;
+constexpr size_t kDefDotMapping = 55;
+constexpr size_t kDefInputTexture = 56;
+
+// as MakePixelKey reads them from the registers, the texture modes as they are
+PixelKey ReadCombiners(const std::vector<uint8_t>& xbe, size_t at) {
+    auto word = [&](size_t i) { return WordAt(xbe, at + i * 4); };
+    PixelKey k;
+    k.count = word(kDefCombinerCount);
+    for (uint32_t i = 0; i < std::min<uint32_t>(k.count & 0xFF, 8); i++) {
+        k.a_in[i] = word(kDefAlphaInputs + i);
+        k.a_out[i] = word(kDefAlphaOutputs + i);
+        k.rgb_in[i] = word(kDefRgbInputs + i);
+        k.rgb_out[i] = word(kDefRgbOutputs + i);
+    }
+    k.final_abcd = word(kDefFinalAbcd);
+    k.final_efg = word(kDefFinalEfg);
+    k.tex_modes = word(kDefTextureModes);
+    k.dot_mapping = word(kDefDotMapping);
+    k.input_texture = word(kDefInputTexture);
+    k.compare_mode = word(kDefCompareMode);
+    return k;
+}
+
+// the xbe's pixel shaders among wanted, by CombinerHash. A definition has no header, so each word may start one
+std::unordered_map<uint64_t, PixelKey> FindCombiners(const std::vector<uint8_t>& xbe,
+                                                     const std::unordered_set<uint64_t>& wanted) {
+    constexpr uint32_t kCountFlags = 0x11100;  // PS_COMBINERCOUNT's, above 1 to 8 stages
+    constexpr uint32_t kTextureModeBits = 20;
+    std::unordered_map<uint64_t, PixelKey> found;
+    for (size_t at = 0; at + kDefWords * 4 <= xbe.size(); at += 4) {
+        uint32_t stages = WordAt(xbe, at + kDefCombinerCount * 4) & ~kCountFlags;
+        if (!stages || stages > 8 || WordAt(xbe, at + kDefTextureModes * 4) >> kTextureModeBits) continue;
+        PixelKey k = ReadCombiners(xbe, at);
+        uint64_t hash = CombinerHash(k, k.tex_modes);
+        if (wanted.contains(hash)) found.emplace(hash, k);
+    }
+    return found;
+}
+
+// config\pipelines.txt's recipes, shaders by the hash the draws name them by
+struct ListedRecipes {
+    std::unordered_map<uint64_t, VertexRecipe> vertex;
+    std::unordered_map<uint64_t, PixelRecipe> pixel;
+    std::vector<PipelineRecipe> draws;
+};
+
+ListedRecipes ReadRecipes(const char* text) {
+    ListedRecipes r;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.starts_with(kVertexLine)) {
+            VertexRecipe v = ReadRecipe<VertexRecipe>(line);
+            r.vertex.emplace(Hash(&v, sizeof(v)), v);
+        } else if (line.starts_with(kPixelLine)) {
+            PixelRecipe p = ReadRecipe<PixelRecipe>(line);
+            r.pixel.emplace(Hash(&p, sizeof(p)), p);
+        } else if (line.starts_with(kDrawLine)) {
+            r.draws.push_back(ReadRecipe<PipelineRecipe>(line));
+        }
+    }
+    return r;
+}
+
+std::string RecipeSource(const VertexRecipe& r, const std::vector<uint32_t>* program) {
+    State s;
+    if (program) {
+        s.vs_handle = 1;
+        s.vs = std::make_shared<VertexShader>();
+        s.vs->program = *program;
+    }
+    Assembled a;
+    a.regs = uint16_t(r.regs);
+    a.decode = r.decode;
+    a.pretransformed = r.pretransformed != 0;
+    DrawShaders sh;
+    sh.prog = program != nullptr;
+    sh.quad = r.quad != 0;
+    sh.sprite = r.sprite != 0;
+    sh.fk = r.fixed;
+    sh.variant = r.variant;
+    return VertexSource(s, a, sh);
+}
+
+std::string RecipeSource(const PixelRecipe& r, const PixelKey* combiners) {
+    PixelKey k = r.key;
+    if (combiners) {
+        std::memcpy(reinterpret_cast<uint8_t*>(&k) + kCombinersAt,
+                    reinterpret_cast<const uint8_t*>(combiners) + kCombinersAt, kCombinerBytes);
+        SetTextureModes(k, combiners->tex_modes);
+    }
+    return PixelHlsl(k);
+}
+
+PipelineList g_list;  // set before the renderer starts
+
 }  // namespace
+
+PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>& xbe) {
+    PipelineList list{.renderer = renderer};
+    ListedRecipes recipes = ReadRecipes(kPipelineList);
+    if (recipes.draws.empty()) return list;
+    g_reversed_depth = true;  // as every renderer sets it, the sources depend on it
+    bool vulkan = renderer == app::Renderer::Vulkan;
+    list.builds = vulkan ? std::make_unique<ShaderBuilds>(CompileSpirv) : std::make_unique<ShaderBuilds>();
+
+    std::unordered_set<uint64_t> wanted;
+    for (const auto& [hash, r] : recipes.vertex) wanted.insert(r.program);
+    auto programs = FindPrograms(xbe, wanted);
+    wanted.clear();
+    for (const auto& [hash, r] : recipes.pixel) wanted.insert(r.combiners);
+    auto combiners = FindCombiners(xbe, wanted);
+
+    std::unordered_map<uint64_t, uint64_t> sources;  // recipe to source hash
+    auto add = [&](uint64_t recipe, std::string source, const char* profile) {
+        uint64_t hash = list.builds->Register(std::move(source), "main", profile);
+        sources.emplace(recipe, hash);
+        if (!list.builds->Ready(hash)) list.unbuilt.push_back(hash);
+    };
+    for (const auto& [hash, r] : recipes.vertex) {
+        auto it = programs.find(r.program);
+        if (r.program && it == programs.end()) continue;
+        add(hash, RecipeSource(r, r.program ? &it->second : nullptr), vulkan ? "vs_6_0" : "vs_5_0");
+    }
+    for (const auto& [hash, r] : recipes.pixel) {
+        auto it = combiners.find(r.combiners);
+        if (r.combiners && it == combiners.end()) continue;
+        add(hash, RecipeSource(r, r.combiners ? &it->second : nullptr), vulkan ? "ps_6_0" : "ps_5_0");
+    }
+    // two recipes can come to the same source
+    std::sort(list.unbuilt.begin(), list.unbuilt.end());
+    list.unbuilt.erase(std::unique(list.unbuilt.begin(), list.unbuilt.end()), list.unbuilt.end());
+
+    for (PipelineRecipe& r : recipes.draws) {
+        auto vs = sources.find(r.key.vs);
+        auto ps = sources.find(r.key.ps);
+        if (vs == sources.end() || ps == sources.end()) continue;
+        r.key.vs = vs->second;
+        r.key.ps = ps->second;
+        list.pipelines.push_back(r);
+    }
+    size_t listed = recipes.vertex.size() + recipes.pixel.size();
+    LOGR("Pipeline list: %zu of %zu shaders found, %zu to build, %zu of %zu pipelines", sources.size(), listed,
+         list.unbuilt.size(), list.pipelines.size(), recipes.draws.size());
+    return list;
+}
+
+void KeepPipelines(PipelineList list) { g_list = std::move(list); }
+
+const std::vector<PipelineRecipe>& ListedPipelines(app::Renderer renderer) {
+    static const std::vector<PipelineRecipe> none;
+    return g_list.renderer == renderer ? g_list.pipelines : none;
+}
+
+PsoKey HostKey(const PipelineRecipe& r, float scale, uint32_t msaa) {
+    PsoKey k = r.key;
+    if (!k.samples) k.samples = msaa;
+    if (!r.slope_width) return k;
+    // the depth target's width as the renderers make it
+    float console = float(r.slope_width);
+    float width = float(std::max(1l, std::lround(console * scale)));
+    k.zslope *= width / console;
+    return k;
+}
 
 uint64_t CombinerHash(const PixelKey& k, uint32_t tex_modes) {
     PixelKey title = k;

@@ -398,6 +398,8 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     ID3D12PipelineState* EnsurePipeline(const PsoKey& k, bool wait);
     void PostPipeline(const PsoKey& k, uint64_t hash);
+    void BuildPipeline(const PsoKey& k, uint64_t hash);
+    void PostListedPipelines();
     void TakeBuiltPipelines();
     ComPtr<ID3D12PipelineState> CreatePipeline(const PsoKey& k);
     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
@@ -690,6 +692,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     LoadSettings();
     Begin();
     if (hooks_) hooks_->Reset(*this);
+    PostListedPipelines();
     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     return true;
 }
@@ -1748,12 +1751,24 @@ void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
     if (!building_.insert(hash).second) return;
     new_pipeline_ = true;
-    PostBuild([this, k, hash] {
-        ComPtr<ID3D12PipelineState> pso = CreatePipeline(k);
-        std::lock_guard lock(built_lock_);
-        built_.emplace_back(hash, std::move(pso));
-        built_ready_ = true;
-    });
+    PostBuild([this, k, hash] { BuildPipeline(k, hash); });
+}
+
+// any thread
+void D3D12Backend::BuildPipeline(const PsoKey& k, uint64_t hash) {
+    ComPtr<ID3D12PipelineState> pso = CreatePipeline(k);
+    std::lock_guard lock(built_lock_);
+    built_.emplace_back(hash, std::move(pso));
+    built_ready_ = true;
+}
+
+// the pipelines config\pipelines.txt lists, behind those the draws ask for
+void D3D12Backend::PostListedPipelines() {
+    for (const PipelineRecipe& r : ListedPipelines(app::Renderer::D3D12)) {
+        if (!shaders_.AddSaved(r.key.vs) || !shaders_.AddSaved(r.key.ps)) continue;
+        PsoKey k = HostKey(r, scale_, msaa_);
+        PostBuild([this, k] { BuildPipeline(k, Hash(&k, sizeof(k))); }, true);
+    }
 }
 
 void D3D12Backend::TakeBuiltPipelines() {
@@ -2225,10 +2240,8 @@ void D3D12Backend::EnsureVertexShader(const State& s, const Assembled& a, DrawSh
         sh.vh = vit->second;
         return;
     }
-    std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
-    if (sh.quad) src = QuadHlsl(std::move(src));
     g_perf.shaders++;
-    sh.vh = shaders_.Register(std::move(src), "main", "vs_5_0");
+    sh.vh = shaders_.Register(VertexSource(s, a, sh), "main", "vs_5_0");
     shader_src_[sh.vkey] = sh.vh;
 }
 

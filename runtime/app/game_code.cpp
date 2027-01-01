@@ -24,6 +24,8 @@
 #include "app/panel.h"
 #include "core/input.h"
 #include "core/log.h"
+#include "gpu/backend.h"
+#include "gpu/pipeline_list.h"
 #include "hook_exports.h"
 #include "image_symbols.h"
 #include "kernel/disc.h"
@@ -583,18 +585,22 @@ void PaintChoices(HDC dc, const Layout& l, int unit) {
     DrawLine(dc, label, text, g_colors.text, DT_LEFT);
 }
 
+void PaintBar(HDC dc, const Layout& l, const wchar_t* heading, const std::wstring& stage, float fraction) {
+    SetBkMode(dc, TRANSPARENT);
+    DrawLine(dc, l.heading, heading, g_colors.text, DT_LEFT);
+    DrawLine(dc, l.stage, stage, g_colors.dim, DT_LEFT);
+    FillBox(dc, l.bar, g_colors.bar_empty);
+    RECT filled = l.bar;
+    filled.right = l.bar.left + LONG(float(l.bar.right - l.bar.left) * fraction);
+    FillBox(dc, filled, g_colors.bar_full);
+}
+
 void Paint(HDC dc, const RECT& client, int unit) {
     Layout l = Arrange(client, unit);
     bool ready = g_progress.stage == Stage::Ready;
     FillBox(dc, client, g_colors.background);
-    SetBkMode(dc, TRANSPARENT);
     const wchar_t* heading = ready ? L"The game is ready." : L"Preparing the game for this PC. This only happens once.";
-    DrawLine(dc, l.heading, heading, g_colors.text, DT_LEFT);
-    DrawLine(dc, l.stage, StageText(), g_colors.dim, DT_LEFT);
-    FillBox(dc, l.bar, g_colors.bar_empty);
-    RECT filled = l.bar;
-    filled.right = l.bar.left + LONG(float(l.bar.right - l.bar.left) * Fraction());
-    FillBox(dc, filled, g_colors.bar_full);
+    PaintBar(dc, l, heading, StageText(), Fraction());
     if (ready) {
         PaintChoices(dc, l, unit);
         return;
@@ -606,7 +612,7 @@ void Paint(HDC dc, const RECT& client, int unit) {
 int Unit(HWND hwnd) { return MulDiv(10, GetDpiForWindow(hwnd), 96); }
 
 // painted off screen, then copied, so the bar does not flicker
-void PaintWindow(HWND hwnd) {
+void PaintWindow(HWND hwnd, void (*paint)(HDC dc, const RECT& client, int unit)) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
     RECT client;
@@ -615,7 +621,7 @@ void PaintWindow(HWND hwnd) {
     HBITMAP bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
     HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
     HGDIOBJ old_font = SelectObject(memory, reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
-    Paint(memory, client, Unit(hwnd));
+    paint(memory, client, Unit(hwnd));
     BitBlt(dc, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
     SelectObject(memory, old_font);
     SelectObject(memory, old_bitmap);
@@ -641,11 +647,15 @@ void DeleteCompiler() {
     else LOGR("Game code: compiler folder deleted");
 }
 
+void DestroyWithFont(HWND hwnd) {
+    DeleteObject(reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
+    DestroyWindow(hwnd);
+}
+
 void CloseWindowWith(HWND hwnd, bool start) {
     g_start = start;
     if (g_progress.stage == Stage::Ready && g_delete_compiler) DeleteCompiler();
-    DeleteObject(reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
-    DestroyWindow(hwnd);
+    DestroyWithFont(hwnd);
 }
 
 // once ready: Start or Enter starts the game, Exit, Escape or the close button leaves, Space ticks the delete box
@@ -699,7 +709,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     bool ready = g_progress.stage == Stage::Ready;
     switch (msg) {
         case WM_PAINT:
-            PaintWindow(hwnd);
+            PaintWindow(hwnd, Paint);
             return 0;
         case WM_ERASEBKGND:
             return 1;
@@ -738,15 +748,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // centred on the primary monitor, sized for its DPI, in the message font
-HWND OpenWindow() {
+HWND OpenWindow(WNDPROC proc, const wchar_t* name) {
     g_colors = PanelColors();
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{sizeof(wc)};
-    wc.lpfnWndProc = WndProc;
+    wc.lpfnWndProc = proc;
     wc.hInstance = inst;
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
-    std::wstring class_name = std::wstring(kGame.name) + L"GameCode";
+    std::wstring class_name = std::wstring(kGame.name) + name;
     wc.lpszClassName = class_name.c_str();
     RegisterClassExW(&wc);
     UINT dpi = GetDpiForSystem();
@@ -798,7 +808,7 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
     input::Init();
-    g_window = OpenWindow();
+    g_window = OpenWindow(WndProc, L"GameCode");
     bool ok = false;
     std::thread worker([&] {
         ok = Build(targets);
@@ -816,7 +826,76 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     return ok && g_start;
 }
 
+struct ShaderProgress {
+    size_t total = 0;
+    std::atomic<size_t> next{0};
+    std::atomic<size_t> done{0};
+    std::atomic<bool> cancel{false};
+};
+ShaderProgress g_shaders;
+constexpr int64_t kQuickMs = 300;  // no window for less than this
+
+void PaintShaders(HDC dc, const RECT& client, int unit) {
+    Layout l = Arrange(client, unit);
+    size_t done = g_shaders.done;
+    float fraction = float(done) / float(g_shaders.total);
+    std::wstring stage = L"Building shader " + std::to_wstring(std::min(done + 1, g_shaders.total)) + L" of " +
+                         std::to_wstring(g_shaders.total);
+    FillBox(dc, client, g_colors.background);
+    PaintBar(dc, l, L"Preparing the game's shaders for this PC. This only happens once.", stage, fraction);
+    DrawLine(dc, l.bottom, std::to_wstring(int(fraction * 100.0f)) + L"%", g_colors.dim, DT_LEFT);
+}
+
+LRESULT CALLBACK ShaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_PAINT:
+            PaintWindow(hwnd, PaintShaders);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_TIMER:
+            if (g_shaders.cancel || g_shaders.done == g_shaders.total) DestroyWithFont(hwnd);
+            else InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_CLOSE:
+            g_shaders.cancel = true;  // the game starts and builds the rest as it draws them
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void BuildShaders(const gpu::PipelineList& list) {
+    int64_t start = NowMs();
+    g_shaders.total = list.unbuilt.size();
+    std::vector<std::thread> threads;
+    for (size_t t = 0; t < std::min(Slots(), g_shaders.total); t++) {
+        threads.emplace_back([&] {
+            for (size_t i; !g_shaders.cancel && (i = g_shaders.next++) < g_shaders.total; g_shaders.done++) {
+                list.builds->Code(list.unbuilt[i]);
+            }
+        });
+    }
+    while (g_shaders.done < g_shaders.total && NowMs() - start < kQuickMs) Sleep(10);
+    if (g_shaders.done < g_shaders.total) {
+        HWND window = OpenWindow(ShaderProc, L"Shaders");
+        MSG msg;
+        while (IsWindow(window) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    for (std::thread& t : threads) t.join();
+    LOGR("Shaders: %zu of %zu built on %zu threads in %lld ms", g_shaders.done.load(), g_shaders.total, threads.size(),
+         static_cast<long long>(NowMs() - start));
+}
+
 }  // namespace
+
+void PrepareShaders(const GameFiles& game) {
+    gpu::PipelineList list = gpu::ReadPipelineList(gpu::Renderer(Get().renderer), game.xbe);
+    if (!list.unbuilt.empty()) BuildShaders(list);
+    gpu::KeepPipelines(std::move(list));
+}
 
 bool PrepareGameCode(const GameFiles& game) {
     // one build at a time: a second copy of the game started meanwhile waits for it, then finds the DLL current

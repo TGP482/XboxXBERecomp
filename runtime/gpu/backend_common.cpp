@@ -470,6 +470,11 @@ std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh
     return sh.variant ? g_shader_hooks->Vertex(std::move(src), sh.variant) : src;
 }
 
+std::string VertexSource(const State& s, const Assembled& a, const DrawShaders& sh) {
+    std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
+    return sh.quad ? QuadHlsl(std::move(src)) : src;
+}
+
 void KeyBlend(const State& s, PsoKey& k) {
     k.blend = SimpleState(s, kMBlendEnable) != 0;
     if (k.blend) {
@@ -985,8 +990,7 @@ void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t c
 }
 
 void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk) {
-    std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
-    CaptureShader(cap, "vs", sh.vkey, sh.quad ? QuadHlsl(std::move(src)) : src);
+    CaptureShader(cap, "vs", sh.vkey, VertexSource(s, a, sh));
     CaptureShader(cap, "ps", sh.pkey, PixelHlsl(pk));
 }
 
