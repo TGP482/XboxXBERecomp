@@ -159,6 +159,7 @@ struct Viewport {
 struct Surface {
     uint32_t header = 0;  // guest D3DSurface
     uint32_t data = 0, format = 0, size = 0;
+    uint32_t kept = 0;  // 1 for the display kept through a relaunch
 };
 
 // vertex registers as the library's start leaves them: 0 0 0 1, colours 3 and 7 white, speculars 4 and 8 zero

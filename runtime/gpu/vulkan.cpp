@@ -3384,7 +3384,8 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
     // pixels the CPU made: the copy happens in memory, textures and targets pick it up from there
     if (!src_t || !src_t->drawn) {
         if (CopySurfaceMemory(src, dst, count, src_rects, dst_points)) {
-            if (Target* dst_t = FindTarget(dst, false)) UploadTarget(*dst_t, dst);
+            Target* dst_t = src.kept ? EnsureTarget(dst, false) : FindTarget(dst, false);
+            if (dst_t) UploadTarget(*dst_t, dst);  // the kept display comes back at the host's size
         }
         return;
     }

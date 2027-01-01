@@ -2823,8 +2823,8 @@ void D3D12Backend::Copy(const Surface& src, const Surface& dst, uint32_t count, 
     if (!src_t || !src_t->drawn) {
         if (!CopySurfaceMemory(src, dst, count, src_rects, dst_points)) {
             LOG_FIRST(8, "d3d12: CopyRects %08X to %08X skipped", src.data, dst.data);
-        } else if (Target* dst_t = FindTarget(dst, false)) {
-            UploadTarget(*dst_t, dst);
+        } else if (Target* dst_t = src.kept ? EnsureTarget(dst, false) : FindTarget(dst, false)) {
+            UploadTarget(*dst_t, dst);  // the kept display comes back at the host's size
         }
         return;
     }

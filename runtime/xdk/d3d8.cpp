@@ -995,13 +995,55 @@ HLE_STDCALL(D3DDevice_Reset, 1) {
     return 0;
 }
 
-HLE_STDCALL(D3DDevice_CopyRects, 5) {
+namespace {
+bool IsFrameBuffer(uint32_t surface) {
+    return std::find(g_buffers.begin(), g_buffers.end(), surface) != g_buffers.end();
+}
+
+void CopySurface(uint32_t from, uint32_t rects, uint32_t count, uint32_t to, uint32_t points) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    bool frame = std::find(g_buffers.begin(), g_buffers.end(), a[0]) != g_buffers.end();
-    float kx = frame ? g_ms_x * g_bb_x : 1, ky = frame ? g_ms_y * g_bb_y : 1;
-    if (g_backend) g_backend->Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2], a[1], a[4], kx, ky);
+    if (!g_backend) return;
+    bool frame = IsFrameBuffer(from);
+    float kx = frame ? g_ms_x * g_bb_x : 1;
+    float ky = frame ? g_ms_y * g_bb_y : 1;
+    gpu::Surface src = SurfaceOf(from);
+    src.kept = from && from == kernel::SavedDataAddress();
+    g_backend->Copy(src, SurfaceOf(to), count, rects, points, kx, ky);
+}
+}  // namespace
+
+HLE_STDCALL(D3DDevice_CopyRects, 5) {
+    CopySurface(a[0], a[1], a[2], a[3], a[4]);
     return 0;
 }
+
+#ifdef SYM_D3DXLoadSurfaceFromSurface
+namespace {
+// both 32 bit linear and of one size
+bool SameShape(uint32_t a, uint32_t b) {
+    auto rgb32 = [](uint32_t surface) {
+        uint32_t format = R32(surface + 0xC) >> 8 & 0xFF;
+        return format == 0x12 || format == 0x1E;  // LIN_A8R8G8B8, LIN_X8R8G8B8
+    };
+    uint32_t sides = (R32(a + 0x10) ^ R32(b + 0x10)) & 0xFFFFFF;
+    return !sides && rgb32(a) && rgb32(b);
+}
+}  // namespace
+
+// (dst, palette, rect, src, palette, rect, filter, colour key): the library copies on the CPU, at the console's size.
+// A whole frame, or the display kept through a relaunch, is copied on the GPU as it was drawn
+X86_EXTERN_FUNC(GUEST_ORIG(D3DXLoadSurfaceFromSurface));
+X86_FUNC(GUEST(D3DXLoadSurfaceFromSurface)) {
+    kernel::Args a{ctx};
+    uint32_t dst = a[0];
+    uint32_t src = a[3];
+    bool whole = !a[2] && !a[5] && !a[7];
+    bool frame = src && (IsFrameBuffer(src) || src == kernel::SavedDataAddress());
+    if (!dst || !frame || !whole || !SameShape(dst, src)) return GUEST_ORIG(D3DXLoadSurfaceFromSurface)(ctx, base);
+    CopySurface(src, 0, 0, dst, 0);
+    kernel::Return(ctx, 0, 8);
+}
+#endif
 
 HLE_STDCALL(D3DDevice_SetViewport, 1) {
     {
