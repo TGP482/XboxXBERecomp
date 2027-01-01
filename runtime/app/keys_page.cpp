@@ -110,6 +110,7 @@ void KeyBox(size_t action, int slot, const RowBox& box, float x) {
     ImGui::PopID();
     if ((focused || hovered) && !keys::Binding(action, slot).empty()) g_key_boxed = true;
     if (!CaptureIdle()) return;
+    if (picked || cleared) Play(Sound::Press);
     if (picked) StartCapture(action, slot);
     if (cleared) keys::Bind(action, 0, slot);
 }

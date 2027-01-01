@@ -11,6 +11,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -46,7 +47,9 @@ std::vector<Rows> g_game_rows;
 SettingsPage g_settings_page{};  // the game's, empty without one
 std::string (*g_translate)(std::string_view) = nullptr;
 const char* g_hint = "";
-
+void (*g_play)(Sound) = nullptr;
+std::optional<Sound> g_sound;  // this frame's
+ImGuiID g_lit = 0;             // the last item lit
 
 // the settings page being read, and one of its rows stepped, in place of being drawn
 struct Reading {
@@ -668,6 +671,12 @@ constexpr float kValueEms = 13.0f;  // the value column's width
 // the last item has the selected colour, focused or under the mouse
 bool Lit() { return ItemFocused() || ImGui::IsItemHovered(); }
 
+// for the sound of moving to the last item. The mouse doesn't light one while the arrow keys are used
+void NoteLit() {
+    bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+    if (g_show_focus ? ImGui::IsItemFocused() : hovered) g_lit = ImGui::GetItemID();
+}
+
 // the last item's background when it is the focused row
 bool FillFocused() {
     if (!ItemFocused()) return false;
@@ -722,7 +731,9 @@ void DrawRow(const Row& r) {
     if (dimmed) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().DisabledAlpha);
     int step = OptionRow(r.label, value.c_str());
     if (dimmed) ImGui::PopStyleVar();
-    if (step && !greyed) ChangeRow(r.id, step);
+    if (!step) return;
+    if (!greyed) ChangeRow(r.id, step);
+    else if (!t_reading) g_sound.reset();
 }
 
 void DrawRows() {
@@ -789,6 +800,7 @@ void DrawTabs() {
                 if (!step) g_page = i;
                 ImGui::EndTabItem();
             }
+            NoteLit();
             ImGui::PopStyleColor();
         }
         ImGui::EndTabBar();
@@ -820,9 +832,11 @@ void DrawConfirm() {
     ImGui::Dummy(ImVec2(0, em * 0.5f));
     ImVec2 size(em * 10, 0);
     bool reset = ImGui::Button(Translate("Reset").c_str(), size);
+    NoteLit();
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
     bool cancel = ImGui::Button(Translate("Cancel").c_str(), size) || Pressed(kB);
+    NoteLit();
     if (reset) RestorePage();
     if (reset || cancel) g_confirming = false;
     if (!g_confirming) ImGui::CloseCurrentPopup();
@@ -833,7 +847,9 @@ void DrawConfirm() {
 bool FooterButton(const char* label, const char* button, float width) {
     std::string text = Translate(label);
     if (g_controller) text += std::string(" (") + button + ")";
-    return ImGui::Button((text + "###" + label).c_str(), ImVec2(width, 0));
+    bool pressed = ImGui::Button((text + "###" + label).c_str(), ImVec2(width, 0));
+    NoteLit();
+    return pressed;
 }
 
 // B, X and A press them too. On anything but an option A is that item's own press
@@ -860,7 +876,9 @@ void DrawButtons() {
     bool apply = FooterButton("Apply", "A", bw);
     ImGui::EndDisabled();
     if (Pressed(kA) && g_on_option && !asking) apply = true;
-    if (apply && Held()) Apply();
+    if (!apply || !Held()) return;
+    Apply();
+    Play(Sound::Press);
 }
 
 int PushColors() {
@@ -924,6 +942,31 @@ void UpdateScroll() {
     bool first = focused && g.NavJustMovedToId &&
                  rows->NavRectRel[ImGuiNavLayer_Main].Min.y < ImGui::GetFontSize() * 3;
     if (turned || g_focus_first || first) ImGui::SetNextWindowScroll(ImVec2(-1, 0));
+}
+
+struct View {
+    bool open = false;
+    int page = 0;
+    bool asking = false;
+    bool operator==(const View&) const = default;
+};
+
+// one sound a frame at most. What a new page lights up first is not heard
+void PlayFrameSound() {
+    static View was;
+    static ImGuiID was_lit = 0;
+    View now{IsOpen(), g_page, g_confirming};
+    bool asked = now.asking != was.asking;
+    if (now != was) {
+        g_sound = asked && now.open ? Sound::Press : Sound::Page;
+        g_lit = 0;
+    } else if (!g_sound && was_lit && g_lit != was_lit) {
+        g_sound = Sound::Move;
+    }
+    was = now;
+    was_lit = g_lit;
+    std::optional<Sound> sound = std::exchange(g_sound, std::nullopt);
+    if (sound && g_play) g_play(*sound);
 }
 
 void DrawPanel() {
@@ -1003,6 +1046,10 @@ void StepSettingsRow(const std::string& label, int step) {
     else ApplyHeld();
 }
 
+void SetSounds(void (*play)(Sound sound)) { g_play = play; }
+
+void Play(Sound sound) { g_sound = sound; }
+
 void SetHint(const char* text) { g_hint = text; }
 
 int Wrap(int index, int step, int count) {
@@ -1041,7 +1088,12 @@ void EndRow(const RowBox& box) {
 bool ItemFocused() {
     // the arrow keys start from the row under the mouse, its own arrows included
     bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
-    if (hovered && !g_show_focus) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+    if (hovered && !g_show_focus) {
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        // set by it after a press by key or button, a mouse that stays still could then click nothing on the row
+        ImGui::GetCurrentContext()->NavDisableMouseHover = false;
+    }
+    NoteLit();
     if (!ImGui::IsItemFocused()) return false;
     g_hidden_focus = ImGui::IsItemVisible() && !hovered;
     return g_show_focus;
@@ -1084,6 +1136,7 @@ int OptionRow(const char* label, const char* value) {
     RowLabel(box, label);
     ImGui::PopStyleColor();
     if (int clicked = ValueBlock(box, Translate(value).c_str(), text, focused)) step = clicked;
+    if (step) Play(Sound::Change);
     ImGui::PopID();
     EndRow(box);
     return step;
@@ -1096,6 +1149,7 @@ bool ButtonRow(const char* label) {
     bool picked = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(box.row_w, box.row_h));
     const ImVec4& text = TextOn(Lit());
     FillFocused();
+    if (picked) Play(Sound::Press);
     ImGui::PushStyleColor(ImGuiCol_Text, text);
     RowLabel(box, label);
     ImGui::PopStyleColor();
@@ -1133,6 +1187,7 @@ void Draw(double fps) {
     if (IsOpen()) UpdateFocus();
     if (Get().fps_counter && !Hidden(RowId::FpsCounter)) DrawFpsCounter(fps);
     if (IsOpen()) DrawPanel();
+    PlayFrameSound();
 }
 
 // F10 is a system key, so Windows' menu key handling is kept away from it
