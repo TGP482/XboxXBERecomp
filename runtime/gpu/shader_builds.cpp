@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <thread>
+#include <vector>
 
+#include "app/app.h"
 #include "core/log.h"
 #include "gpu/shaders.h"
 
@@ -56,6 +60,96 @@ void StartThreads() {
     LOGR("Shader build threads: %d", n);
 }
 
+// shadercache\<exe>_shaders.bin: a record per shader, its code right behind it
+struct CodeRecord {
+    uint64_t hash;
+    uint64_t check;
+    uint64_t size;
+};
+constexpr uint64_t kCodeVersion = 1;  // raise it when the compile flags change, older code is then built again
+
+uint64_t CodeCheck(uint64_t hash, const void* code, size_t size) { return Hash(code, size, hash ^ kCodeVersion); }
+
+// compiled code from this run and earlier ones, for every renderer: the source hash covers the profile
+struct SavedCode {
+    std::mutex lock;
+    std::unordered_map<uint64_t, ComPtr<ID3DBlob>> code;
+    HANDLE file = INVALID_HANDLE_VALUE;
+};
+
+// returns where the good records end: a run killed while writing leaves half of one
+size_t ReadRecords(const std::vector<uint8_t>& file, std::unordered_map<uint64_t, ComPtr<ID3DBlob>>& code) {
+    size_t at = 0;
+    while (file.size() - at >= sizeof(CodeRecord)) {
+        CodeRecord r;
+        std::memcpy(&r, &file[at], sizeof(r));
+        size_t start = at + sizeof(r);
+        if (!r.size || r.size > file.size() - start) break;
+        if (CodeCheck(r.hash, &file[start], r.size) != r.check) break;
+        ComPtr<ID3DBlob> blob;
+        if (FAILED(D3DCreateBlob(r.size, &blob))) break;
+        std::memcpy(blob->GetBufferPointer(), &file[start], r.size);
+        code[r.hash] = std::move(blob);
+        at = start + r.size;
+    }
+    return at;
+}
+
+void OpenSavedCode(SavedCode& saved) {
+    std::error_code ec;
+    std::filesystem::path dir = app::ExeDir() / "shadercache";
+    std::filesystem::create_directories(dir, ec);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::filesystem::path path = dir / (std::filesystem::path(exe).stem().wstring() + L"_shaders.bin");
+
+    std::vector<uint8_t> file;
+    if (std::ifstream f{path, std::ios::binary | std::ios::ate}) {
+        file.resize(size_t(f.tellg()));
+        f.seekg(0);
+        if (!f.read(reinterpret_cast<char*>(file.data()), std::streamsize(file.size()))) file.clear();
+    }
+    size_t good = ReadRecords(file, saved.code);
+    if (good < file.size()) std::filesystem::resize_file(path, good, ec);
+
+    // append access only, so a second copy of the game can add to the same file
+    DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    saved.file = CreateFileW(path.c_str(), FILE_APPEND_DATA, share, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (saved.file == INVALID_HANDLE_VALUE) LOGE("Shader cache: can't write %ls (%lu)", path.c_str(), GetLastError());
+    LOGR("Shader cache: %zu shaders, %.1f MB", saved.code.size(), double(good) / 1048576.0);
+}
+
+// never freed, for the same reason as Builds
+SavedCode& Saved() {
+    static SavedCode* saved = [] {
+        auto* s = new SavedCode;
+        OpenSavedCode(*s);
+        return s;
+    }();
+    return *saved;
+}
+
+ComPtr<ID3DBlob> FindSaved(uint64_t hash) {
+    SavedCode& saved = Saved();
+    std::lock_guard lock(saved.lock);
+    auto it = saved.code.find(hash);
+    return it != saved.code.end() ? it->second : nullptr;
+}
+
+void Save(uint64_t hash, ID3DBlob* code) {
+    SavedCode& saved = Saved();
+    std::lock_guard lock(saved.lock);
+    if (!saved.code.emplace(hash, code).second || saved.file == INVALID_HANDLE_VALUE) return;
+    size_t size = code->GetBufferSize();
+    CodeRecord r{hash, CodeCheck(hash, code->GetBufferPointer(), size), size};
+    // one write for both, or another copy's record could land in between
+    std::vector<uint8_t> out(sizeof(r) + size);
+    std::memcpy(out.data(), &r, sizeof(r));
+    std::memcpy(out.data() + sizeof(r), code->GetBufferPointer(), size);
+    DWORD wrote = 0;
+    WriteFile(saved.file, out.data(), DWORD(out.size()), &wrote, nullptr);
+}
+
 }  // namespace
 
 void PostBuild(std::function<void()> job) {
@@ -94,11 +188,16 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* 
     uint64_t hash = Hash(src.data(), src.size(), entry_seed);
     std::lock_guard lock(lock_);
     auto [it, fresh] = shaders_.try_emplace(hash);
-    if (fresh) {
-        it->second.text = std::move(src);
-        it->second.entry = entry;
-        it->second.profile = profile;
+    if (!fresh) return hash;
+    Shader& s = it->second;
+    s.code = FindSaved(hash);
+    if (s.code) {
+        s.state = State::Done;
+        return hash;
     }
+    s.text = std::move(src);
+    s.entry = entry;
+    s.profile = profile;
     return hash;
 }
 
@@ -116,7 +215,9 @@ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
     lock.unlock();
     std::string errors;
     ComPtr<ID3DBlob> code = compiler_(s.text, s.entry, s.profile, errors);
-    if (!code) {
+    if (code) {
+        Save(hash, code.Get());
+    } else {
         LOGE("%s compile failed: %s", s.profile.c_str(), errors.c_str());
         LOGE("%s", s.text.c_str());
     }

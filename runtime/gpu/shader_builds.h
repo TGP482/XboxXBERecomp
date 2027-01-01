@@ -28,7 +28,8 @@ void PostBuild(std::function<void()> job);
 // drops the jobs not started and waits for the running ones, before the renderer they reach goes
 void DropBuilds();
 
-// Shaders by source hash, any thread. Register keeps the source, Code compiles it the first time it is asked for.
+// Shaders by source hash, any thread. Register keeps the source, Code compiles it the first time it is asked for and
+// saves the result in shadercache, where later runs find it.
 class ShaderBuilds {
 public:
     // null with the errors when it fails
