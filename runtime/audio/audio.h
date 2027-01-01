@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <span>
 
 namespace audio {
 
@@ -25,6 +26,9 @@ constexpr uint32_t kOutputSurround = 2;
 constexpr uint32_t kOutputMono = 3;
 void SetOutputMode(uint32_t mode);
 void SetPaused(bool paused);  // any thread: the output stops and holds its queue
+// a sound of the host's own on top of the mix, heard while the game loads too: stereo frames the caller keeps, from
+// their start again when they still play
+void PlayOver(std::span<const float> samples, float volume);
 
 // for the sound capture: what was left to play when the last block was asked for, and how often nothing was
 inline std::atomic<uint32_t> g_queue_ms{0};

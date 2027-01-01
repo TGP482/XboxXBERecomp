@@ -12,7 +12,9 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <mutex>
 #include <optional>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -38,6 +40,26 @@ std::atomic<bool> g_mono{false};
 std::atomic<uint32_t> g_mode{kOutputAuto};
 std::atomic<bool> g_mode_changed{false};
 std::atomic<bool> g_paused{false};
+
+struct Over {
+    std::span<const float> samples;
+    float volume;
+    size_t at = 0;
+};
+std::mutex g_over_lock;
+std::vector<Over> g_over;
+
+void AddOver(float* mix, uint32_t frames) {
+    std::lock_guard lock(g_over_lock);
+    for (Over& o : g_over) {
+        for (uint32_t i = 0; i < frames && o.at < o.samples.size(); i++, o.at += 2) {
+            float* speakers = mix + i * kChannels;
+            speakers[0] = CutAtFullScale(speakers[0] + o.samples[o.at] * o.volume);
+            speakers[1] = CutAtFullScale(speakers[1] + o.samples[o.at + 1] * o.volume);
+        }
+    }
+    std::erase_if(g_over, [](const Over& o) { return o.at >= o.samples.size(); });
+}
 
 // XAudio2 stops for good once its device goes (unplugged, an HDMI display changing mode)
 struct DeviceWatch : IXAudio2EngineCallback {
@@ -292,7 +314,17 @@ void SetOutputMode(uint32_t mode) {
 
 void SetPaused(bool paused) { g_paused = paused; }
 
-void StartOutput(std::function<void(float*, uint32_t)> render) {
+void PlayOver(std::span<const float> samples, float volume) {
+    std::lock_guard lock(g_over_lock);
+    std::erase_if(g_over, [&](const Over& o) { return o.samples.data() == samples.data(); });
+    g_over.push_back({samples, volume});
+}
+
+void StartOutput(std::function<void(float*, uint32_t)> title) {
+    auto render = [title](float* out, uint32_t frames) {
+        title(out, frames);
+        AddOver(out, frames);
+    };
     std::promise<void> opened;
     std::future<void> known = opened.get_future();
     std::thread([render, opened = std::move(opened)]() mutable {
