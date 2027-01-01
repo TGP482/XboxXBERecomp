@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "app/app.h"
 #include "gpu/state.h"
@@ -83,6 +84,11 @@ std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner);
 // as above; a present that finds the setting naming another renderer swaps inner for it, and one that fails to
 // start or loses the GPU gives way to the first of the others that starts. renderer: inner's
 std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer);
+
+// a shader the title made: those config\pipelines.txt lists from it, which its xbe didn't hold, are built in the
+// background (pipeline_list.cpp). Any thread
+void BuildListed(const std::vector<uint32_t>& program);
+void BuildListed(const PixelShader& shader);
 
 // perf diagnostic: the title's thread recording for the render thread, and waiting on it
 inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_waits{0};

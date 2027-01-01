@@ -1764,7 +1764,7 @@ void D3D12Backend::BuildPipeline(const PsoKey& k, uint64_t hash) {
 
 // the pipelines config\pipelines.txt lists, behind those the draws ask for
 void D3D12Backend::PostListedPipelines() {
-    for (const PipelineRecipe& r : ListedPipelines(app::Renderer::D3D12)) {
+    for (const PipelineRecipe& r : TakePipelines(app::Renderer::D3D12)) {
         if (!shaders_.AddSaved(r.key.vs) || !shaders_.AddSaved(r.key.ps)) continue;
         PsoKey k = HostKey(r, scale_, msaa_);
         PostBuild([this, k] { BuildPipeline(k, Hash(&k, sizeof(k))); }, true);
@@ -3116,6 +3116,7 @@ void D3D12Backend::Present(const Surface& front) {
     CountFps();
     if (diag::Perf()) LogPerf();
     ApplySettings();
+    PostListedPipelines();
 }
 
 // the slot is not reused before the caller's wait: the title runs at most one present ahead

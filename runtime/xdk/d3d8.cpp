@@ -1276,6 +1276,7 @@ HLE_STDCALL(D3DDevice_CreateVertexShader, 4) {
         vs->program_type = hdr & 0xFFFF;
         uint32_t n = hdr >> 16;
         for (uint32_t i = 0; i < n * 4; i++) vs->program.push_back(R32(func + 4 + i * 4));
+        gpu::BuildListed(vs->program);
     }
     gpu::ParseDeclaration(*vs);
     // guest object fields titles read: they size their program slots from the instruction count
@@ -1583,6 +1584,7 @@ HLE_STDCALL(D3DDevice_CreatePixelShader, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     auto ps = std::make_shared<gpu::PixelShader>();
     std::memcpy(ps->def, HostPtr(a[0]), sizeof(ps->def));
+    gpu::BuildListed(*ps);
     uint32_t rec = mem::AllocSystem(16, 16);
     ps->handle = rec;
     g_ps[rec] = ps;
@@ -1615,6 +1617,7 @@ HLE_STDCALL(D3DDevice_SetPixelShader, 1) {
             ps = std::make_shared<gpu::PixelShader>();
             ps->handle = a[0];
             std::memcpy(ps->def, def, sizeof(ps->def));
+            gpu::BuildListed(*ps);
         }
         g_state.ps = ps;
     } else {

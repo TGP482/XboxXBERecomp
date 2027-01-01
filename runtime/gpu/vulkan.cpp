@@ -2750,7 +2750,7 @@ void VulkanBackend::BuildPipeline(const PsoKey& k, uint64_t hash) {
 
 // the pipelines config\pipelines.txt lists, behind those the draws ask for
 void VulkanBackend::PostListedPipelines() {
-    for (const PipelineRecipe& r : ListedPipelines(app::Renderer::Vulkan)) {
+    for (const PipelineRecipe& r : TakePipelines(app::Renderer::Vulkan)) {
         if (!shaders_.AddSaved(r.key.vs) || !shaders_.AddSaved(r.key.ps)) continue;
         PsoKey k = HostKey(r, scale_, msaa_);
         PostBuild([this, k] { BuildPipeline(k, Hash(&k, sizeof(k))); }, true);
@@ -3771,6 +3771,7 @@ void VulkanBackend::Present(const Surface& front) {
     CountFps();
     if (diag::Perf()) LogPerf();
     ApplySettings();
+    PostListedPipelines();
     if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_.load() > kCacheIdle) SavePipelineCache();
 }
 

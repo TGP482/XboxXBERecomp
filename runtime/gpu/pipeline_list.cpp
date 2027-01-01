@@ -1,6 +1,7 @@
 #include "gpu/pipeline_list.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -158,22 +160,21 @@ constexpr size_t kDefDotMapping = 55;
 constexpr size_t kDefInputTexture = 56;
 
 // as MakePixelKey reads them from the registers, the texture modes as they are
-PixelKey ReadCombiners(const std::vector<uint8_t>& xbe, size_t at) {
-    auto word = [&](size_t i) { return WordAt(xbe, at + i * 4); };
+PixelKey ReadCombiners(const uint32_t* def) {
     PixelKey k;
-    k.count = word(kDefCombinerCount);
+    k.count = def[kDefCombinerCount];
     for (uint32_t i = 0; i < std::min<uint32_t>(k.count & 0xFF, 8); i++) {
-        k.a_in[i] = word(kDefAlphaInputs + i);
-        k.a_out[i] = word(kDefAlphaOutputs + i);
-        k.rgb_in[i] = word(kDefRgbInputs + i);
-        k.rgb_out[i] = word(kDefRgbOutputs + i);
+        k.a_in[i] = def[kDefAlphaInputs + i];
+        k.a_out[i] = def[kDefAlphaOutputs + i];
+        k.rgb_in[i] = def[kDefRgbInputs + i];
+        k.rgb_out[i] = def[kDefRgbOutputs + i];
     }
-    k.final_abcd = word(kDefFinalAbcd);
-    k.final_efg = word(kDefFinalEfg);
-    k.tex_modes = word(kDefTextureModes);
-    k.dot_mapping = word(kDefDotMapping);
-    k.input_texture = word(kDefInputTexture);
-    k.compare_mode = word(kDefCompareMode);
+    k.final_abcd = def[kDefFinalAbcd];
+    k.final_efg = def[kDefFinalEfg];
+    k.tex_modes = def[kDefTextureModes];
+    k.dot_mapping = def[kDefDotMapping];
+    k.input_texture = def[kDefInputTexture];
+    k.compare_mode = def[kDefCompareMode];
     return k;
 }
 
@@ -186,19 +187,14 @@ std::unordered_map<uint64_t, PixelKey> FindCombiners(const std::vector<uint8_t>&
     for (size_t at = 0; at + kDefWords * 4 <= xbe.size(); at += 4) {
         uint32_t stages = WordAt(xbe, at + kDefCombinerCount * 4) & ~kCountFlags;
         if (!stages || stages > 8 || WordAt(xbe, at + kDefTextureModes * 4) >> kTextureModeBits) continue;
-        PixelKey k = ReadCombiners(xbe, at);
+        uint32_t def[kDefWords];
+        std::memcpy(def, &xbe[at], sizeof(def));
+        PixelKey k = ReadCombiners(def);
         uint64_t hash = CombinerHash(k, k.tex_modes);
         if (wanted.contains(hash)) found.emplace(hash, k);
     }
     return found;
 }
-
-// config\pipelines.txt's recipes, shaders by the hash the draws name them by
-struct ListedRecipes {
-    std::unordered_map<uint64_t, VertexRecipe> vertex;
-    std::unordered_map<uint64_t, PixelRecipe> pixel;
-    std::vector<PipelineRecipe> draws;
-};
 
 ListedRecipes ReadRecipes(const char* text) {
     ListedRecipes r;
@@ -247,64 +243,137 @@ std::string RecipeSource(const PixelRecipe& r, const PixelKey* combiners) {
     return PixelHlsl(k);
 }
 
-PipelineList g_list;  // set before the renderer starts
+const char* VertexProfile(app::Renderer r) { return r == app::Renderer::Vulkan ? "vs_6_0" : "vs_5_0"; }
+const char* PixelProfile(app::Renderer r) { return r == app::Renderer::Vulkan ? "ps_6_0" : "ps_5_0"; }
+
+// moves the waiting draws that have both their shaders to pipelines
+void UpdatePipelines(PipelineList& list) {
+    std::erase_if(list.waiting.draws, [&](const PipelineRecipe& r) {
+        auto vs = list.sources.find(r.key.vs);
+        auto ps = list.sources.find(r.key.ps);
+        if (vs == list.sources.end() || ps == list.sources.end()) return false;
+        PipelineRecipe& ready = list.pipelines.emplace_back(r);
+        ready.key.vs = vs->second;
+        ready.key.ps = ps->second;
+        return true;
+    });
+}
+
+struct KeptList {
+    std::mutex lock;
+    PipelineList list;  // renderer and builds stay as they were kept
+    std::atomic<bool> ready{false};  // list.pipelines has some
+};
+
+// never freed: build threads may still run when the process exits
+KeptList& Kept() {
+    static KeptList* k = new KeptList;
+    return *k;
+}
+
+// on a build thread
+void BuildLate(uint64_t recipe, std::string source, const char* profile) {
+    KeptList& kept = Kept();
+    uint64_t hash = kept.list.builds->Register(std::move(source), "main", profile);
+    if (!kept.list.builds->Code(hash)) return;
+    std::lock_guard lock(kept.lock);
+    kept.list.sources.emplace(recipe, hash);
+    UpdatePipelines(kept.list);
+    kept.ready = !kept.list.pipelines.empty();
+}
+
+// k: the title's combiners, as ReadCombiners has them
+void BuildListed(const PixelKey& k) {
+    KeptList& kept = Kept();
+    uint64_t id = CombinerHash(k, k.tex_modes);
+    std::lock_guard lock(kept.lock);
+    const char* profile = PixelProfile(kept.list.renderer);
+    size_t built = std::erase_if(kept.list.waiting.pixel, [&](const auto& entry) {
+        const PixelRecipe& r = entry.second;
+        if (r.combiners != id) return false;
+        PostBuild([=, recipe = entry.first] { BuildLate(recipe, RecipeSource(r, &k), profile); }, true);
+        return true;
+    });
+    if (built) LOGR("Pipeline list: %zu pixel shaders from one the game made", built);
+}
 
 }  // namespace
 
+void BuildListed(const std::vector<uint32_t>& program) {
+    KeptList& kept = Kept();
+    uint64_t id = Hash(program.data(), program.size() * 4) | 1;
+    std::lock_guard lock(kept.lock);
+    const char* profile = VertexProfile(kept.list.renderer);
+    size_t built = std::erase_if(kept.list.waiting.vertex, [&](const auto& entry) {
+        const VertexRecipe& r = entry.second;
+        if (r.program != id) return false;
+        PostBuild([=, recipe = entry.first] { BuildLate(recipe, RecipeSource(r, &program), profile); }, true);
+        return true;
+    });
+    if (built) LOGR("Pipeline list: %zu vertex shaders from one the game made", built);
+}
+
+void BuildListed(const PixelShader& shader) { BuildListed(ReadCombiners(shader.def)); }
+
 PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>& xbe) {
     PipelineList list{.renderer = renderer};
-    ListedRecipes recipes = ReadRecipes(kPipelineList);
-    if (recipes.draws.empty()) return list;
+    ListedRecipes& waiting = list.waiting;
+    waiting = ReadRecipes(kPipelineList);
+    size_t shaders = waiting.vertex.size() + waiting.pixel.size();
+    size_t draws = waiting.draws.size();
+    if (!draws) return list;
     g_reversed_depth = true;  // as every renderer sets it, the sources depend on it
     bool vulkan = renderer == app::Renderer::Vulkan;
     list.builds = vulkan ? std::make_unique<ShaderBuilds>(CompileSpirv) : std::make_unique<ShaderBuilds>();
 
     std::unordered_set<uint64_t> wanted;
-    for (const auto& [hash, r] : recipes.vertex) wanted.insert(r.program);
+    for (const auto& [hash, r] : waiting.vertex) wanted.insert(r.program);
     auto programs = FindPrograms(xbe, wanted);
     wanted.clear();
-    for (const auto& [hash, r] : recipes.pixel) wanted.insert(r.combiners);
+    for (const auto& [hash, r] : waiting.pixel) wanted.insert(r.combiners);
     auto combiners = FindCombiners(xbe, wanted);
 
-    std::unordered_map<uint64_t, uint64_t> sources;  // recipe to source hash
     auto add = [&](uint64_t recipe, std::string source, const char* profile) {
         uint64_t hash = list.builds->Register(std::move(source), "main", profile);
-        sources.emplace(recipe, hash);
+        list.sources.emplace(recipe, hash);
         if (!list.builds->Ready(hash)) list.unbuilt.push_back(hash);
     };
-    for (const auto& [hash, r] : recipes.vertex) {
+    std::erase_if(waiting.vertex, [&](const auto& entry) {
+        const VertexRecipe& r = entry.second;
         auto it = programs.find(r.program);
-        if (r.program && it == programs.end()) continue;
-        add(hash, RecipeSource(r, r.program ? &it->second : nullptr), vulkan ? "vs_6_0" : "vs_5_0");
-    }
-    for (const auto& [hash, r] : recipes.pixel) {
+        if (r.program && it == programs.end()) return false;
+        add(entry.first, RecipeSource(r, r.program ? &it->second : nullptr), VertexProfile(renderer));
+        return true;
+    });
+    std::erase_if(waiting.pixel, [&](const auto& entry) {
+        const PixelRecipe& r = entry.second;
         auto it = combiners.find(r.combiners);
-        if (r.combiners && it == combiners.end()) continue;
-        add(hash, RecipeSource(r, r.combiners ? &it->second : nullptr), vulkan ? "ps_6_0" : "ps_5_0");
-    }
+        if (r.combiners && it == combiners.end()) return false;
+        add(entry.first, RecipeSource(r, r.combiners ? &it->second : nullptr), PixelProfile(renderer));
+        return true;
+    });
     // two recipes can come to the same source
     std::sort(list.unbuilt.begin(), list.unbuilt.end());
     list.unbuilt.erase(std::unique(list.unbuilt.begin(), list.unbuilt.end()), list.unbuilt.end());
-
-    for (PipelineRecipe& r : recipes.draws) {
-        auto vs = sources.find(r.key.vs);
-        auto ps = sources.find(r.key.ps);
-        if (vs == sources.end() || ps == sources.end()) continue;
-        r.key.vs = vs->second;
-        r.key.ps = ps->second;
-        list.pipelines.push_back(r);
-    }
-    size_t listed = recipes.vertex.size() + recipes.pixel.size();
-    LOGR("Pipeline list: %zu of %zu shaders found, %zu to build, %zu of %zu pipelines", sources.size(), listed,
-         list.unbuilt.size(), list.pipelines.size(), recipes.draws.size());
+    UpdatePipelines(list);
+    LOGR("Pipeline list: %zu of %zu shaders found, %zu to build, %zu of %zu pipelines", list.sources.size(), shaders,
+         list.unbuilt.size(), list.pipelines.size(), draws);
     return list;
 }
 
-void KeepPipelines(PipelineList list) { g_list = std::move(list); }
+void KeepPipelines(PipelineList list) {
+    KeptList& kept = Kept();
+    std::lock_guard lock(kept.lock);
+    kept.list = std::move(list);
+    kept.ready = !kept.list.pipelines.empty();
+}
 
-const std::vector<PipelineRecipe>& ListedPipelines(app::Renderer renderer) {
-    static const std::vector<PipelineRecipe> none;
-    return g_list.renderer == renderer ? g_list.pipelines : none;
+std::vector<PipelineRecipe> TakePipelines(app::Renderer renderer) {
+    KeptList& kept = Kept();
+    if (!kept.ready || kept.list.renderer != renderer) return {};
+    std::lock_guard lock(kept.lock);
+    kept.ready = false;
+    return std::exchange(kept.list.pipelines, {});
 }
 
 PsoKey HostKey(const PipelineRecipe& r, float scale, uint32_t msaa) {
@@ -335,6 +404,14 @@ void RecordPipeline(const DrawnPipeline& d) {
     if (d.depth && d.key.zslope != 0) {
         draw.key.zslope = ConsoleSlope(d);
         draw.slope_width = d.depth->gw;
+    }
+
+    // a shader no create call gave: a pushed program, combiners set as render states
+    if (vertex.program) BuildListed(d.state.vs->program);
+    if (pixel.combiners) {
+        PixelKey title = d.pixel;
+        title.tex_modes = d.state.rs[kRsPsTextureModes];
+        BuildListed(title);
     }
 
     RecordedLines& recorded = Recorded();

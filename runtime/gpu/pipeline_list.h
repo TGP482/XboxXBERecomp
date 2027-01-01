@@ -3,6 +3,7 @@
 // pixel shaders are named by hash only, and the player's settings are left out.
 #include <cstdint>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "app/app.h"
@@ -52,18 +53,27 @@ struct DrawnPipeline {
 // the draw changes its targets
 void RecordPipeline(const DrawnPipeline& d);
 
-// the list as one renderer draws it. Shaders the xbe doesn't hold are left out, and the pipelines that need them
+// config\pipelines.txt's recipes, shaders by the hash the draws name them by
+struct ListedRecipes {
+    std::unordered_map<uint64_t, VertexRecipe> vertex;
+    std::unordered_map<uint64_t, PixelRecipe> pixel;
+    std::vector<PipelineRecipe> draws;
+};
+
+// the list as one renderer draws it
 struct PipelineList {
     app::Renderer renderer;
     std::unique_ptr<ShaderBuilds> builds;
     std::vector<uint64_t> unbuilt;          // in builds, no earlier run compiled them
     std::vector<PipelineRecipe> pipelines;  // vs and ps: source hashes
+    ListedRecipes waiting;                  // the shaders the xbe doesn't hold, and the draws that need them
+    std::unordered_map<uint64_t, uint64_t> sources;  // recipe to source hash
 };
 PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>& xbe);
 
-// kept from the start for the renderer, which gets none when it isn't the one the list was read for
 void KeepPipelines(PipelineList list);
-const std::vector<PipelineRecipe>& ListedPipelines(app::Renderer renderer);
+// those whose shaders were built since the last call, none for a renderer the list wasn't read for
+std::vector<PipelineRecipe> TakePipelines(app::Renderer renderer);
 
 // the key a draw has under these settings
 PsoKey HostKey(const PipelineRecipe& r, float scale, uint32_t msaa);
