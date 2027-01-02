@@ -493,16 +493,19 @@ std::wstring StageText() {
     }
 }
 
-// from the rate the files compiled so far went at, once every compiler has finished one
-std::wstring TimeLeftText() {
-    if (g_progress.stage != Stage::Compiling) return {};
-    uint64_t done = g_progress.bytes_done;
-    if (g_progress.files_done < g_progress.first_wave || !done) return L"Working out the time left";
-    double elapsed = double(NowMs() - g_progress.compile_start);
-    double left = elapsed * double(g_progress.bytes_total - done) / double(done);
+// from the rate since start; known once every compiler has finished one
+std::wstring TimeLeft(bool known, int64_t start, uint64_t done, uint64_t total) {
+    if (!known || !done) return L"Working out the time left";
+    double left = double(NowMs() - start) * double(total - done) / double(done);
     int minutes = int(left / 60000.0 + 0.5);
     if (minutes < 1) return L"Less than a minute left";
     return L"About " + std::to_wstring(minutes) + (minutes == 1 ? L" minute left" : L" minutes left");
+}
+
+std::wstring TimeLeftText() {
+    if (g_progress.stage != Stage::Compiling) return {};
+    return TimeLeft(g_progress.files_done >= g_progress.first_wave, g_progress.compile_start, g_progress.bytes_done,
+                    g_progress.bytes_total);
 }
 
 float Fraction() {
@@ -828,6 +831,8 @@ bool BuildWithWindow(std::vector<Target>& targets) {
 
 struct ShaderProgress {
     size_t total = 0;
+    size_t threads = 0;
+    int64_t start = 0;  // steady clock ms
     std::atomic<size_t> next{0};
     std::atomic<size_t> done{0};
     std::atomic<bool> cancel{false};
@@ -844,6 +849,8 @@ void PaintShaders(HDC dc, const RECT& client, int unit) {
     FillBox(dc, client, g_colors.background);
     PaintBar(dc, l, L"Preparing the game's shaders for this PC. This only happens once.", stage, fraction);
     DrawLine(dc, l.bottom, std::to_wstring(int(fraction * 100.0f)) + L"%", g_colors.dim, DT_LEFT);
+    DrawLine(dc, l.bottom, TimeLeft(done >= g_shaders.threads, g_shaders.start, done, g_shaders.total), g_colors.dim,
+             DT_RIGHT);
 }
 
 LRESULT CALLBACK ShaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -870,17 +877,18 @@ void BuildShaders(const std::vector<gpu::PipelineList>& lists) {
         for (uint64_t hash : list.unbuilt) unbuilt.push_back({list.builds.get(), hash});
     }
     if (unbuilt.empty()) return;
-    int64_t start = NowMs();
     g_shaders.total = unbuilt.size();
+    g_shaders.threads = std::min(Slots(), unbuilt.size());
+    g_shaders.start = NowMs();
     std::vector<std::thread> threads;
-    for (size_t t = 0; t < std::min(Slots(), g_shaders.total); t++) {
+    for (size_t t = 0; t < g_shaders.threads; t++) {
         threads.emplace_back([&] {
             for (size_t i; !g_shaders.cancel && (i = g_shaders.next++) < g_shaders.total; g_shaders.done++) {
                 unbuilt[i].first->Code(unbuilt[i].second);
             }
         });
     }
-    while (g_shaders.done < g_shaders.total && NowMs() - start < kQuickMs) Sleep(10);
+    while (g_shaders.done < g_shaders.total && NowMs() - g_shaders.start < kQuickMs) Sleep(10);
     if (g_shaders.done < g_shaders.total) {
         HWND window = OpenWindow(ShaderProc, L"Shaders");
         MSG msg;
@@ -891,7 +899,7 @@ void BuildShaders(const std::vector<gpu::PipelineList>& lists) {
     }
     for (std::thread& t : threads) t.join();
     LOGR("Shaders: %zu of %zu built on %zu threads in %lld ms", g_shaders.done.load(), g_shaders.total, threads.size(),
-         static_cast<long long>(NowMs() - start));
+         static_cast<long long>(NowMs() - g_shaders.start));
 }
 
 }  // namespace
