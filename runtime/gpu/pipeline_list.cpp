@@ -1,6 +1,7 @@
 #include "gpu/pipeline_list.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -18,6 +19,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "app/app.h"
 #include "core/log.h"
 #include "gpu/spirv.h"
 
@@ -243,8 +245,8 @@ std::string RecipeSource(const PixelRecipe& r, const PixelKey* combiners) {
     return PixelHlsl(k);
 }
 
-const char* VertexProfile(app::Renderer r) { return r == app::Renderer::Vulkan ? "vs_6_0" : "vs_5_0"; }
-const char* PixelProfile(app::Renderer r) { return r == app::Renderer::Vulkan ? "ps_6_0" : "ps_5_0"; }
+const char* VertexProfile(bool vulkan) { return vulkan ? "vs_6_0" : "vs_5_0"; }
+const char* PixelProfile(bool vulkan) { return vulkan ? "ps_6_0" : "ps_5_0"; }
 
 // moves the waiting draws that have both their shaders to pipelines
 void UpdatePipelines(PipelineList& list) {
@@ -259,71 +261,85 @@ void UpdatePipelines(PipelineList& list) {
     });
 }
 
-struct KeptList {
+struct KeptLists {
     std::mutex lock;
-    PipelineList list;  // renderer and builds stay as they were kept
-    std::atomic<bool> ready{false};  // list.pipelines has some
+    PipelineList lists[2];           // by PipelineList::vulkan; their builds stay as they were kept
+    std::atomic<size_t> ready[2]{};  // how many pipelines each has
 };
 
 // never freed: build threads may still run when the process exits
-KeptList& Kept() {
-    static KeptList* k = new KeptList;
+KeptLists& Kept() {
+    static KeptLists* k = new KeptLists;
     return *k;
 }
 
 // on a build thread
-void BuildLate(uint64_t recipe, std::string source, const char* profile) {
-    KeptList& kept = Kept();
-    uint64_t hash = kept.list.builds->Register(std::move(source), "main", profile);
-    if (!kept.list.builds->Code(hash)) return;
+void BuildLate(bool vulkan, uint64_t recipe, std::string source, const char* profile) {
+    KeptLists& kept = Kept();
+    PipelineList& list = kept.lists[vulkan];
+    uint64_t hash = list.builds->Register(std::move(source), "main", profile);
+    if (!list.builds->Code(hash)) return;
     std::lock_guard lock(kept.lock);
-    kept.list.sources.emplace(recipe, hash);
-    UpdatePipelines(kept.list);
-    kept.ready = !kept.list.pipelines.empty();
+    list.sources.emplace(recipe, hash);
+    UpdatePipelines(list);
+    kept.ready[vulkan] = list.pipelines.size();
+}
+
+// by PipelineList::vulkan, the renderer in use before the others
+std::array<bool, 2> BuildOrder() {
+    bool vulkan = app::Get().renderer == app::Renderer::Vulkan;
+    return {vulkan, !vulkan};
 }
 
 // k: the title's combiners, as ReadCombiners has them
 void BuildListed(const PixelKey& k) {
-    KeptList& kept = Kept();
+    KeptLists& kept = Kept();
     uint64_t id = CombinerHash(k, k.tex_modes);
     std::lock_guard lock(kept.lock);
-    const char* profile = PixelProfile(kept.list.renderer);
-    size_t built = std::erase_if(kept.list.waiting.pixel, [&](const auto& entry) {
-        const PixelRecipe& r = entry.second;
-        if (r.combiners != id) return false;
-        PostBuild([=, recipe = entry.first] { BuildLate(recipe, RecipeSource(r, &k), profile); }, true);
-        return true;
-    });
+    size_t built = 0;
+    for (bool vulkan : BuildOrder()) {
+        const char* profile = PixelProfile(vulkan);
+        built += std::erase_if(kept.lists[vulkan].waiting.pixel, [&](const auto& entry) {
+            const PixelRecipe& r = entry.second;
+            if (r.combiners != id) return false;
+            auto build = [=, recipe = entry.first] { BuildLate(vulkan, recipe, RecipeSource(r, &k), profile); };
+            PostBuild(build, true);
+            return true;
+        });
+    }
     if (built) LOGR("Pipeline list: %zu pixel shaders from one the game made", built);
 }
 
 }  // namespace
 
 void BuildListed(const std::vector<uint32_t>& program) {
-    KeptList& kept = Kept();
+    KeptLists& kept = Kept();
     uint64_t id = Hash(program.data(), program.size() * 4) | 1;
     std::lock_guard lock(kept.lock);
-    const char* profile = VertexProfile(kept.list.renderer);
-    size_t built = std::erase_if(kept.list.waiting.vertex, [&](const auto& entry) {
-        const VertexRecipe& r = entry.second;
-        if (r.program != id) return false;
-        PostBuild([=, recipe = entry.first] { BuildLate(recipe, RecipeSource(r, &program), profile); }, true);
-        return true;
-    });
+    size_t built = 0;
+    for (bool vulkan : BuildOrder()) {
+        const char* profile = VertexProfile(vulkan);
+        built += std::erase_if(kept.lists[vulkan].waiting.vertex, [&](const auto& entry) {
+            const VertexRecipe& r = entry.second;
+            if (r.program != id) return false;
+            auto build = [=, recipe = entry.first] { BuildLate(vulkan, recipe, RecipeSource(r, &program), profile); };
+            PostBuild(build, true);
+            return true;
+        });
+    }
     if (built) LOGR("Pipeline list: %zu vertex shaders from one the game made", built);
 }
 
 void BuildListed(const PixelShader& shader) { BuildListed(ReadCombiners(shader.def)); }
 
-PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>& xbe) {
-    PipelineList list{.renderer = renderer};
+PipelineList ReadPipelineList(bool vulkan, const std::vector<uint8_t>& xbe) {
+    PipelineList list{.vulkan = vulkan};
     ListedRecipes& waiting = list.waiting;
     waiting = ReadRecipes(kPipelineList);
     size_t shaders = waiting.vertex.size() + waiting.pixel.size();
     size_t draws = waiting.draws.size();
     if (!draws) return list;
     g_reversed_depth = true;  // as every renderer sets it, the sources depend on it
-    bool vulkan = renderer == app::Renderer::Vulkan;
     list.builds = vulkan ? std::make_unique<ShaderBuilds>(CompileSpirv) : std::make_unique<ShaderBuilds>();
 
     std::unordered_set<uint64_t> wanted;
@@ -342,38 +358,42 @@ PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>
         const VertexRecipe& r = entry.second;
         auto it = programs.find(r.program);
         if (r.program && it == programs.end()) return false;
-        add(entry.first, RecipeSource(r, r.program ? &it->second : nullptr), VertexProfile(renderer));
+        add(entry.first, RecipeSource(r, r.program ? &it->second : nullptr), VertexProfile(vulkan));
         return true;
     });
     std::erase_if(waiting.pixel, [&](const auto& entry) {
         const PixelRecipe& r = entry.second;
         auto it = combiners.find(r.combiners);
         if (r.combiners && it == combiners.end()) return false;
-        add(entry.first, RecipeSource(r, r.combiners ? &it->second : nullptr), PixelProfile(renderer));
+        add(entry.first, RecipeSource(r, r.combiners ? &it->second : nullptr), PixelProfile(vulkan));
         return true;
     });
     // two recipes can come to the same source
     std::sort(list.unbuilt.begin(), list.unbuilt.end());
     list.unbuilt.erase(std::unique(list.unbuilt.begin(), list.unbuilt.end()), list.unbuilt.end());
     UpdatePipelines(list);
-    LOGR("Pipeline list: %zu of %zu shaders found, %zu to build, %zu of %zu pipelines", list.sources.size(), shaders,
-         list.unbuilt.size(), list.pipelines.size(), draws);
+    LOGR("Pipeline list for %s: %zu of %zu shaders found, %zu to build, %zu of %zu pipelines",
+         vulkan ? "Vulkan" : "Direct3D", list.sources.size(), shaders, list.unbuilt.size(), list.pipelines.size(),
+         draws);
     return list;
 }
 
 void KeepPipelines(PipelineList list) {
-    KeptList& kept = Kept();
+    KeptLists& kept = Kept();
     std::lock_guard lock(kept.lock);
-    kept.list = std::move(list);
-    kept.ready = !kept.list.pipelines.empty();
+    bool vulkan = list.vulkan;
+    kept.lists[vulkan] = std::move(list);
+    kept.ready[vulkan] = kept.lists[vulkan].pipelines.size();
 }
 
-std::vector<PipelineRecipe> TakePipelines(app::Renderer renderer) {
-    KeptList& kept = Kept();
-    if (!kept.ready || kept.list.renderer != renderer) return {};
+std::vector<PipelineRecipe> TakePipelines(bool vulkan, size_t& taken) {
+    KeptLists& kept = Kept();
+    if (kept.ready[vulkan] == taken) return {};
     std::lock_guard lock(kept.lock);
-    kept.ready = false;
-    return std::exchange(kept.list.pipelines, {});
+    const std::vector<PipelineRecipe>& all = kept.lists[vulkan].pipelines;
+    std::vector<PipelineRecipe> fresh(all.begin() + ptrdiff_t(taken), all.end());
+    taken = all.size();
+    return fresh;
 }
 
 PsoKey HostKey(const PipelineRecipe& r, float scale, uint32_t msaa) {

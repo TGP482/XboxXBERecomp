@@ -566,6 +566,7 @@ private:
     std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> psos_;
     // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
     std::unordered_set<uint64_t> building_;
+    size_t listed_ = 0;  // the list's pipelines posted so far
     std::mutex built_lock_;
     std::vector<std::pair<uint64_t, ComPtr<ID3D12PipelineState>>> built_;  // under built_lock_
     std::atomic<bool> built_ready_{false};
@@ -1764,7 +1765,7 @@ void D3D12Backend::BuildPipeline(const PsoKey& k, uint64_t hash) {
 
 // the pipelines config\pipelines.txt lists, behind those the draws ask for
 void D3D12Backend::PostListedPipelines() {
-    for (const PipelineRecipe& r : TakePipelines(app::Renderer::D3D12)) {
+    for (const PipelineRecipe& r : TakePipelines(false, listed_)) {
         if (!shaders_.AddSaved(r.key.vs) || !shaders_.AddSaved(r.key.ps)) continue;
         PsoKey k = HostKey(r, scale_, msaa_);
         PostBuild([this, k] { BuildPipeline(k, Hash(&k, sizeof(k))); }, true);

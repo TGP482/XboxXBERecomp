@@ -864,14 +864,19 @@ LRESULT CALLBACK ShaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void BuildShaders(const gpu::PipelineList& list) {
+void BuildShaders(const std::vector<gpu::PipelineList>& lists) {
+    std::vector<std::pair<gpu::ShaderBuilds*, uint64_t>> unbuilt;
+    for (const gpu::PipelineList& list : lists) {
+        for (uint64_t hash : list.unbuilt) unbuilt.push_back({list.builds.get(), hash});
+    }
+    if (unbuilt.empty()) return;
     int64_t start = NowMs();
-    g_shaders.total = list.unbuilt.size();
+    g_shaders.total = unbuilt.size();
     std::vector<std::thread> threads;
     for (size_t t = 0; t < std::min(Slots(), g_shaders.total); t++) {
         threads.emplace_back([&] {
             for (size_t i; !g_shaders.cancel && (i = g_shaders.next++) < g_shaders.total; g_shaders.done++) {
-                list.builds->Code(list.unbuilt[i]);
+                unbuilt[i].first->Code(unbuilt[i].second);
             }
         });
     }
@@ -892,9 +897,14 @@ void BuildShaders(const gpu::PipelineList& list) {
 }  // namespace
 
 void PrepareShaders(const GameFiles& game) {
-    gpu::PipelineList list = gpu::ReadPipelineList(gpu::Renderer(Get().renderer), game.xbe);
-    if (!list.unbuilt.empty()) BuildShaders(list);
-    gpu::KeepPipelines(std::move(list));
+    // the chosen renderer's first; Direct3D 11 runs on every PC
+    bool vulkan = gpu::Renderer(Get().renderer) == Renderer::Vulkan;
+    std::vector<gpu::PipelineList> lists;
+    lists.push_back(gpu::ReadPipelineList(vulkan, game.xbe));
+    lists.push_back(gpu::ReadPipelineList(!vulkan, game.xbe));
+    if (!vulkan && !lists[1].unbuilt.empty() && !gpu::VulkanSupported()) lists.pop_back();
+    BuildShaders(lists);
+    for (gpu::PipelineList& list : lists) gpu::KeepPipelines(std::move(list));
 }
 
 bool PrepareGameCode(const GameFiles& game) {

@@ -6,7 +6,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "app/app.h"
 #include "gpu/backend_common.h"
 #include "gpu/shader_builds.h"
 
@@ -60,20 +59,20 @@ struct ListedRecipes {
     std::vector<PipelineRecipe> draws;
 };
 
-// the list as one renderer draws it
+// the list as Vulkan builds it, or Direct3D 12 and 11, which share their shaders
 struct PipelineList {
-    app::Renderer renderer;
+    bool vulkan = false;
     std::unique_ptr<ShaderBuilds> builds;
     std::vector<uint64_t> unbuilt;          // in builds, no earlier run compiled them
     std::vector<PipelineRecipe> pipelines;  // vs and ps: source hashes
     ListedRecipes waiting;                  // the shaders the xbe doesn't hold, and the draws that need them
     std::unordered_map<uint64_t, uint64_t> sources;  // recipe to source hash
 };
-PipelineList ReadPipelineList(app::Renderer renderer, const std::vector<uint8_t>& xbe);
+PipelineList ReadPipelineList(bool vulkan, const std::vector<uint8_t>& xbe);
 
 void KeepPipelines(PipelineList list);
-// those whose shaders were built since the last call, none for a renderer the list wasn't read for
-std::vector<PipelineRecipe> TakePipelines(app::Renderer renderer);
+// those with their shaders built, past the first taken, which then counts them too
+std::vector<PipelineRecipe> TakePipelines(bool vulkan, size_t& taken);
 
 // the key a draw has under these settings
 PsoKey HostKey(const PipelineRecipe& r, float scale, uint32_t msaa);

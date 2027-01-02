@@ -95,7 +95,8 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
 // the recompiled code, <exe>.dll, built from the game in assets when missing or out of date (game_code.cpp) and
 // loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
 bool PrepareGameCode(const GameFiles& game);
-// compiles the shaders config\pipelines.txt lists that no earlier run has, behind a progress window (game_code.cpp)
+// compiles the shaders config\pipelines.txt lists that no earlier run has, for every renderer this PC runs, behind a
+// progress window (game_code.cpp)
 void PrepareShaders(const GameFiles& game);
 int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
 void* Window();  // HWND
