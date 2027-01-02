@@ -21,6 +21,7 @@ std::mutex g_lock;
 bool g_sdl = false;
 SDL_Gamepad* g_pads[4] = {};
 thread_local uint16_t t_polled = 0;
+bool g_playstation = false;  // the controller held last is one
 
 void AddPad(SDL_JoystickID id) {
     for (SDL_Gamepad* pad : g_pads)
@@ -157,11 +158,19 @@ uint16_t HeldOnAnyController() {
     uint16_t held = 0;
     for (SDL_Gamepad* pad : g_pads) {
         if (!pad) continue;
-        held |= StickUpOrDown(pad);
+        uint16_t on_pad = StickUpOrDown(pad);
         for (auto [button, mask] : kButtons)
-            if (SDL_GetGamepadButton(pad, button)) held |= mask;
+            if (SDL_GetGamepadButton(pad, button)) on_pad |= mask;
+        held |= on_pad;
+        if (!on_pad) continue;
+        g_playstation = SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_SOUTH) == SDL_GAMEPAD_BUTTON_LABEL_CROSS;
     }
     return held;
+}
+
+bool PlayStationUsed() {
+    std::lock_guard lock(g_lock);
+    return g_playstation;
 }
 
 // the motors run until set again

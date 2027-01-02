@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -528,6 +529,7 @@ uint16_t g_sent_buttons = 0;     // to ImGui as keys
 uint16_t g_pressed_buttons = 0;  // went down this frame
 bool g_on_option = false;        // the focused row is an option
 std::atomic<bool> g_controller{false};  // used last, not the keyboard or mouse
+bool g_playstation = false;             // and it's a PlayStation's
 std::atomic<bool> g_show_focus{false};  // the controller or arrow keys pick the row, not the mouse
 bool g_hidden_focus = false;            // a row in view has the focus and nothing shows it
 bool g_first_arrow = false;             // this frame's key only showed the focus
@@ -563,7 +565,10 @@ void ReadController() {
     uint16_t held = front ? input::HeldOnAnyController() : 0;
     uint16_t pressed = held & ~g_held_buttons;
     g_held_buttons = held;
-    if (pressed) g_controller = g_show_focus = true;
+    if (pressed) {
+        g_controller = g_show_focus = true;
+        g_playstation = input::PlayStationUsed();
+    }
     if (OpenHeld(held) && (pressed & kOpenButtons)) Switch();
     g_pressed_buttons = IsOpen() ? pressed : 0;
     // a button held since before the panel opened does nothing on it
@@ -843,12 +848,130 @@ void DrawConfirm() {
     ImGui::EndPopup();
 }
 
+void DrawCentred(ImVec2 at, const std::string& text, ImU32 colour) {
+    ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    ImVec2 from(std::round(at.x - size.x * 0.5f), std::round(at.y - size.y * 0.5f));
+    ImGui::GetWindowDrawList()->AddText(from, colour, text.c_str());
+}
+
+ImVec4 LetterColour(char button) {
+    switch (button) {
+        case 'A': return ImVec4(0.53f, 0.62f, 0.18f, 1.0f);
+        case 'B': return ImVec4(0.76f, 0.15f, 0.05f, 1.0f);
+        case 'X': return ImVec4(0.00f, 0.49f, 0.74f, 1.0f);
+        default: return ImVec4(0.96f, 0.67f, 0.00f, 1.0f);  // Y
+    }
+}
+
+ImVec4 SymbolColour(char button) {
+    switch (button) {
+        case 'A': return ImVec4(0.59f, 0.70f, 0.91f, 1.0f);  // cross
+        case 'B': return ImVec4(0.91f, 0.34f, 0.33f, 1.0f);  // circle
+        case 'X': return ImVec4(0.98f, 0.52f, 0.75f, 1.0f);  // square
+        default: return ImVec4(0.00f, 0.88f, 0.80f, 1.0f);   // triangle
+    }
+}
+
+float DiscRadius() { return ImGui::GetFontSize() * 0.55f; }
+
+// a button's picture, what is on it measured in radii from the middle
+struct Disc {
+    ImDrawList& draw;
+    ImVec2 middle;
+    float radius;
+    ImU32 colour;
+    ImU32 mark;
+
+    ImVec2 At(ImVec2 p) const { return ImVec2(middle.x + p.x * radius, middle.y + p.y * radius); }
+
+    void Fill(ImU32 with, std::initializer_list<ImVec2> points) const {
+        for (ImVec2 p : points) draw.PathLineTo(At(p));
+        draw.PathFillConvex(with);
+    }
+
+    // round on its right
+    void Bowl(ImU32 with, ImVec2 from, ImVec2 to, float round) const {
+        draw.AddRectFilled(At(from), At(to), with, round * radius, ImDrawFlags_RoundCornersRight);
+    }
+
+    void Line(std::initializer_list<ImVec2> points, float width, ImDrawFlags closed = 0) const {
+        for (ImVec2 p : points) draw.PathLineTo(At(p));
+        draw.PathStroke(mark, closed, width * radius);
+    }
+};
+
+void DrawLetter(const Disc& d, char button) {
+    switch (button) {
+        case 'A':
+            d.Fill(d.mark, {{-0.12f, -0.54f}, {0.12f, -0.54f}, {0.51f, 0.54f}, {-0.51f, 0.54f}});
+            d.Fill(d.colour, {{0.00f, -0.24f}, {0.11f, 0.08f}, {-0.11f, 0.08f}});
+            d.Fill(d.colour, {{-0.18f, 0.30f}, {0.18f, 0.30f}, {0.27f, 0.58f}, {-0.27f, 0.58f}});
+            break;
+        case 'B':
+            d.Bowl(d.mark, {-0.39f, -0.54f}, {0.39f, 0.08f}, 0.28f);
+            d.Bowl(d.mark, {-0.39f, -0.06f}, {0.43f, 0.54f}, 0.28f);
+            d.Bowl(d.colour, {-0.16f, -0.32f}, {0.17f, -0.11f}, 0.09f);
+            d.Bowl(d.colour, {-0.16f, 0.11f}, {0.20f, 0.32f}, 0.09f);
+            break;
+        case 'X':
+            d.Fill(d.mark, {{-0.46f, -0.54f}, {-0.19f, -0.54f}, {0.46f, 0.54f}, {0.19f, 0.54f}});
+            d.Fill(d.mark, {{0.19f, -0.54f}, {0.46f, -0.54f}, {-0.19f, 0.54f}, {-0.46f, 0.54f}});
+            break;
+        default:
+            d.Fill(d.mark, {{-0.48f, -0.54f}, {-0.21f, -0.54f}, {0.12f, 0.02f}, {-0.12f, 0.06f}});
+            d.Fill(d.mark, {{0.21f, -0.54f}, {0.48f, -0.54f}, {0.12f, 0.06f}, {-0.12f, 0.02f}});
+            d.Fill(d.mark, {{-0.12f, 0.00f}, {0.12f, 0.00f}, {0.12f, 0.54f}, {-0.12f, 0.54f}});
+            break;
+    }
+}
+
+void DrawSymbol(const Disc& d, char button) {
+    constexpr float kWidth = 0.14f;
+    switch (button) {
+        case 'A':
+            d.Line({{-0.49f, -0.49f}, {0.49f, 0.49f}}, kWidth);
+            d.Line({{0.49f, -0.49f}, {-0.49f, 0.49f}}, kWidth);
+            break;
+        case 'B':
+            d.draw.AddCircle(d.middle, d.radius * 0.47f, d.mark, 0, d.radius * kWidth);
+            break;
+        case 'X':
+            d.Line({{-0.47f, -0.47f}, {0.47f, -0.47f}, {0.47f, 0.47f}, {-0.47f, 0.47f}}, kWidth, ImDrawFlags_Closed);
+            break;
+        default:
+            d.Line({{0.00f, -0.45f}, {0.43f, 0.41f}, {-0.43f, 0.41f}}, kWidth, ImDrawFlags_Closed);
+            break;
+    }
+}
+
+// the controller's A, B, X or Y, or what a PlayStation's has in its place
+void DrawDisc(char button, ImVec2 middle) {
+    // greyed out by mixing, as half clear parts would show where they overlap
+    auto mixed = [](const ImVec4& c) {
+        return ImGui::ColorConvertFloat4ToU32(ImLerp(g_colors.background, c, ImGui::GetStyle().Alpha));
+    };
+    ImVec4 colour = g_playstation ? ImVec4(0.15f, 0.15f, 0.16f, 1.0f) : LetterColour(button);
+    ImVec4 mark = g_playstation ? SymbolColour(button) : ImVec4(1, 1, 1, 1);
+    Disc disc{*ImGui::GetWindowDrawList(), middle, DiscRadius(), mixed(colour), mixed(mark)};
+    disc.draw.AddCircleFilled(middle, disc.radius, disc.colour);
+    if (g_playstation) DrawSymbol(disc, button);
+    else DrawLetter(disc, button);
+}
+
 // with the button that does the same while the controller is used
-bool FooterButton(const char* label, const char* button, float width) {
+bool FooterButton(const char* label, char button, float width) {
+    bool controller = g_controller;
     std::string text = Translate(label);
-    if (g_controller) text += std::string(" (") + button + ")";
-    bool pressed = ImGui::Button((text + "###" + label).c_str(), ImVec2(width, 0));
+    std::string id = std::string("###") + label;
+    bool pressed = ImGui::Button((controller ? id : text + id).c_str(), ImVec2(width, 0));
     NoteLit();
+    if (!controller) return pressed;
+    // the two together in the middle
+    ImVec2 middle = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+    float half_gap = ImGui::GetFontSize() * 0.2f;
+    float half_text = ImGui::CalcTextSize(text.c_str()).x * 0.5f;
+    DrawCentred(ImVec2(middle.x - half_gap - DiscRadius(), middle.y), text, ImGui::GetColorU32(ImGuiCol_Text));
+    DrawDisc(button, ImVec2(middle.x + half_gap + half_text, middle.y));
     return pressed;
 }
 
@@ -865,15 +988,15 @@ void DrawButtons() {
     float pad = ImGui::GetContentRegionAvail().x - bw * float(count) - gaps;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(pad, 0.0f));
     bool asking = g_confirming;
-    bool back = FooterButton("Back", "B", bw);
+    bool back = FooterButton("Back", 'B', bw);
     if (back || (Pressed(kB) && !asking)) Toggle();
     if (!settings) return;
     ImGui::SameLine();
-    bool defaults = FooterButton("Defaults", "X", bw);
+    bool defaults = FooterButton("Defaults", 'X', bw);
     if (defaults || Pressed(kX)) g_confirming = true;
     ImGui::SameLine();
     ImGui::BeginDisabled(!Held());
-    bool apply = FooterButton("Apply", "A", bw);
+    bool apply = FooterButton("Apply", 'A', bw);
     ImGui::EndDisabled();
     if (Pressed(kA) && g_on_option && !asking) apply = true;
     if (!apply || !Held()) return;
@@ -921,12 +1044,14 @@ void DrawTitle(const char* title) {
 // at the ends of the title's line, over the tabs they step
 void DrawShoulders() {
     if (PageCount() < 2 || !g_controller) return;
+    const char* left_name = g_playstation ? "(L1)" : "(LB)";
+    const char* right_name = g_playstation ? "(R1)" : "(RB)";
     float left = ImGui::GetCursorPosX();
-    float right = left + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("(RB)").x;
+    float right = left + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(right_name).x;
     float y = ImGui::GetCursorPosY();
-    ImGui::TextUnformatted("(LB)");
+    ImGui::TextUnformatted(left_name);
     ImGui::SetCursorPos(ImVec2(right, y));
-    ImGui::TextUnformatted("(RB)");
+    ImGui::TextUnformatted(right_name);
     ImGui::SetCursorPos(ImVec2(left, y));
 }
 
