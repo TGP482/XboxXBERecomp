@@ -1768,7 +1768,8 @@ void D3D12Backend::PostListedPipelines() {
     for (const PipelineRecipe& r : TakePipelines(false, listed_)) {
         if (!shaders_.AddSaved(r.key.vs) || !shaders_.AddSaved(r.key.ps)) continue;
         PsoKey k = HostKey(r, scale_, msaa_);
-        PostBuild([this, k] { BuildPipeline(k, Hash(&k, sizeof(k))); }, true);
+        uint64_t hash = Hash(&k, sizeof(k));
+        if (!psos_.contains(hash)) PostBuild([this, k, hash] { BuildPipeline(k, hash); }, true);
     }
 }
 
@@ -3138,6 +3139,7 @@ void D3D12Backend::ApplySettings() {
     if (std::fabs(want - scale_) > 1e-4f || remake || msaa != msaa_) {
         Flush();
         msaa_ = msaa;
+        listed_ = 0;  // their keys have the scale and MSAA
         for (auto& [key, tg] : targets_) (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
         targets_.clear();
         for (auto& [data, m] : target_mips_) ReleaseTargetMips(m);

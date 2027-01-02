@@ -2754,7 +2754,8 @@ void VulkanBackend::PostListedPipelines() {
     for (const PipelineRecipe& r : TakePipelines(true, listed_)) {
         if (!shaders_.AddSaved(r.key.vs) || !shaders_.AddSaved(r.key.ps)) continue;
         PsoKey k = HostKey(r, scale_, msaa_);
-        PostBuild([this, k] { BuildPipeline(k, Hash(&k, sizeof(k))); }, true);
+        uint64_t hash = Hash(&k, sizeof(k));
+        if (!pipelines_.contains(hash)) PostBuild([this, k, hash] { BuildPipeline(k, hash); }, true);
     }
 }
 
@@ -3790,6 +3791,7 @@ void VulkanBackend::ApplySettings() {
     scale_ = want;
     if (msaa != msaa_set_) msaa_ = Samples(msaa);
     msaa_set_ = msaa;
+    listed_ = 0;  // their keys have the scale and MSAA
     stencil_ = nullptr;
     while (!pictures_.empty()) ReleasePicture(pictures_.back().get());
     if (hooks_) hooks_->Reset(*this);
