@@ -874,34 +874,34 @@ ImVec4 SymbolColour(char button) {
 
 float DiscRadius() { return ImGui::GetFontSize() * 0.55f; }
 
-// a button's picture, what is on it measured in radii from the middle
-struct Disc {
+// what is on a button's picture, measured in units from the middle
+struct Picture {
     ImDrawList& draw;
     ImVec2 middle;
-    float radius;
+    float unit;  // pixels, a disc's radius
     ImU32 colour;
     ImU32 mark;
 
-    ImVec2 At(ImVec2 p) const { return ImVec2(middle.x + p.x * radius, middle.y + p.y * radius); }
+    ImVec2 At(ImVec2 p) const { return ImVec2(middle.x + p.x * unit, middle.y + p.y * unit); }
 
     void Fill(ImU32 with, std::initializer_list<ImVec2> points) const {
         for (ImVec2 p : points) draw.PathLineTo(At(p));
         draw.PathFillConvex(with);
     }
 
-    // round on its right
-    void Bowl(ImU32 with, ImVec2 from, ImVec2 to, float round) const {
-        draw.AddRectFilled(At(from), At(to), with, round * radius, ImDrawFlags_RoundCornersRight);
+    void Bowl(ImU32 with, ImVec2 from, ImVec2 to, float round,
+              ImDrawFlags corners = ImDrawFlags_RoundCornersRight) const {
+        draw.AddRectFilled(At(from), At(to), with, round * unit, corners);
     }
 
     void Line(std::initializer_list<ImVec2> points, float width, ImDrawFlags closed = 0) const {
         for (ImVec2 p : points) draw.PathLineTo(At(p));
-        draw.PathStroke(mark, closed, width * radius);
+        draw.PathStroke(mark, closed, width * unit);
     }
 };
 
-void DrawLetter(const Disc& d, char button) {
-    switch (button) {
+void DrawLetter(const Picture& d, char letter) {
+    switch (letter) {
         case 'A':
             d.Fill(d.mark, {{-0.12f, -0.54f}, {0.12f, -0.54f}, {0.51f, 0.54f}, {-0.51f, 0.54f}});
             d.Fill(d.colour, {{0.00f, -0.24f}, {0.11f, 0.08f}, {-0.11f, 0.08f}});
@@ -912,6 +912,16 @@ void DrawLetter(const Disc& d, char button) {
             d.Bowl(d.mark, {-0.39f, -0.06f}, {0.43f, 0.54f}, 0.28f);
             d.Bowl(d.colour, {-0.16f, -0.32f}, {0.17f, -0.11f}, 0.09f);
             d.Bowl(d.colour, {-0.16f, 0.11f}, {0.20f, 0.32f}, 0.09f);
+            break;
+        case 'L':
+            d.Bowl(d.mark, {-0.33f, -0.54f}, {0.33f, 0.54f}, 0.36f, ImDrawFlags_RoundCornersBottomLeft);
+            d.Bowl(d.colour, {-0.10f, -0.60f}, {0.40f, 0.32f}, 0.16f, ImDrawFlags_RoundCornersBottomLeft);
+            break;
+        case 'R':
+            d.Bowl(d.mark, {-0.39f, -0.54f}, {0.42f, 0.14f}, 0.32f);
+            d.Bowl(d.colour, {-0.16f, -0.32f}, {0.20f, -0.08f}, 0.11f);
+            d.Fill(d.mark, {{-0.39f, 0.00f}, {-0.16f, 0.00f}, {-0.16f, 0.54f}, {-0.39f, 0.54f}});
+            d.Fill(d.mark, {{0.00f, 0.08f}, {0.25f, 0.08f}, {0.49f, 0.54f}, {0.23f, 0.54f}});
             break;
         case 'X':
             d.Fill(d.mark, {{-0.46f, -0.54f}, {-0.19f, -0.54f}, {0.46f, 0.54f}, {0.19f, 0.54f}});
@@ -925,37 +935,83 @@ void DrawLetter(const Disc& d, char button) {
     }
 }
 
-void DrawSymbol(const Disc& d, char button) {
-    constexpr float kWidth = 0.14f;
+constexpr float kThin = 0.14f;  // a PlayStation's lines
+
+void DrawSymbol(const Picture& d, char button) {
     switch (button) {
         case 'A':
-            d.Line({{-0.49f, -0.49f}, {0.49f, 0.49f}}, kWidth);
-            d.Line({{0.49f, -0.49f}, {-0.49f, 0.49f}}, kWidth);
+            d.Line({{-0.49f, -0.49f}, {0.49f, 0.49f}}, kThin);
+            d.Line({{0.49f, -0.49f}, {-0.49f, 0.49f}}, kThin);
             break;
         case 'B':
-            d.draw.AddCircle(d.middle, d.radius * 0.47f, d.mark, 0, d.radius * kWidth);
+            d.draw.AddCircle(d.middle, d.unit * 0.47f, d.mark, 0, d.unit * kThin);
             break;
         case 'X':
-            d.Line({{-0.47f, -0.47f}, {0.47f, -0.47f}, {0.47f, 0.47f}, {-0.47f, 0.47f}}, kWidth, ImDrawFlags_Closed);
+            d.Line({{-0.47f, -0.47f}, {0.47f, -0.47f}, {0.47f, 0.47f}, {-0.47f, 0.47f}}, kThin, ImDrawFlags_Closed);
             break;
         default:
-            d.Line({{0.00f, -0.45f}, {0.43f, 0.41f}, {-0.43f, 0.41f}}, kWidth, ImDrawFlags_Closed);
+            d.Line({{0.00f, -0.45f}, {0.43f, 0.41f}, {-0.43f, 0.41f}}, kThin, ImDrawFlags_Closed);
             break;
     }
 }
 
+void DrawThinLetter(const Picture& d, char letter) {
+    switch (letter) {
+        case 'L':
+            d.Line({{-0.23f, -0.54f}, {-0.23f, 0.47f}, {0.30f, 0.47f}}, kThin);
+            break;
+        case 'R':
+            d.draw.PathRect(d.At({-0.26f, -0.47f}), d.At({0.27f, 0.03f}), d.unit * 0.25f,
+                            ImDrawFlags_RoundCornersRight);
+            d.draw.PathStroke(d.mark, ImDrawFlags_Closed, d.unit * kThin);
+            d.Line({{-0.26f, -0.10f}, {-0.26f, 0.54f}}, kThin);
+            d.Fill(d.mark, {{0.02f, 0.03f}, {0.18f, 0.03f}, {0.40f, 0.54f}, {0.24f, 0.54f}});
+            break;
+        default:  // 1
+            d.Line({{0.10f, -0.54f}, {0.10f, 0.54f}}, kThin);
+            d.Fill(d.mark, {{-0.17f, -0.34f}, {0.05f, -0.54f}, {0.10f, -0.34f}, {-0.13f, -0.21f}});
+            break;
+    }
+}
+
+// greyed out by mixing, as half clear parts would show where they overlap
+ImU32 Mixed(const ImVec4& c) {
+    return ImGui::ColorConvertFloat4ToU32(ImLerp(g_colors.background, c, ImGui::GetStyle().Alpha));
+}
+
 // the controller's A, B, X or Y, or what a PlayStation's has in its place
 void DrawDisc(char button, ImVec2 middle) {
-    // greyed out by mixing, as half clear parts would show where they overlap
-    auto mixed = [](const ImVec4& c) {
-        return ImGui::ColorConvertFloat4ToU32(ImLerp(g_colors.background, c, ImGui::GetStyle().Alpha));
-    };
-    ImVec4 colour = g_playstation ? ImVec4(0.15f, 0.15f, 0.16f, 1.0f) : LetterColour(button);
-    ImVec4 mark = g_playstation ? SymbolColour(button) : ImVec4(1, 1, 1, 1);
-    Disc disc{*ImGui::GetWindowDrawList(), middle, DiscRadius(), mixed(colour), mixed(mark)};
-    disc.draw.AddCircleFilled(middle, disc.radius, disc.colour);
+    ImU32 colour = Mixed(g_playstation ? ImVec4(0.15f, 0.15f, 0.16f, 1.0f) : LetterColour(button));
+    ImU32 mark = Mixed(g_playstation ? SymbolColour(button) : ImVec4(1, 1, 1, 1));
+    Picture disc{*ImGui::GetWindowDrawList(), middle, DiscRadius(), colour, mark};
+    disc.draw.AddCircleFilled(middle, disc.unit, disc.colour);
     if (g_playstation) DrawSymbol(disc, button);
     else DrawLetter(disc, button);
+}
+
+// LB or RB, L1 or R1 on a PlayStation's: as high as a disc and twice as wide
+void DrawBumper(bool right, ImVec2 middle) {
+    float half = DiscRadius();  // of its height
+    ImU32 colour = Mixed(g_playstation ? ImVec4(0.17f, 0.17f, 0.18f, 1.0f) : ImVec4(0.24f, 0.24f, 0.24f, 1.0f));
+    ImU32 mark = Mixed(g_playstation ? ImVec4(0.71f, 0.71f, 0.71f, 1.0f) : ImVec4(0.96f, 0.95f, 0.95f, 1.0f));
+    Picture letter{*ImGui::GetWindowDrawList(), middle, half * 1.31f, colour, mark};
+    ImVec2 from(middle.x - half * 2, middle.y - half);
+    ImVec2 to(middle.x + half * 2, middle.y + half);
+    char side = right ? 'R' : 'L';
+    if (g_playstation) {
+        letter.draw.AddRectFilled(from, to, colour, half * 0.5f);
+        letter.middle.x = middle.x - half * 0.35f;
+        DrawThinLetter(letter, side);
+        letter.middle.x = middle.x + half * (right ? 0.72f : 0.54f);
+        DrawThinLetter(letter, '1');
+        return;
+    }
+    ImDrawFlags outer = right ? ImDrawFlags_RoundCornersTopRight : ImDrawFlags_RoundCornersTopLeft;
+    letter.draw.AddRectFilled(from, to, colour, half, outer);
+    letter.middle.x = middle.x - half * (right ? 0.82f : 0.42f);
+    DrawLetter(letter, side);
+    letter.middle.x = middle.x + half * (right ? 0.42f : 0.61f);
+    DrawLetter(letter, 'B');
 }
 
 // with the button that does the same while the controller is used
@@ -1044,15 +1100,12 @@ void DrawTitle(const char* title) {
 // at the ends of the title's line, over the tabs they step
 void DrawShoulders() {
     if (PageCount() < 2 || !g_controller) return;
-    const char* left_name = g_playstation ? "(L1)" : "(LB)";
-    const char* right_name = g_playstation ? "(R1)" : "(RB)";
-    float left = ImGui::GetCursorPosX();
-    float right = left + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(right_name).x;
-    float y = ImGui::GetCursorPosY();
-    ImGui::TextUnformatted(left_name);
-    ImGui::SetCursorPos(ImVec2(right, y));
-    ImGui::TextUnformatted(right_name);
-    ImGui::SetCursorPos(ImVec2(left, y));
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    float half = DiscRadius() * 2;  // of a bumper's width
+    float right = at.x + ImGui::GetContentRegionAvail().x;
+    float y = at.y + ImGui::GetTextLineHeight() * 0.5f;
+    DrawBumper(false, ImVec2(at.x + half, y));
+    DrawBumper(true, ImVec2(right - half, y));
 }
 
 // a page starts at its top, and the first row brings the heading above it into view. Before the rows are drawn, or they
